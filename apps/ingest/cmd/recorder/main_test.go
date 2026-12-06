@@ -57,7 +57,7 @@ func TestGzipEnvelopeIsSavedAsReceived(t *testing.T) {
 		t.Fatalf("unexpected response %s", res.Body)
 	}
 
-	files, _ := filepath.Glob(filepath.Join(dir, "sentry.php.laravel", "4.10.0", "*-event+client_report.envelope"))
+	files, _ := filepath.Glob(filepath.Join(dir, "sentry.php.laravel", "4.10.0", "unsorted", "*-event+client_report.envelope"))
 	if len(files) != 1 {
 		t.Fatalf("expected one envelope, found %v", files)
 	}
@@ -106,7 +106,7 @@ func TestSDKNamesCannotEscapeTheCaptureDir(t *testing.T) {
 	if res.Code != http.StatusOK {
 		t.Fatalf("status %d", res.Code)
 	}
-	files, _ := filepath.Glob(filepath.Join(dir, ".._.._etc", "unknown", "*.envelope"))
+	files, _ := filepath.Glob(filepath.Join(dir, ".._.._etc", "unknown", "unsorted", "*.envelope"))
 	if len(files) != 1 {
 		t.Fatalf("expected envelope under sanitized dir, found %v", files)
 	}
@@ -120,5 +120,62 @@ func TestPreflightAllowsAnyOrigin(t *testing.T) {
 
 	if res.Code != http.StatusOK || res.Header().Get("Access-Control-Allow-Origin") != "*" {
 		t.Fatalf("status %d, headers %v", res.Code, res.Header())
+	}
+}
+
+func setScenario(h http.Handler, body string) int {
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/_ronda/scenario", strings.NewReader(body)))
+	return res.Code
+}
+
+func TestScenarioGroupsCaptures(t *testing.T) {
+	dir := t.TempDir()
+	h := newHandler(dir, 1<<20)
+
+	if code := setScenario(h, `{"name":"n-plus-one"}`); code != http.StatusOK {
+		t.Fatalf("set scenario: status %d", code)
+	}
+	post(h, "/api/1/envelope/", []byte(laravelEnvelope), "")
+
+	files, _ := filepath.Glob(filepath.Join(dir, "sentry.php.laravel", "4.10.0", "n-plus-one", "*.envelope"))
+	if len(files) != 1 {
+		t.Fatalf("expected envelope in scenario dir, found %v", files)
+	}
+
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/_ronda/captures?scenario=n-plus-one", nil))
+	var got struct {
+		Captures []capture `json:"captures"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Captures) != 1 || got.Captures[0].SDK != "sentry.php.laravel" || got.Captures[0].Version != "4.10.0" ||
+		strings.Join(got.Captures[0].Types, ",") != "event,client_report" {
+		t.Fatalf("unexpected captures %+v", got.Captures)
+	}
+
+	res = httptest.NewRecorder()
+	h.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/_ronda/captures?scenario=other", nil))
+	if !strings.Contains(res.Body.String(), `"captures":[]`) {
+		t.Errorf("other scenario should be empty: %s", res.Body)
+	}
+}
+
+func TestInvalidScenarioNamesAreRejected(t *testing.T) {
+	h := newHandler(t.TempDir(), 1024)
+
+	for _, body := range []string{
+		`{"name":"../x"}`,
+		`{"name":"a/b"}`,
+		`{"name":"Upper"}`,
+		`{"name":""}`,
+		`{"name":"` + strings.Repeat("a", 65) + `"}`,
+		`not json`,
+	} {
+		if code := setScenario(h, body); code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", body, code)
+		}
 	}
 }

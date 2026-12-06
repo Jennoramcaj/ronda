@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -63,15 +64,71 @@ type recorder struct {
 	dir     string
 	maxBody int64
 	seq     atomic.Uint64
+
+	mu       sync.Mutex
+	scenario string
+	captures []capture
+}
+
+type capture struct {
+	Scenario string   `json:"scenario"`
+	SDK      string   `json:"sdk"`
+	Version  string   `json:"version"`
+	Types    []string `json:"types"`
+	Bytes    int      `json:"bytes"`
+	File     string   `json:"file"`
 }
 
 func newHandler(dir string, maxBody int64) http.Handler {
-	rec := &recorder{dir: dir, maxBody: maxBody}
+	rec := &recorder{dir: dir, maxBody: maxBody, scenario: "unsorted"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/{project_id}/envelope/", rec.handle)
 	mux.HandleFunc("POST /api/{project_id}/store/", rec.handle)
 	mux.HandleFunc("OPTIONS /api/{project_id}/{endpoint}/", func(w http.ResponseWriter, r *http.Request) {})
+	mux.HandleFunc("POST /_ronda/scenario", rec.setScenario)
+	mux.HandleFunc("GET /_ronda/captures", rec.listCaptures)
 	return cors(mux)
+}
+
+var scenarioName = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+
+func (rec *recorder) setScenario(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil || !scenarioName.MatchString(req.Name) {
+		http.Error(w, "name must match [a-z0-9-]{1,64}", http.StatusBadRequest)
+		return
+	}
+
+	rec.mu.Lock()
+	rec.scenario = req.Name
+	rec.mu.Unlock()
+
+	log.Printf("scenario: %s", req.Name)
+	writeJSON(w, map[string]string{"name": req.Name})
+}
+
+func (rec *recorder) listCaptures(w http.ResponseWriter, r *http.Request) {
+	rec.mu.Lock()
+	scenario := r.URL.Query().Get("scenario")
+	if scenario == "" {
+		scenario = rec.scenario
+	}
+	found := []capture{}
+	for _, c := range rec.captures {
+		if c.Scenario == scenario {
+			found = append(found, c)
+		}
+	}
+	rec.mu.Unlock()
+
+	writeJSON(w, map[string]any{"scenario": scenario, "captures": found})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 // cors is permissive on purpose: the recorder only ever runs on a
@@ -80,7 +137,7 @@ func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Origin", "*")
-		h.Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+		h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		h.Set("Access-Control-Allow-Headers", "*")
 		h.Set("Access-Control-Expose-Headers", "X-Sentry-Error, X-Sentry-Rate-Limits, Retry-After")
 		next.ServeHTTP(w, r)
@@ -88,6 +145,10 @@ func cors(next http.Handler) http.Handler {
 }
 
 func (rec *recorder) handle(w http.ResponseWriter, r *http.Request) {
+	rec.mu.Lock()
+	scenario := rec.scenario
+	rec.mu.Unlock()
+
 	encoding := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding")))
 	body, err := rec.readBody(w, r, encoding)
 	if err != nil {
@@ -136,20 +197,23 @@ func (rec *recorder) handle(w http.ResponseWriter, r *http.Request) {
 		sdkName, sdkVersion = sdkFromRequest(r)
 	}
 
-	path, err := rec.save(r, body, encoding, sdkName, sdkVersion, types)
+	path, err := rec.save(r, body, encoding, filepath.Join(safeName(sdkName), safeName(sdkVersion), scenario), types)
 	if err != nil {
 		log.Printf("save failed: %v", err)
 		http.Error(w, "save failed", http.StatusInternalServerError)
 		return
 	}
-	log.Printf("%s/%s items=%s bytes=%d -> %s", sdkName, sdkVersion, strings.Join(types, ","), len(body), path)
+	log.Printf("[%s] %s/%s items=%s bytes=%d -> %s", scenario, sdkName, sdkVersion, strings.Join(types, ","), len(body), path)
+
+	rec.mu.Lock()
+	rec.captures = append(rec.captures, capture{scenario, sdkName, sdkVersion, types, len(body), path})
+	rec.mu.Unlock()
 
 	id := header.EventID
 	if id == "" {
 		id = newEventID()
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"id": id})
+	writeJSON(w, map[string]string{"id": id})
 }
 
 var errTooLarge = errors.New("body too large")
@@ -229,8 +293,10 @@ func authParams(header string) map[string]string {
 	return params
 }
 
-func (rec *recorder) save(r *http.Request, body []byte, encoding, sdkName, sdkVersion string, types []string) (string, error) {
-	dir := filepath.Join(rec.dir, safeName(sdkName), safeName(sdkVersion))
+// save writes the body under rec.dir/sub, where sub is built only from
+// sanitized names and a validated scenario.
+func (rec *recorder) save(r *http.Request, body []byte, encoding, sub string, types []string) (string, error) {
+	dir := filepath.Join(rec.dir, sub)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
