@@ -1,0 +1,26 @@
+# Laravel Go starter (apps/web)
+/apps/web/app
+/apps/web/node_modules
+/apps/web/.vite
+/apps/web/public/build
+/apps/web/public/hot
+/apps/web/bootstrap/ssr
+/apps/web/storage/framework/air
+/apps/web/storage/framework/air-queue
+.env
+node_modules/
+
+# Go binaries and test output
+/bin/
+/apps/ingest/recorder
+/apps/ingest/ingest
+*.test
+*.out
+
+# Envelope captures awaiting review
+/fixtures/_captured/
+
+# Local tooling
+.idea/
+.claude/settings.local.json
+.DS_Store
