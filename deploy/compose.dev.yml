@@ -1,0 +1,22 @@
+# Development database only. Production compose for Coolify comes later.
+name: ronda-dev
+
+services:
+  db:
+    image: timescale/timescaledb-ha:pg17.12-ts2.32.2-r634.1
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ronda
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/home/postgres/pgdata
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ronda"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
