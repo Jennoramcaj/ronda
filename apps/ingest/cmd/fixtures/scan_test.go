@@ -36,6 +36,10 @@ func TestScanRules(t *testing.T) {
 		{"private ip", `{"ip_address":"192.168.1.20"}`, "ip-address"},
 		{"public ipv6", `{"ip_address":"2a00:1450:4002:402::200e"}`, "ip-address"},
 		{"browser version is not an ip", `{"ua":"Chrome/143.0.0.0 Safari/537.36"}`, ""},
+		{"private ip in url", `{"url":"http:\/\/192.168.1.20:8080\/x"}`, "ip-address"},
+		{"composer module version is not an ip", `{"modules":{"composer\/package-versions-deprecated":"1.11.99.5"}}`, ""},
+		{"php static call is not an ipv6", `{"function":"Illuminate\\Pipeline\\Pipeline::carry"}`, ""},
+		{"loopback ipv6", `{"ip":"::1"}`, ""},
 
 		{"jwt", `{"x":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"}`, "token"},
 		{"bearer", `{"msg":"sent Bearer abcdefghijklmnop123"}`, "token"},

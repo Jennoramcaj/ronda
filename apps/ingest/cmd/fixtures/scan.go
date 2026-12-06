@@ -82,6 +82,45 @@ func allowedIP(ip net.IP) bool {
 	return false
 }
 
+func isWordByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+// standalone rejects candidates glued to other tokens: PHP static calls
+// ("Pipeline::carry"), longer numbers, and product versions ("Chrome/143.0.0.0").
+// A preceding "//" is fine: that is a URL host.
+func standalone(line string, start, end int, v6 bool) bool {
+	if start > 0 {
+		b := line[start-1]
+		if isWordByte(b) || b == '.' || b == '\\' || (v6 && b == ':') {
+			return false
+		}
+		if b == '/' && start > 1 && line[start-2] != '/' && line[start-2] != '\\' {
+			return false
+		}
+	}
+	if end < len(line) {
+		b := line[end]
+		if isWordByte(b) || b == '.' || (v6 && b == ':') {
+			return false
+		}
+	}
+	return true
+}
+
+// ponytail: line-based, so a dotted quad counts as a version only when it is
+// the whole value of a key naming a package ("vendor/name") or a version.
+// A real IP stored under such a key would slip through.
+var versionPair = regexp.MustCompile(`"([^"]*)"\s*:\s*"$`)
+
+func versionValue(line string, start, end int) bool {
+	if end >= len(line) || line[end] != '"' {
+		return false
+	}
+	m := versionPair.FindStringSubmatch(line[:start])
+	return m != nil && (strings.Contains(m[1], "/") || strings.Contains(strings.ToLower(m[1]), "version"))
+}
+
 // submatchHits reports group g of every match whose value fails ok.
 func submatchHits(re *regexp.Regexp, g int, line string, ok func(string) bool) []hit {
 	var hits []hit
@@ -120,16 +159,12 @@ var rules = []rule{
 		var hits []hit
 		for _, re := range []*regexp.Regexp{ipv4, ipv6} {
 			for _, m := range re.FindAllStringIndex(line, -1) {
-				// Skip numbers glued to other digits, dots or a product name ("Chrome/143.0.0.0").
-				if m[0] > 0 && strings.ContainsRune("0123456789./", rune(line[m[0]-1])) {
+				text := line[m[0]:m[1]]
+				if !standalone(line, m[0], m[1], re == ipv6) || versionValue(line, m[0], m[1]) {
 					continue
 				}
-				if m[1] < len(line) && strings.ContainsRune("0123456789.", rune(line[m[1]])) {
-					continue
-				}
-				ip := net.ParseIP(line[m[0]:m[1]])
-				if ip != nil && !allowedIP(ip) {
-					hits = append(hits, hit{m[0], line[m[0]:m[1]]})
+				if ip := net.ParseIP(text); ip != nil && !allowedIP(ip) {
+					hits = append(hits, hit{m[0], text})
 				}
 			}
 		}
