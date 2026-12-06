@@ -40,8 +40,12 @@ func TestFixturesMeetPhase0Gate(t *testing.T) {
 			continue
 		}
 
+		// The directory holds the SDK name: client_report envelopes from the
+		// browser SDK have an empty header, so the recorder took the name
+		// from the sentry_client query parameter.
+		rel, _ := filepath.Rel(root, f)
 		var sdk string
-		switch name := env.Header.SDK.Name; {
+		switch name, _, _ := strings.Cut(filepath.ToSlash(rel), "/"); {
 		case name == "sentry.php.laravel":
 			sdk = "laravel"
 		case strings.HasPrefix(name, "sentry.javascript."):
