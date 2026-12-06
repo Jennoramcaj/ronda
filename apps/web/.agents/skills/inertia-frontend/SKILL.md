@@ -1,22 +1,22 @@
 ---
 name: inertia-frontend
-description: Builds Inertia v3, React, TypeScript, and Tailwind frontend pages and forms in a Laravel for Go application. Use when creating or editing files under resources/js/, resources/css/, resources/views/, or wiring Inertia responses and shared props.
+description: Builds Inertia v3, Vue 3, TypeScript, and Tailwind frontend pages and forms in a Laravel for Go application. Use when creating or editing files under resources/js/, resources/css/, resources/views/, or wiring Inertia responses and shared props.
 ---
 
-# Inertia Frontend (React + TypeScript + Vite Plus)
+# Inertia Frontend (Vue 3 + TypeScript + Vite Plus)
 
-Consult `<docs>/inertia.md` (via `.agents/skills/writing-laravel-go-apps/scripts/docs-path.sh`) for Laravel for Go's server-side Inertia integration (rendering, deferred/live props, flash data, error pages, SSR, and testing). For client-side Inertia v3 APIs (`@inertiajs/react`, `<Form>`, `useForm`, persistent layouts, manual visits, scroll management), you can also consult the official Inertia docs at https://inertiajs.com/docs/v3—just note that server-side examples there are written in Laravel PHP, so always check the installed `<docs>/inertia.md` for the Go API.
+Consult `<docs>/inertia.md` (via `.agents/skills/writing-laravel-go-apps/scripts/docs-path.sh`) for Laravel for Go's server-side Inertia integration (rendering, deferred/live props, flash data, error pages, SSR, and testing). The installed docs show React examples; the server side is identical for Vue. For client-side Inertia v3 APIs (`@inertiajs/vue3`, `<Form>`, `useForm`, persistent layouts, manual visits, scroll management), consult the official Inertia docs at https://inertiajs.com/docs/v3 and pick the Vue tab—just note that server-side examples there are written in Laravel PHP, so always check the installed `<docs>/inertia.md` for the Go API.
 
 ## Layout
 
-- `resources/js/app.tsx` — Inertia client entry point.
-- `resources/js/pages/` — Page components matching `inertia.Render("Posts/Index", ...)` → `resources/js/pages/Posts/Index.tsx`.
-- `resources/js/pages/Error.tsx` — Custom Inertia error page.
-- `resources/views/app.html` — Root HTML template.
+- `resources/js/app.ts` — Inertia client entry point. `@inertiajs/vite` resolves pages from `resources/js/pages/**/*.vue`, so `createInertiaApp` needs no `resolve`.
+- `resources/js/pages/` — Page components matching `inertia.Render("Posts/Index", ...)` → `resources/js/pages/Posts/Index.vue`.
+- `resources/js/pages/Error.vue` — Custom Inertia error page.
+- `resources/views/app.html` — Root HTML template. It loads `resources/js/app.ts` and the page's `.vue` file with `vite`; there is no `viteReactRefresh` (Vue HMR needs no preamble).
 - `resources/css/app.css` — Tailwind CSS v4 entry point.
 - `bootstrap/app.go` — `inertia.Middleware` configuration, shared props (`share`), and error page.
 
-Put reusable components in `resources/js/components/`, layouts in `resources/js/layouts/`, and shared types in `resources/js/types/`. Keep types used by only one page in the page file.
+Put reusable components in `resources/js/components/`, layouts in `resources/js/layouts/`, composables in `resources/js/composables/`, and shared types in `resources/js/types/`. Keep types used by only one page in the page file.
 
 ## Backend-to-Frontend Conventions
 
@@ -27,21 +27,24 @@ Put reusable components in `resources/js/components/`, layouts in `resources/js/
 - The starter's `props.status` comes from session flash, such as a notice set with `With` on an expired-page redirect. See `inertia.md#expired-pages` in the installed docs for that pattern.
 - Return `web.Redirect(...)` or `web.RedirectRoute(...)` after `POST`/`PUT`/`PATCH`/`DELETE` handlers so Inertia follows the redirect cleanly. Validation errors automatically redirect back with errors attached to the form.
 
-## React, Inertia v3 & Tailwind v4 Conventions
+## Vue, Inertia v3 & Tailwind v4 Conventions
 
-- Type every page component's props explicitly to match the Go `inertia.Props{...}` payload.
-- Always use Inertia's `<Link>` component (not `<a>` tags) for internal links so navigation stays client-side.
-- Prefer Inertia's `<Form>` component from `@inertiajs/react` for form submissions (it handles CSRF, validation errors, `processing`, and resets cleanly). Use `useForm` only when you need programmatic control, and never submit raw `<form>` elements without Inertia.
-- Always handle the initial `undefined` state with a loading or skeleton state when rendering deferred props.
+- Write every component as a single-file component with `<script setup lang="ts">`. No Options API, no plain-JS `<script>`.
+- Type every page component's props with `defineProps<{ ... }>()` to match the Go `inertia.Props{...}` payload. Use `withDefaults` only for genuinely optional props.
+- **Never use `v-html`.** User-supplied and telemetry content (messages, stack traces, SQL, URLs, tags) is always rendered as text with `{{ }}` or bound attributes. Syntax highlighting, if ever added, must work on already-escaped text.
+- Always use Inertia's `<Link>` component from `@inertiajs/vue3` (not `<a>` tags) for internal links so navigation stays client-side.
+- Prefer Inertia's `<Form>` component from `@inertiajs/vue3` for form submissions (it handles CSRF, validation errors, `processing`, and resets cleanly; read them through its slot props, e.g. `<Form v-slot="{ errors, processing }">`). Use `useForm` only when you need programmatic control, and never submit raw `<form>` elements without Inertia.
+- Read shared props with `usePage()` from `@inertiajs/vue3` and wrap derived values in `computed`.
+- Always handle the initial `undefined` state with a loading or skeleton state when rendering deferred props (`<Deferred>` with a `#fallback` slot, or a `v-if` guard).
 - Configure Tailwind CSS v4 theme tokens in `resources/css/app.css` with `@import "tailwindcss";` and `@theme` (do not create a `tailwind.config.js`). Avoid deprecated v3 utilities (`bg-opacity-*` → `bg-blue-500/50`, `flex-shrink-*` → `shrink-*`, `flex-grow-*` → `grow-*`), prefer `gap-*` over margins for spacing between siblings, and match existing `dark:` variants if the app supports dark mode.
-- If SSR is enabled, keep initial server and client renders identical—pass timestamps, locale, or random values from Go props, or initialize browser-only state inside `useEffect`.
+- If SSR is enabled, keep initial server and client renders identical—pass timestamps, locale, or random values from Go props, or initialize browser-only state inside `onMounted`.
 - If frontend changes aren't appearing or you hit a Vite manifest error, run `npm run build` (or ensure `npm run dev` is running).
 
 ## Verification Commands
 
 ```sh
-npm run types:check   # TypeScript typecheck (tsc --noEmit)
-npm run check         # Vite Plus lint/format check
+npm run types:check   # vue-tsc --noEmit (checks .ts and .vue templates)
+npm run check         # Vite Plus lint/format check (covers .vue script blocks)
 npm run build         # Production frontend build
 npm run build:ssr     # Production client + SSR build
 ```
