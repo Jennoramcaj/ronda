@@ -14,6 +14,7 @@ node_modules/
 /bin/
 /apps/ingest/recorder
 /apps/ingest/ingest
+/apps/ingest/fixtures
 *.test
 *.out
 

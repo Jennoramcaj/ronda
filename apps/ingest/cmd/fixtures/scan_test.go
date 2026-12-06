@@ -1,0 +1,127 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestScanRules(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+		rule string // empty: no finding expected
+	}{
+		{"dsn with fake key", `{"dsn":"http:\/\/public@127.0.0.1:8099\/1"}`, ""},
+		{"dsn with real key", `{"dsn":"https://4f2a9c1b8e@o1.ingest.sentry.io/7"}`, "dsn-key"},
+		{"public_key placeholder", `{"trace":{"public_key":"public"}}`, ""},
+		{"public_key real", `{"trace":{"public_key":"4f2a9c1b8e"}}`, "dsn-key"},
+		{"sentry_key redacted", `{"query":{"x":["sentry_key=REDACTED"]}}`, ""},
+		{"sentry_key real", `Sentry sentry_version=7, sentry_key=4f2a9c1b8e`, "dsn-key"},
+
+		{"example.com email", `{"email":"sandbox-user@example.com"}`, ""},
+		{"real email", `{"email":"mario.rossi@gmail.com"}`, "email"},
+		{"package version is not an email", `{"release":"ronda-sandbox-vue@1.0.0"}`, ""},
+
+		{"empty cookie", `{"headers":{"Cookie":""}}`, ""},
+		{"cookie with value", `{"headers":{"Cookie":"laravel_session=abc"}}`, "auth-header"},
+		{"redacted authorization in meta", `"Authorization": ["REDACTED"]`, ""},
+		{"authorization pair", `"headers":[["Authorization","Basic dXNlcjpwYXNz"]]`, "auth-header"},
+		{"filtered set-cookie", `{"set-cookie":"[Filtered]"}`, ""},
+
+		{"loopback ip", `{"url":"http://127.0.0.1:8001/scenarios/queries"}`, ""},
+		{"documentation ip", `{"ip_address":"203.0.113.7"}`, ""},
+		{"android emulator host", `{"dsn":"http://public@10.0.2.2:8099/1"}`, ""},
+		{"private ip", `{"ip_address":"192.168.1.20"}`, "ip-address"},
+		{"public ipv6", `{"ip_address":"2a00:1450:4002:402::200e"}`, "ip-address"},
+		{"browser version is not an ip", `{"ua":"Chrome/143.0.0.0 Safari/537.36"}`, ""},
+
+		{"jwt", `{"x":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"}`, "token"},
+		{"bearer", `{"msg":"sent Bearer abcdefghijklmnop123"}`, "token"},
+		{"high entropy secret field", `{"api_token":"x7Kp2Qz9LmW4vB8nR3tY6uJ1"}`, "token"},
+		{"low entropy secret field", `{"password_hint":"aaaaaaaaaaaaaaaaaaaa"}`, ""},
+		{"filtered password", `{"password":"[Filtered]"}`, ""},
+
+		{"user path", `{"abs_path":"\/Users\/jenno\/code\/app\/routes\/web.php"}`, "user-path"},
+		{"relative path", `{"filename":"\/routes\/web.php"}`, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			findings := scanBytes("f", []byte(tt.line), rules)
+
+			if tt.rule == "" {
+				if len(findings) > 0 {
+					t.Fatalf("unexpected findings %+v", findings)
+				}
+				return
+			}
+			if len(findings) == 0 || findings[0].Rule != tt.rule {
+				t.Fatalf("got %+v, want rule %s", findings, tt.rule)
+			}
+		})
+	}
+}
+
+func TestHostnameRule(t *testing.T) {
+	r := []rule{hostnameRule("Jennos-MacBook.local")}
+
+	if f := scanBytes("f", []byte(`{"server_name":"jennos-macbook.local"}`), r); len(f) != 1 || f[0].Severity != warning {
+		t.Errorf("hostname not reported as warning: %+v", f)
+	}
+	if f := scanBytes("f", []byte(`{"server_name":"sandbox.example.com"}`), r); len(f) != 0 {
+		t.Errorf("unexpected findings %+v", f)
+	}
+}
+
+func TestPromoteCopiesBytesAndNumbersByArrival(t *testing.T) {
+	from, to := t.TempDir(), t.TempDir()
+	dir := filepath.Join(from, "sentry.php.laravel", "4.31.0", "queue-job")
+	write(t, filepath.Join(dir, "20261207T000002.000Z-000002-transaction.envelope"), "second\n")
+	write(t, filepath.Join(dir, "20261207T000001.000Z-000001-transaction.envelope"), "first\r\n")
+	write(t, filepath.Join(dir, "20261207T000001.000Z-000001-transaction.meta.json"), "{}")
+	write(t, filepath.Join(from, "sentry.php.laravel", "4.31.0", "unsorted", "x.envelope"), "stray")
+	stale := filepath.Join(to, "sentry.php.laravel", "4.31.0", "queue-job-3.envelope")
+	write(t, stale, "old")
+
+	var out strings.Builder
+	if ok, err := promote(&out, from, to); !ok || err != nil {
+		t.Fatalf("promote failed: %v\n%s", err, out.String())
+	}
+
+	dest := filepath.Join(to, "sentry.php.laravel", "4.31.0")
+	for name, want := range map[string]string{"queue-job-1.envelope": "first\r\n", "queue-job-1.meta.json": "{}", "queue-job-2.envelope": "second\n"} {
+		if got, _ := os.ReadFile(filepath.Join(dest, name)); string(got) != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	for _, gone := range []string{stale, filepath.Join(dest, "unsorted.envelope")} {
+		if _, err := os.Stat(gone); err == nil {
+			t.Errorf("%s should not exist", gone)
+		}
+	}
+}
+
+func TestPromoteRefusesBlockingFindings(t *testing.T) {
+	from, to := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(from, "sdk", "1.0", "capture", "a.envelope"), `{"email":"mario@gmail.com"}`)
+
+	var out strings.Builder
+	if ok, _ := promote(&out, from, to); ok {
+		t.Fatal("promote succeeded with a blocking finding")
+	}
+	if entries, _ := os.ReadDir(to); len(entries) != 0 {
+		t.Errorf("files were promoted: %v", entries)
+	}
+}
+
+func write(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
