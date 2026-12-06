@@ -15,6 +15,7 @@ apps/web/            Laravel Go (module `app`): dashboard Inertia + Vue e worker
 apps/ingest/         Go puro (module `ronda/ingest`): ingestion; cmd/recorder è solo per sviluppo
 pkg/telemetry/       Go puro (module `ronda/telemetry`): envelope, normalizzazione SQL, fingerprint
 fixtures/            envelope reali degli SDK (vedi fixtures/README.md)
+tools/sandbox/       app sandbox e runner di cattura delle fixture: codice di test, mai in build o immagini
 deploy/              compose e Dockerfile
 docs/                documento di architettura
 go.work              unisce i tre moduli

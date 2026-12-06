@@ -274,6 +274,7 @@ apps/web/              app Laravel Go: dashboard Inertia + Vue e worker
 apps/ingest/           servizio Go puro di ingestion
 pkg/telemetry/         tipi envelope, normalizzazione SQL, fingerprint (condivisi)
 fixtures/envelopes/    envelope reali catturati dagli SDK
+tools/sandbox/         app sandbox (Laravel, Vue, React Native) e runner per catturare le fixture; solo sviluppo
 deploy/                Dockerfile multi-stage e compose per Coolify
 ```
 

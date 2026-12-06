@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Captures one envelope set per scenario from the Laravel sandbox into
+# fixtures/_captured/sentry.php.laravel/. Development only.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+APP="$ROOT/tools/sandbox/laravel"
+CAPTURES="$ROOT/fixtures/_captured"
+RECORDER=http://127.0.0.1:8099
+PORT=${SANDBOX_PORT:-8001}
+WEB=http://127.0.0.1:$PORT
+TIMEOUT=${TIMEOUT:-30}
+TMP=$(mktemp -d)
+PIDS=()
+
+kill_tree() {
+    local child
+    for child in $(pgrep -P "$1" || true); do kill_tree "$child"; done
+    kill "$1" 2>/dev/null || true
+}
+
+cleanup() {
+    local pid
+    for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill_tree "$pid"; done
+    wait 2>/dev/null || true
+    rm -rf "$TMP"
+}
+trap cleanup EXIT INT TERM
+
+wait_http() {
+    local deadline=$((SECONDS + 30))
+    until curl -s -o /dev/null "$1"; do
+        [ $SECONDS -lt $deadline ] || { echo "timeout waiting for $1" >&2; exit 1; }
+        sleep 0.2
+    done
+}
+
+for url in "$RECORDER" "$WEB"; do
+    if curl -s -o /dev/null "$url"; then
+        echo "something is already listening on $url: stop it first" >&2
+        exit 1
+    fi
+done
+
+echo "==> recorder"
+(cd "$ROOT" && go build -o "$TMP/recorder" ./apps/ingest/cmd/recorder)
+rm -rf "$CAPTURES/sentry.php.laravel"
+"$TMP/recorder" -dir "$CAPTURES" >"$TMP/recorder.log" 2>&1 &
+PIDS+=($!)
+wait_http "$RECORDER/_ronda/captures"
+
+echo "==> sandbox app"
+cd "$APP"
+[ -d vendor ] || composer install --no-interaction --quiet
+if [ ! -f .env ]; then
+    cp .env.example .env
+    php artisan key:generate --quiet
+fi
+touch database/database.sqlite
+php artisan migrate:fresh --seed --force --quiet
+
+SERVER_PID=
+start_server() {
+    [ -z "$SERVER_PID" ] || { kill_tree "$SERVER_PID"; sleep 0.5; }
+    SENTRY_TRACES_SAMPLE_RATE="$1" PHP_CLI_SERVER_WORKERS=4 \
+        php artisan serve --host=127.0.0.1 --port="$PORT" --no-reload >"$TMP/serve.log" 2>&1 &
+    SERVER_PID=$!
+    PIDS+=("$SERVER_PID")
+    wait_http "$WEB/up"
+}
+
+set_scenario() {
+    curl -sf -o /dev/null -X POST "$RECORDER/_ronda/scenario" -d "{\"name\":\"$1\"}"
+}
+
+received() {
+    curl -s "$RECORDER/_ronda/captures?scenario=$1" | jq -r '[.captures[].types[]] | sort | join(" ")'
+}
+
+# missing REQUIRED RECEIVED: prints the required types (with multiplicity)
+# that were not received.
+missing() {
+    local got=" $2 " out="" t
+    for t in $1; do
+        if [[ "$got" == *" $t "* ]]; then
+            got="${got/ $t / }"
+        else
+            out+="$t "
+        fi
+    done
+    echo "${out% }"
+}
+
+ROWS=()
+FAILED=0
+
+# scenario NAME REQUIRED OPTIONAL COMMAND...
+scenario() {
+    local name=$1 required=$2 optional=$3
+    shift 3
+    echo "==> $name"
+    set_scenario "$name"
+    "$@" >/dev/null 2>&1 || true
+
+    local deadline=$((SECONDS + TIMEOUT)) got lacking
+    while :; do
+        got=$(received "$name")
+        lacking=$(missing "$required" "$got")
+        [ -n "$lacking" ] && [ $SECONDS -lt $deadline ] || break
+        sleep 0.5
+    done
+    sleep 1
+    got=$(received "$name")
+    lacking=$(missing "$required" "$got")
+
+    local status=OK
+    if [ -n "$lacking" ]; then
+        status="MISSING: $lacking"
+        FAILED=1
+    fi
+    local t
+    for t in $optional; do
+        [[ " $got " == *" $t "* ]] || status+=" (optional missing: $t)"
+    done
+    ROWS+=("$name|$(echo "$got" | tr ' ' '\n' | uniq -c | awk '{printf "%s%s×%s", sep, $2, $1; sep=", "}')|$status")
+}
+
+get() { curl -s -o /dev/null "$WEB/scenarios/$1"; }
+job() { get queue-job && php artisan queue:work --stop-when-empty --quiet; }
+schedule() { php artisan schedule:run --quiet; }
+many() { local i; for i in $(seq 1 "$2"); do get "$1"; done; }
+
+start_server 1.0
+scenario unhandled-exception "event transaction" "" get unhandled-exception
+scenario capture-exception "event transaction" "" get capture-exception
+scenario capture-message "event transaction" "" get capture-message
+scenario user-context "event transaction" "" get user-context
+scenario custom-fingerprint "event transaction" "" get custom-fingerprint
+scenario queries "transaction" "" get queries
+scenario n-plus-one "transaction" "" get n-plus-one
+scenario http-client "transaction transaction" "" get http-client
+scenario cache "transaction" "" get cache
+scenario queue-job "transaction transaction" "" job
+scenario scheduler "check_in check_in" "" schedule
+scenario log "log transaction" "" get log
+
+start_server 0.25
+scenario sample-rate "transaction" "client_report" many queries 20
+
+set_scenario unsorted
+echo
+{
+    echo "SCENARIO|RECEIVED|STATUS"
+    printf '%s\n' "${ROWS[@]}"
+} | column -t -s '|'
+echo
+echo "captures: $CAPTURES/sentry.php.laravel"
+exit $FAILED
