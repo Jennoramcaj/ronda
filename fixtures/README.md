@@ -96,17 +96,38 @@ Sentry.init({
 
 L'SDK browser invia l'envelope cross-origin: il preflight `OPTIONS` è gestito dal registratore.
 
-### sentry-react-native (`@sentry/react-native`)
+### sentry-react-native (`@sentry/react-native`), con la sandbox Expo
 
-| Scenario | Come | Item attesi |
+La sandbox è in `tools/sandbox/react-native` (Expo + expo-router + `@sentry/react-native`). Non c'è un
+runner automatico: si lancia a mano sul simulatore.
+
+```sh
+go run ./apps/ingest/cmd/recorder                 # terminale 1, dalla radice
+cd tools/sandbox/react-native && npm ci           # terminale 2
+npx expo run:ios                                  # oppure: npx expo run:android
+```
+
+`expo run` fa una development build con i moduli nativi di Sentry (le sessioni arrivano dall'SDK
+nativo). Con Expo Go funziona solo la parte JavaScript. L'upload delle source map è disattivato
+(`disableAutoUpload` nel plugin di `app.json`).
+
+Il DSN si ricava dalla piattaforma: `127.0.0.1` sul simulatore iOS, `10.0.2.2` sull'emulatore Android.
+Per un dispositivo fisico avvia il registratore con `-addr 0.0.0.0:8099` e imposta
+`EXPO_PUBLIC_RONDA_HOST=<IP della LAN>` prima di `expo run`.
+
+Ogni bottone chiama `/_ronda/scenario` prima di agire, quindi le catture finiscono già nella cartella
+dello scenario giusto:
+
+| Bottone | Scenario | Item attesi |
 |---|---|---|
-| Errore | `throw` in un handler e `Sentry.captureException` | `event` |
-| Transaction | Navigazione tra schermate con l'integrazione di React Navigation | `transaction` |
-| Sessione | Avvio dell'app, background, riapertura | `session` |
-| Sample rate < 1 | `tracesSampleRate: 0.25` | `client_report` |
+| `throw` | `throw` | `event` (in debug compare la redbox; in release l'app si chiude e l'evento può arrivare al riavvio) |
+| `captureException` | `capture-exception` | `event` |
+| `navigation` | `navigation` | `transaction` della navigazione verso `/second` |
+| `sample rate 0.25` | `sample-rate` | qualche `transaction` su 20 navigazioni, `client_report` (manda l'app in background per farli partire) |
+| `session` | `session` | `session`: dopo il bottone manda l'app in background e riaprila |
 
-Fai almeno una cattura con build di release, oltre a quella di sviluppo: gli SDK si comportano in modo
-diverso (stack trace, sessioni, invio in batch).
+Controlla cosa è arrivato con `curl 'http://127.0.0.1:8099/_ronda/captures?scenario=<nome>'`. Fai
+almeno una cattura anche con una build di release (`npx expo run:ios --configuration Release`).
 
 ### Client report
 
