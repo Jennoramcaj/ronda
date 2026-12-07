@@ -41,9 +41,10 @@ scenario → item ricevuti → OK/MISSING ed esce con codice ≠ 0 se manca un i
 `client_report` è opzionale: se manca viene segnalato senza fallire.
 
 - `scan` blocca su: chiave DSN diversa da `public`, email non `@example.com`, header `Cookie`,
-  `Authorization`, `Set-Cookie` con un valore, IP non loopback o di documentazione, token (JWT, `Bearer`,
-  valori ad alta entropia in campi tipo `token`/`secret`/`password`). Avvisa su percorsi
-  `/Users/…`/`/home/…` e sull'hostname della macchina.
+  `Authorization`, `Set-Cookie` con un valore, IP non loopback o di documentazione (`10.0.2.2`
+  dell'emulatore Android è consentito), token (JWT, `Bearer`, valori ad alta entropia in campi tipo
+  `token`/`secret`/`password`), percorsi assoluti `/Users/…` e `/home/<utente>/…`, hostname `*.local`
+  e il nome della macchina che esegue lo scan, in qualsiasi campo.
 - `promote` copia in `fixtures/envelopes/` solo se lo scan non ha bloccanti; gli scenari con più
   envelope sono numerati in ordine di arrivo (`queue-job-1`, `queue-job-2`), ogni `.envelope` ha
   accanto il suo `.meta.json`. Lo scenario `unsorted` non viene mai promosso. Ripromuovere uno
@@ -168,7 +169,7 @@ errori frontend, pageload e navigation, sessioni, e almeno una cattura con sampl
 - `user`: id, email, username, `ip_address` finti.
 - `request`: header, query string, body, URL.
 - `server_name`, `contexts.device`/`os`, nomi host.
-- Stack trace: `abs_path` e `filename` con percorsi locali come `/Users/<nome>/...` (avviso dello scan).
+- Stack trace: `abs_path` e `filename` con percorsi locali come `/Users/<nome>/...` (bloccati dallo scan).
 - Span `db.sql.query`: SQL senza valori (i binding sono disattivati di default).
 - Breadcrumb e log: messaggi senza token o dati personali.
 

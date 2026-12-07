@@ -57,6 +57,7 @@ var (
 	bearer         = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}`)
 	secretField    = regexp.MustCompile(`(?i)"([^"]*(?:token|secret|password|passwd|api_?key|access_?key)[^"]*)"\s*:\s*"([^"]{16,})"`)
 	userPath       = regexp.MustCompile(`\\?/(?:Users|home)\\?/[A-Za-z0-9._-]+`)
+	mdnsHost       = regexp.MustCompile(`(?i)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.local\b`)
 )
 
 var allowedNets = func() []*net.IPNet {
@@ -149,7 +150,14 @@ var rules = []rule{
 		return append(hits, submatchHits(sentryKeyParam, 1, line, isPlaceholder)...)
 	}},
 	{"email", blocking, func(line string) []hit {
-		return submatchHits(email, 1, line, func(domain string) bool { return strings.EqualFold(domain, "example.com") })
+		var hits []hit
+		for _, h := range submatchHits(email, 1, line, func(domain string) bool { return strings.EqualFold(domain, "example.com") }) {
+			// URL credentials ("http://public@host") belong to dsn-key.
+			if h.col == 0 || line[h.col-1] != '/' {
+				hits = append(hits, h)
+			}
+		}
+		return hits
 	}},
 	{"auth-header", blocking, func(line string) []hit {
 		ok := func(v string) bool { return v == "" || isPlaceholder(v) }
@@ -176,15 +184,29 @@ var rules = []rule{
 			return isPlaceholder(v) || entropy(v) < 3.5
 		})...)
 	}},
-	{"user-path", warning, func(line string) []hit { return matchHits(userPath, line) }},
+	{"user-path", blocking, func(line string) []hit {
+		// An absolute path, not a URL path: "example.com/home/x" has a host before it.
+		var hits []hit
+		for _, h := range matchHits(userPath, line) {
+			if h.col == 0 || !isWordByte(line[h.col-1]) && line[h.col-1] != '.' {
+				hits = append(hits, h)
+			}
+		}
+		return hits
+	}},
+	{"hostname", blocking, func(line string) []hit { return matchHits(mdnsHost, line) }},
 }
 
+// hostnameRule blocks the name of the machine running the scan, in any field.
 func hostnameRule(hostname string) rule {
-	names := []string{hostname}
+	var names []string
+	if hostname != "" && hostname != "localhost" {
+		names = append(names, hostname)
+	}
 	if short, _, ok := strings.Cut(hostname, "."); ok && len(short) >= 3 {
 		names = append(names, short)
 	}
-	return rule{"hostname", warning, func(line string) []hit {
+	return rule{"hostname", blocking, func(line string) []hit {
 		lower := strings.ToLower(line)
 		for _, name := range names {
 			if i := strings.Index(lower, strings.ToLower(name)); i >= 0 {

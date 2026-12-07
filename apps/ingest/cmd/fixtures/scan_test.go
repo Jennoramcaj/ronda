@@ -14,6 +14,7 @@ func TestScanRules(t *testing.T) {
 		rule string // empty: no finding expected
 	}{
 		{"dsn with fake key", `{"dsn":"http:\/\/public@127.0.0.1:8099\/1"}`, ""},
+		{"dsn with fake key and container host", `{"dsn":"http:\/\/public@host.docker.internal:8099\/1"}`, ""},
 		{"dsn with real key", `{"dsn":"https://4f2a9c1b8e@o1.ingest.sentry.io/7"}`, "dsn-key"},
 		{"public_key placeholder", `{"trace":{"public_key":"public"}}`, ""},
 		{"public_key real", `{"trace":{"public_key":"4f2a9c1b8e"}}`, "dsn-key"},
@@ -47,8 +48,17 @@ func TestScanRules(t *testing.T) {
 		{"low entropy secret field", `{"password_hint":"aaaaaaaaaaaaaaaaaaaa"}`, ""},
 		{"filtered password", `{"password":"[Filtered]"}`, ""},
 
-		{"user path", `{"abs_path":"\/Users\/jenno\/code\/app\/routes\/web.php"}`, "user-path"},
+		{"macos user path", `{"abs_path":"\/Users\/jenno\/code\/app\/routes\/web.php"}`, "user-path"},
+		{"linux user path", `{"abs_path":"/home/mario/app/routes/web.php"}`, "user-path"},
+		{"file url user path", `{"filename":"file:///Users/jenno/app/src/main.js"}`, "user-path"},
+		{"container path", `{"abs_path":"\/app\/routes\/web.php"}`, ""},
 		{"relative path", `{"filename":"\/routes\/web.php"}`, ""},
+		{"url path is not a user path", `{"url":"http:\/\/127.0.0.1:4173\/home\/about"}`, ""},
+
+		{"mdns hostname in server_name", `{"server_name":"Marios-MacBook-Pro.local"}`, "hostname"},
+		{"mdns hostname in kernel_version", `{"kernel_version":"Darwin Marios-Air.local 25.1.0"}`, "hostname"},
+		{"localhost is not mdns", `{"url":"http://localhost:8001/"}`, ""},
+		{"container hostname", `{"server_name":"sandbox"}`, ""},
 	}
 
 	for _, tt := range tests {
@@ -71,11 +81,19 @@ func TestScanRules(t *testing.T) {
 func TestHostnameRule(t *testing.T) {
 	r := []rule{hostnameRule("Jennos-MacBook.local")}
 
-	if f := scanBytes("f", []byte(`{"server_name":"jennos-macbook.local"}`), r); len(f) != 1 || f[0].Severity != warning {
-		t.Errorf("hostname not reported as warning: %+v", f)
+	for _, line := range []string{
+		`{"server_name":"jennos-macbook.local"}`,
+		`{"kernel_version":"Darwin Jennos-MacBook 25.1.0"}`,
+	} {
+		if f := scanBytes("f", []byte(line), r); len(f) != 1 || f[0].Severity != blocking {
+			t.Errorf("hostname not blocked in %s: %+v", line, f)
+		}
 	}
-	if f := scanBytes("f", []byte(`{"server_name":"sandbox.example.com"}`), r); len(f) != 0 {
+	if f := scanBytes("f", []byte(`{"server_name":"sandbox"}`), r); len(f) != 0 {
 		t.Errorf("unexpected findings %+v", f)
+	}
+	if f := scanBytes("f", []byte(`{"url":"http://localhost/"}`), []rule{hostnameRule("localhost")}); len(f) != 0 {
+		t.Errorf("localhost as machine name: unexpected findings %+v", f)
 	}
 }
 
