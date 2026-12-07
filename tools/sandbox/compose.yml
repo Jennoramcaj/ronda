@@ -1,0 +1,30 @@
+# Laravel sandbox for fixture capture, run by capture-laravel.sh. Development only.
+# Linux container like production: paths under /app, hostname `sandbox`, nothing from the dev machine.
+# The recorder runs on the host on 127.0.0.1:8099; host.docker.internal reaches the host loopback
+# with Docker Desktop and OrbStack on macOS.
+name: ronda-sandbox
+
+services:
+  laravel:
+    build:
+      context: laravel
+      dockerfile_inline: |
+        FROM php:8.6.0-cli-trixie
+        RUN apt-get update && apt-get install -y --no-install-recommends unzip \
+            && rm -rf /var/lib/apt/lists/*
+        COPY --from=composer:2.11.3 /usr/bin/composer /usr/bin/composer
+    hostname: sandbox
+    working_dir: /app
+    volumes:
+      - ./laravel:/app
+      - vendor:/app/vendor
+    environment:
+      SENTRY_LARAVEL_DSN: http://public@host.docker.internal:8099/1
+      SENTRY_TRACES_SAMPLE_RATE: ${SANDBOX_TRACES_SAMPLE_RATE:-1.0}
+      PHP_CLI_SERVER_WORKERS: 4
+    ports:
+      - 127.0.0.1:${SANDBOX_PORT:-8001}:8001
+    command: php artisan serve --host=0.0.0.0 --port=8001 --no-reload
+
+volumes:
+  vendor:

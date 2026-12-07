@@ -24,11 +24,11 @@ fixtures/envelopes/<sdk>/<versione>/<scenario>[-n].envelope   fixture revisionat
 ## Flusso automatico (Laravel e Vue)
 
 Quando cambia la versione di un SDK, aggiorna la dipendenza nella sandbox e rifai questi passi.
-Requisiti: Go, PHP 8.4 + Composer, Node, `jq`. Le porte 8099 (registratore), 8001 (Laravel) e 4173
-(Vue) devono essere libere.
+Requisiti: Go, Docker (Docker Desktop o OrbStack), Node, `jq`. Le porte 8099 (registratore), 8001
+(Laravel) e 4173 (Vue) devono essere libere.
 
 ```sh
-tools/sandbox/capture-laravel.sh        # sentry-laravel: avvia registratore e artisan serve, esegue gli scenari
+tools/sandbox/capture-laravel.sh        # sentry-laravel: registratore sull'host, app nel container, esegue gli scenari
 node tools/sandbox/capture-vue.mjs      # @sentry/vue: Chromium headless con Playwright su vite preview
 go run ./apps/ingest/cmd/fixtures scan  # cerca dati personali in fixtures/_captured
 go run ./apps/ingest/cmd/fixtures promote
@@ -75,7 +75,10 @@ Configurazione rilevante (letta dal `vendor/` della versione installata):
   da soli: la sandbox lo attiva e chiama `ClientReportAggregator::flush()` a fine richiesta.
   Anche così, sentry-laravel 4.31 non chiude le transaction non campionate, quindi lo scarto per
   `sample_rate` non produce client report.
-- `server_name` è fissato a `sandbox.example.com` per non mettere l'hostname nelle fixture.
+- L'app gira in un container Linux (`tools/sandbox/compose.yml`, PHP CLI ufficiale, `hostname: sandbox`,
+  codice in `/app`, `vendor/` in un volume): `abs_path`, `server_name` e `kernel_version` sono quelli
+  del container, come in produzione. Il container raggiunge il registratore sull'host con
+  `host.docker.internal`, che con Docker Desktop e OrbStack su macOS arriva al `127.0.0.1` dell'host.
 - `artisan serve` gira con `--no-reload`: serve per `PHP_CLI_SERVER_WORKERS=4` e per far arrivare
   `SENTRY_TRACES_SAMPLE_RATE` al server.
 

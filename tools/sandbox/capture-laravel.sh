@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-APP="$ROOT/tools/sandbox/laravel"
+SANDBOX="$ROOT/tools/sandbox"
 CAPTURES="$ROOT/fixtures/_captured"
 RECORDER=http://127.0.0.1:8099
 PORT=${SANDBOX_PORT:-8001}
@@ -12,6 +12,10 @@ WEB=http://127.0.0.1:$PORT
 TIMEOUT=${TIMEOUT:-30}
 TMP=$(mktemp -d)
 PIDS=()
+export SANDBOX_PORT=$PORT
+
+compose() { docker compose -f "$SANDBOX/compose.yml" "$@"; }
+artisan() { compose exec -T laravel php artisan "$@"; }
 
 kill_tree() {
     local child
@@ -21,6 +25,7 @@ kill_tree() {
 
 cleanup() {
     local pid
+    compose down --timeout 2 >/dev/null 2>&1 || true
     for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill_tree "$pid"; done
     wait 2>/dev/null || true
     rm -rf "$TMP"
@@ -49,23 +54,18 @@ rm -rf "$CAPTURES/sentry.php.laravel"
 PIDS+=($!)
 wait_http "$RECORDER/_ronda/captures"
 
-echo "==> sandbox app"
-cd "$APP"
-[ -d vendor ] || composer install --no-interaction --quiet
-if [ ! -f .env ]; then
-    cp .env.example .env
-    php artisan key:generate --quiet
-fi
-touch database/database.sqlite
-php artisan migrate:fresh --seed --force --quiet
+echo "==> sandbox app (container)"
+compose build --quiet
+compose run --rm -T laravel sh -c '
+    composer install --no-interaction --quiet
+    [ -f .env ] || { cp .env.example .env && php artisan key:generate --quiet; }
+    touch database/database.sqlite
+    php artisan migrate:fresh --seed --force --quiet
+'
 
-SERVER_PID=
+# start_server RATE: (re)creates the container with the given traces sample rate.
 start_server() {
-    [ -z "$SERVER_PID" ] || { kill_tree "$SERVER_PID"; sleep 0.5; }
-    SENTRY_TRACES_SAMPLE_RATE="$1" PHP_CLI_SERVER_WORKERS=4 \
-        php artisan serve --host=127.0.0.1 --port="$PORT" --no-reload >"$TMP/serve.log" 2>&1 &
-    SERVER_PID=$!
-    PIDS+=("$SERVER_PID")
+    SANDBOX_TRACES_SAMPLE_RATE="$1" compose up -d --quiet-pull laravel >/dev/null 2>&1
     wait_http "$WEB/up"
 }
 
@@ -126,8 +126,8 @@ scenario() {
 }
 
 get() { curl -s -o /dev/null "$WEB/scenarios/$1"; }
-job() { get queue-job && php artisan queue:work --stop-when-empty --quiet; }
-schedule() { php artisan schedule:run --quiet; }
+job() { get queue-job && artisan queue:work --stop-when-empty --quiet; }
+schedule() { artisan schedule:run --quiet; }
 many() { local i; for i in $(seq 1 "$2"); do get "$1"; done; }
 
 start_server 1.0

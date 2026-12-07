@@ -53,9 +53,6 @@ return [
     // Off by default in sentry-php 4.x. The sandbox also flushes them by hand (see AppServiceProvider).
     'send_client_reports' => env('SENTRY_SEND_CLIENT_REPORTS', false),
 
-    // Keeps the developer's hostname out of the fixtures.
-    'server_name' => env('SENTRY_SERVER_NAME', gethostname()),
-
     // @see: https://docs.sentry.io/platforms/php/guides/laravel/configuration/options/#send_default_pii
     'send_default_pii' => env('SENTRY_SEND_DEFAULT_PII', false),
 
