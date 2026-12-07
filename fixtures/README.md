@@ -2,7 +2,10 @@
 
 Gli envelope reali inviati dagli SDK Sentry sono la base dei test di parser, normalizzazione e viste
 (vedi `docs/architecture.md`, "Fixture prima del codice"). Il **gate della fase 0** è superato quando
-ci sono fixture per tutti gli item usati nelle fasi 1 e 2; lo verifica il test di contratto:
+ci sono fixture per tutti gli item usati nelle fasi 1 e 2: `event`, `transaction` e `client_report` da
+sentry-laravel; gli stessi più `span` v2 dall'SDK JavaScript. Lo verifica il test di contratto, che
+controlla anche il formato di ogni item `span` v2 (`version: 2`, numero di `items` uguale a
+`item_count`, `span_id`, `trace_id`, `start_timestamp`, `end_timestamp` su ogni span):
 
 ```sh
 go test ./pkg/telemetry/envelope -run Phase0 -v    # si salta finché fixtures/envelopes/ è vuota

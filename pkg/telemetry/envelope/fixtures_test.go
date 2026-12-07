@@ -1,6 +1,9 @@
 package envelope
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,9 +14,12 @@ import (
 // productionLimits mirrors docs/architecture.md: 1 MB per item.
 var productionLimits = Limits{MaxItems: 1000, MaxItemSize: 1 << 20}
 
-// TestFixturesMeetPhase0Gate parses every promoted fixture and checks the
-// phase 0 gate: event and transaction from sentry-laravel and from the
-// JavaScript SDK, and client_report from at least one of them.
+const spanV2ContentType = "application/vnd.sentry.items.span.v2+json"
+
+// TestFixturesMeetPhase0Gate parses every promoted fixture, checks the span
+// v2 contract on every span item and checks the phase 0 gate: event,
+// transaction and client_report from sentry-laravel; the same plus span v2
+// from the JavaScript SDK.
 func TestFixturesMeetPhase0Gate(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "fixtures", "envelopes")
 
@@ -54,18 +60,92 @@ func TestFixturesMeetPhase0Gate(t *testing.T) {
 			continue
 		}
 		for _, it := range env.Items {
-			types[sdk][it.Type] = true
+			typ := it.Type
+			if it.Type == "span" {
+				if err := checkSpanV2(it); err != nil {
+					t.Errorf("%s: span item: %v", f, err)
+					continue
+				}
+				typ = "span v2"
+			}
+			types[sdk][typ] = true
 		}
 	}
 
+	want := map[string][]string{
+		"laravel":    {"event", "transaction", "client_report"},
+		"javascript": {"event", "transaction", "span v2", "client_report"},
+	}
 	for _, sdk := range []string{"laravel", "javascript"} {
-		for _, item := range []string{"event", "transaction"} {
+		for _, item := range want[sdk] {
 			if !types[sdk][item] {
 				t.Errorf("no %s item in the %s fixtures", item, sdk)
 			}
 		}
 	}
-	if !types["laravel"]["client_report"] && !types["javascript"]["client_report"] {
-		t.Error("no client_report item in the laravel or javascript fixtures")
+}
+
+// checkSpanV2 checks the span streaming contract the ingestion will rely on
+// (docs/architecture.md, "Due formati per le trace").
+func checkSpanV2(it Item) error {
+	var h struct {
+		ContentType string `json:"content_type"`
+		ItemCount   *int   `json:"item_count"`
+	}
+	if err := json.Unmarshal(it.Header, &h); err != nil {
+		return err
+	}
+	if h.ContentType != spanV2ContentType {
+		return fmt.Errorf("content_type %q, want %q", h.ContentType, spanV2ContentType)
+	}
+	if h.ItemCount == nil {
+		return errors.New("header has no item_count")
+	}
+
+	var p struct {
+		Version *int                         `json:"version"`
+		Items   []map[string]json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(it.Payload, &p); err != nil {
+		return fmt.Errorf("payload is not a JSON object with an items array: %v", err)
+	}
+	if p.Version == nil || *p.Version != 2 {
+		return errors.New("payload version is not 2")
+	}
+	if len(p.Items) != *h.ItemCount {
+		return fmt.Errorf("%d spans in the payload, item_count says %d", len(p.Items), *h.ItemCount)
+	}
+	for i, span := range p.Items {
+		for _, field := range []string{"span_id", "trace_id", "start_timestamp", "end_timestamp"} {
+			if v, ok := span[field]; !ok || string(v) == "null" {
+				return fmt.Errorf("span %d has no %s", i, field)
+			}
+		}
+	}
+	return nil
+}
+
+func TestCheckSpanV2(t *testing.T) {
+	const header = `{"type":"span","item_count":1,"content_type":"application/vnd.sentry.items.span.v2+json"}`
+	const span = `{"span_id":"a","trace_id":"b","start_timestamp":1,"end_timestamp":2}`
+	tests := []struct {
+		name, header, payload string
+		ok                    bool
+	}{
+		{"valid", header, `{"version":2,"items":[` + span + `]}`, true},
+		{"wrong content type", `{"type":"span","item_count":1,"content_type":"application/json"}`, `{"version":2,"items":[` + span + `]}`, false},
+		{"no item_count", `{"type":"span","content_type":"application/vnd.sentry.items.span.v2+json"}`, `{"version":2,"items":[` + span + `]}`, false},
+		{"version 1", header, `{"version":1,"items":[` + span + `]}`, false},
+		{"count mismatch", header, `{"version":2,"items":[` + span + `,` + span + `]}`, false},
+		{"missing end_timestamp", header, `{"version":2,"items":[{"span_id":"a","trace_id":"b","start_timestamp":1}]}`, false},
+		{"not an object", header, `[` + span + `]`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkSpanV2(Item{Type: "span", Header: json.RawMessage(tt.header), Payload: []byte(tt.payload)})
+			if (err == nil) != tt.ok {
+				t.Fatalf("err = %v, want ok = %v", err, tt.ok)
+			}
+		})
 	}
 }
