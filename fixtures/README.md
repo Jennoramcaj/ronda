@@ -80,6 +80,7 @@ scenario → item ricevuti → OK/MISSING ed esce con codice ≠ 0 se manca un i
 | `scheduler` | `schedule:run` di un comando con `->sentryMonitor()` | 2 × `check_in` |
 | `log` | `Log::info`/`warning` sul canale `sentry_logs` | `log`, `transaction` |
 | `before-send-discard` | eccezione non gestita scartata da `before_send` | `client_report` (`before_send`, `error`), `transaction` |
+| `ignored-transaction` | `GET /up`, che è in `ignore_transactions`: la transaction è scartata da un event processor | `client_report` (`event_processor`) |
 | `sample-rate` | 20 richieste con `SENTRY_TRACES_SAMPLE_RATE=0.25` | `transaction` (+ `client_report` opzionale) |
 
 Configurazione rilevante (letta dal `vendor/` della versione installata):

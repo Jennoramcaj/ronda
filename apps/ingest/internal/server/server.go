@@ -47,28 +47,29 @@ type Server struct {
 	// slots bounds the requests reading and decoding a body at once: each may
 	// hold its decompressed body and decoded events in memory.
 	slots chan struct{}
-
-	// Items accepted and discarded, by type, for the periodic log. The set of
-	// names is fixed, so SDKs cannot grow it.
-	discarded map[string]*atomic.Int64
 }
 
-// discardedTypes are accepted with 200 and not stored in phase 1.
-var discardedTypes = []string{"transaction", "span", "session", "sessions", "check_in", "log", "attachment",
-	"profile", "profile_chunk", "replay_event", "replay_recording", "replay_video", "statsd", "metric_meta",
-	"user_report", "feedback", "trace_metric", "otel_log", "other"}
+// unsupportedReason marks, in client_outcomes, items ingest accepts and does
+// not store yet (transactions, spans, sessions, logs...).
+const unsupportedReason = "unsupported_item"
+
+// itemCategories maps item types to Sentry data categories; other types are
+// counted under their own name.
+var itemCategories = map[string]string{
+	"transaction": "transaction", "span": "span", "session": "session", "sessions": "session",
+	"check_in": "monitor", "log": "log_item", "otel_log": "log_item", "attachment": "attachment",
+	"profile": "profile", "profile_chunk": "profile_chunk", "replay_event": "replay",
+	"replay_recording": "replay", "replay_video": "replay", "feedback": "feedback",
+	"user_report": "user_report", "statsd": "metric_bucket", "trace_metric": "trace_metric",
+}
 
 func New(cfg config.Config, keys *projects.Cache, buf *batch.Buffer) *Server {
 	s := &Server{
 		cfg: cfg, keys: keys, buf: buf,
 		ipLimit:   ratelimit.New(cfg.RateLimitKeys),
 		keyLimit:  ratelimit.New(cfg.RateLimitKeys),
-		now:       time.Now,
-		discarded: map[string]*atomic.Int64{},
-		slots:     make(chan struct{}, max(1, cfg.MaxConcurrent)),
-	}
-	for _, t := range discardedTypes {
-		s.discarded[t] = new(atomic.Int64)
+		now:      time.Now,
+		slots:    make(chan struct{}, max(1, cfg.MaxConcurrent)),
 	}
 	return s
 }
@@ -247,7 +248,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				return
 			}
 		default:
-			s.countDiscarded(it.Type)
+			unsupported(it, projectID, received, outcomes)
 		}
 	}
 
@@ -279,23 +280,25 @@ func unavailable(w http.ResponseWriter, err error) {
 	fail(w, http.StatusServiceUnavailable, err.Error())
 }
 
-func (s *Server) countDiscarded(typ string) {
-	c, ok := s.discarded[typ]
+// unsupported counts an item ingest does not store, so the loss is visible in
+// client_outcomes like the SDK's own discards.
+func unsupported(it envelope.Item, projectID int64, received time.Time, outcomes map[store.OutcomeKey]int64) {
+	category, ok := itemCategories[it.Type]
 	if !ok {
-		c = s.discarded["other"]
+		category = outcomeName(it.Type)
 	}
-	c.Add(1)
-}
-
-// Discarded returns and resets the discarded item counters.
-func (s *Server) Discarded() map[string]int64 {
-	out := map[string]int64{}
-	for t, c := range s.discarded {
-		if n := c.Swap(0); n > 0 {
-			out[t] = n
-		}
+	if category == "" {
+		return
 	}
-	return out
+	var h struct {
+		ItemCount int64 `json:"item_count"`
+	}
+	json.Unmarshal(it.Header, &h)
+	quantity := int64(1)
+	if h.ItemCount > 0 && h.ItemCount <= 1e6 {
+		quantity = h.ItemCount // span and log containers carry several
+	}
+	outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: category, Reason: unsupportedReason}] += quantity
 }
 
 // readBody reads the body within the compressed limit and decompresses it
@@ -395,7 +398,8 @@ func (s *Server) eventTime(ts, received time.Time) time.Time {
 const maxOutcomesPerReport = 100
 
 // clientReport adds a client_report's discarded counts to outcomes, bucketed
-// by the minute the report arrived.
+// by the minute the report arrived. Categories and reasons are stored as the
+// SDK sends them, without a closed list.
 func clientReport(payload []byte, projectID int64, received time.Time, outcomes map[store.OutcomeKey]int64) error {
 	var report struct {
 		Discarded []struct {
@@ -411,25 +415,23 @@ func clientReport(payload []byte, projectID int64, received time.Time, outcomes 
 	}
 	bucket := received.Truncate(time.Minute)
 	for _, d := range report.Discarded {
-		if d.Quantity <= 0 || d.Quantity > 1e9 || !outcomeName(d.Reason) || !outcomeName(d.Category) {
+		category, reason := outcomeName(d.Category), outcomeName(d.Reason)
+		if d.Quantity <= 0 || d.Quantity > 1e9 || category == "" || reason == "" {
 			continue
 		}
-		outcomes[store.OutcomeKey{Bucket: bucket, ProjectID: projectID, Category: d.Category, Reason: d.Reason}] += d.Quantity
+		outcomes[store.OutcomeKey{Bucket: bucket, ProjectID: projectID, Category: category, Reason: reason}] += d.Quantity
 	}
 	return nil
 }
 
-// outcomeName accepts the short identifiers SDKs use, like sample_rate or before_send.
-func outcomeName(s string) bool {
-	if s == "" || len(s) > 64 {
-		return false
+// outcomeName keeps a category or reason as sent, minus what Postgres text
+// cannot hold (NUL) and beyond 200 bytes.
+func outcomeName(s string) string {
+	s = strings.ReplaceAll(s, "\x00", "")
+	if len(s) > 200 {
+		s = strings.ToValidUTF8(s[:200], "")
 	}
-	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
-			return false
-		}
-	}
-	return true
+	return s
 }
 
 // sentryKey reads the key from X-Sentry-Auth or the sentry_key parameter.
@@ -480,11 +482,10 @@ func (s *Server) trusted(addr netip.Addr) bool {
 	return false
 }
 
-// LogStats logs what was discarded and written since the last call.
+// LogStats logs what was written and dropped since the last call.
 func (s *Server) LogStats() {
 	slog.Info("ingest stats",
 		"written", s.buf.Written.Swap(0), "dropped", s.buf.Dropped.Swap(0),
-		"discarded_items", s.Discarded(),
 		"ip_buckets", s.ipLimit.Len(), "key_buckets", s.keyLimit.Len())
 }
 

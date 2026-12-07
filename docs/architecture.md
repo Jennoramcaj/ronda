@@ -99,8 +99,12 @@ Riferimento del protocollo: https://develop.sentry.dev
 | `check_in`                              | Monitor dello scheduler                       | 3 |
 | `log`                                   | Log strutturati                               | 3 |
 | `session`, `sessions`                   | Release health (sessioni senza crash)         | 4 |
-| `client_report`                         | Eventi scartati dall'SDK: contati, non salvati| 1 |
+| `client_report`                         | Eventi scartati dall'SDK: contati in `client_outcomes` così come arrivano | 1 |
 | Altri (`attachment`, `profile`, `replay_*`) | Accettati con `200` e scartati            | — |
+
+Finché un tipo di item non è gestito, l'ingestion lo accetta e lo conta in `client_outcomes` con
+reason `unsupported_item` e la categoria Sentry corrispondente (`transaction`, `span`, `session`,
+`monitor`, `log_item`…; la quantità è `item_count` quando c'è), così la perdita resta visibile.
 
 ### Da Sentry alle viste in stile Nightwatch
 

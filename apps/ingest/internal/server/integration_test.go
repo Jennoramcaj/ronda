@@ -547,3 +547,35 @@ func TestIntegrationBackpressureHeaders(t *testing.T) {
 		t.Errorf("database unavailable: %d, Retry-After %q", resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
 }
+
+func TestIntegrationUnsupportedItemsAndReportsAreCounted(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	dir := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes")
+	sends := []request{
+		{project: 1, key: keyA, body: readFile(t, filepath.Join(dir, "sentry.php.laravel", "4.31.0", "cache-transaction.envelope"))},
+		{project: 1, key: keyA, body: readFile(t, filepath.Join(dir, "sentry.php.laravel", "4.31.0", "ignored-transaction-client_report.envelope"))},
+		{project: 2, key: keyB, body: readFile(t, filepath.Join(dir, "sentry.javascript.vue", "11.23.0", "pageload-stream-span.envelope"))},
+		// An item type ingest has never heard of, and a client report with names outside any list.
+		{project: 2, key: keyB, body: []byte("{}\n{\"type\":\"hologram\"}\n{}\n{\"type\":\"client_report\"}\n" +
+			`{"discarded_events":[{"category":"future_category","reason":"brand new reason","quantity":3}]}` + "\n")},
+	}
+	for i, r := range sends {
+		if got := h.do(t, r).StatusCode; got != 200 {
+			t.Fatalf("envelope %d: %d", i, got)
+		}
+	}
+	h.buf.Flush(context.Background())
+
+	got := query[string](t, admin, `
+		select string_agg(x, ', ' order by x) from (
+			select project_id || ' ' || category || ' ' || reason || ' ' || sum(quantity) as x
+			from client_outcomes group by project_id, category, reason) o`)
+	want := "1 span event_processor 5, 1 transaction event_processor 1, 1 transaction unsupported_item 1, " +
+		"2 future_category brand new reason 3, 2 hologram unsupported_item 1, 2 span unsupported_item 13"
+	if got != want {
+		t.Errorf("client_outcomes:\n got %s\nwant %s", got, want)
+	}
+	if n := query[int64](t, admin, `select count(*) from events`); n != 0 {
+		t.Errorf("%d events stored from unsupported items", n)
+	}
+}
