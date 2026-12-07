@@ -82,8 +82,10 @@ Riferimento del protocollo: https://develop.sentry.dev
 - `POST /api/{project_id}/envelope/`: endpoint principale, usato da tutti gli SDK moderni.
 - DSN nel formato `https://<public_key>@ingest.<dominio>/<project_id>`; chiave letta dall'header
   `X-Sentry-Auth` o dal parametro `sentry_key`.
-- Body in chiaro o compresso `gzip`; CORS abilitato solo per le origini consentite dal progetto
-  (serve agli SDK browser).
+- Body in chiaro o compresso (`gzip`, `deflate`, `br`, `zstd`); CORS abilitato solo per le origini
+  consentite dal progetto (serve agli SDK browser). Se il progetto ha origini configurate, una richiesta
+  con un header `Origin` fuori lista riceve `403` e non salva niente, e così il suo preflight; le
+  richieste senza `Origin` (SDK server-side) sono accettate.
 - Risposte: `200` con l'id dell'evento; `429` con `Retry-After` e `X-Sentry-Rate-Limits` quando il
   progetto supera il limite, così l'SDK rallenta da solo.
 

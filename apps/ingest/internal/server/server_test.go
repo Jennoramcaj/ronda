@@ -173,25 +173,42 @@ func TestAuthentication(t *testing.T) {
 }
 
 func TestCORS(t *testing.T) {
-	h := newHarness(t, testConfig(), &memWriter{}, testKeys)
+	w := &memWriter{}
+	h := newHarness(t, testConfig(), w, testKeys)
 	body := eventEnvelope(simpleEvent)
 	allow := func(r *http.Response) string { return r.Header.Get("Access-Control-Allow-Origin") }
+	origin := func(o string) map[string]string { return map[string]string{"Origin": o} }
 
-	if got := allow(h.do(t, request{key: keyA, body: body, header: map[string]string{"Origin": "https://shop.example.com"}})); got != "https://shop.example.com" {
-		t.Errorf("allowed origin: header %q", got)
+	if resp := h.do(t, request{key: keyA, body: body, header: origin("https://shop.example.com")}); resp.StatusCode != 200 || allow(resp) != "https://shop.example.com" {
+		t.Errorf("allowed origin: %d, header %q", resp.StatusCode, allow(resp))
 	}
-	if got := allow(h.do(t, request{key: keyA, body: body, header: map[string]string{"Origin": "https://evil.example.com"}})); got != "" {
-		t.Errorf("other origin got header %q", got)
+	if resp := h.do(t, request{key: keyA, body: body, header: origin("https://evil.example.com")}); resp.StatusCode != 403 || allow(resp) != "" {
+		t.Errorf("other origin: %d, header %q", resp.StatusCode, allow(resp))
 	}
-	if got := allow(h.do(t, request{project: 2, key: keyB, body: body, header: map[string]string{"Origin": "https://shop.example.com"}})); got != "" {
-		t.Errorf("empty allow list got header %q", got)
+	if resp := h.do(t, request{key: keyA, body: body}); resp.StatusCode != 200 || allow(resp) != "" {
+		t.Errorf("no origin (server-side SDK): %d, header %q", resp.StatusCode, allow(resp))
 	}
-	pre := h.do(t, request{method: http.MethodOptions, header: map[string]string{"Origin": "https://shop.example.com"}})
+	if resp := h.do(t, request{project: 2, key: keyB, body: body, header: origin("https://shop.example.com")}); resp.StatusCode != 200 || allow(resp) != "" {
+		t.Errorf("project without origins: %d, header %q", resp.StatusCode, allow(resp))
+	}
+	h.buf.Flush(context.Background())
+	if len(w.rows) != 3 {
+		t.Errorf("%d events buffered, want 3: the refused origin must store nothing", len(w.rows))
+	}
+
+	pre := h.do(t, request{method: http.MethodOptions, header: origin("https://shop.example.com")})
 	if pre.StatusCode != 204 || allow(pre) != "https://shop.example.com" || pre.Header.Get("Access-Control-Allow-Methods") == "" {
 		t.Errorf("preflight: %d %v", pre.StatusCode, pre.Header)
 	}
-	if pre := h.do(t, request{method: http.MethodOptions, header: map[string]string{"Origin": "https://evil.example.com"}}); allow(pre) != "" {
-		t.Errorf("preflight from another origin got %q", allow(pre))
+	for name, req := range map[string]request{
+		"other origin":     {method: http.MethodOptions, header: origin("https://evil.example.com")},
+		"no origins":       {method: http.MethodOptions, project: 2, header: origin("https://shop.example.com")},
+		"unknown project":  {method: http.MethodOptions, project: 9, header: origin("https://shop.example.com")},
+		"no Origin header": {method: http.MethodOptions},
+	} {
+		if pre := h.do(t, req); pre.StatusCode != 403 || allow(pre) != "" {
+			t.Errorf("preflight, %s: %d, header %q", name, pre.StatusCode, allow(pre))
+		}
 	}
 }
 

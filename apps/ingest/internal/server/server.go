@@ -122,13 +122,15 @@ func (s *Server) preflight(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "starting")
 		return
 	}
-	if id, err := strconv.ParseInt(r.PathValue("project_id"), 10, 64); err == nil {
-		if p, ok := s.keys.Project(id); ok && s.cors(w, r, p) {
-			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "content-type, x-sentry-auth, sentry-trace, baggage")
-			w.Header().Set("Access-Control-Max-Age", "86400")
-		}
+	id, err := strconv.ParseInt(r.PathValue("project_id"), 10, 64)
+	p, ok := s.keys.Project(id)
+	if err != nil || !ok || !s.cors(w, r, p) {
+		fail(w, http.StatusForbidden, "forbidden")
+		return
 	}
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "content-type, x-sentry-auth, sentry-trace, baggage")
+	w.Header().Set("Access-Control-Max-Age", "86400")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -170,7 +172,12 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 		fail(w, http.StatusForbidden, "invalid key")
 		return
 	}
-	s.cors(w, r, project)
+	// A browser request from an origin the project does not list is refused
+	// before reading the body. Requests without Origin (server-side SDKs) pass.
+	if !s.cors(w, r, project) && r.Header.Get("Origin") != "" && len(project.AllowedOrigins) > 0 {
+		fail(w, http.StatusForbidden, "forbidden")
+		return
+	}
 	if ok, wait := s.keyLimit.Allow(key, project.EventsPerMinute); !ok {
 		s.tooMany(w, wait)
 		return

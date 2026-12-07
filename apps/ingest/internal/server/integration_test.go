@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -271,15 +272,31 @@ func TestIntegrationKeys(t *testing.T) {
 }
 
 func TestIntegrationCORS(t *testing.T) {
-	h, _, _, _ := integrationHarness(t)
+	h, admin, _, _ := integrationHarness(t)
 	body := eventEnvelope(simpleEvent)
 	resp := h.do(t, request{project: 2, key: keyB, body: body, header: map[string]string{"Origin": "http://127.0.0.1:4173"}})
-	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "http://127.0.0.1:4173" {
-		t.Errorf("allowed origin: %q", got)
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); resp.StatusCode != 200 || got != "http://127.0.0.1:4173" {
+		t.Errorf("allowed origin: %d, %q", resp.StatusCode, got)
 	}
-	resp = h.do(t, request{project: 2, key: keyB, body: body, header: map[string]string{"Origin": "https://evil.example.com"}})
-	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "" {
-		t.Errorf("other origin: %q", got)
+	h.buf.Flush(context.Background())
+	if _, err := admin.Exec(context.Background(), `truncate events`); err != nil {
+		t.Fatal(err)
+	}
+
+	// A simple request (POST text/plain, no preflight) from a page on another site.
+	other := eventEnvelope(`{"event_id":"33333333333333333333333333333333","message":"from evil"}`)
+	resp = h.do(t, request{project: 2, key: keyB, body: other,
+		header: map[string]string{"Origin": "https://evil.example.com", "Content-Type": "text/plain;charset=UTF-8"}})
+	if resp.StatusCode != 403 || resp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Errorf("other origin: %d, %q", resp.StatusCode, resp.Header.Get("Access-Control-Allow-Origin"))
+	}
+	pre := h.do(t, request{project: 2, method: http.MethodOptions, header: map[string]string{"Origin": "https://evil.example.com"}})
+	if pre.StatusCode != 403 {
+		t.Errorf("preflight from another origin: %d, want 403", pre.StatusCode)
+	}
+	h.buf.Flush(context.Background())
+	if n := query[int64](t, admin, `select count(*) from events`); n != 0 {
+		t.Errorf("%d events stored from a refused origin", n)
 	}
 }
 
