@@ -33,6 +33,9 @@ func createIssuesTables(ctx context.Context) error {
 		table.Unique("project_id", "fingerprint")
 		table.Index("project_id", "status", "last_seen")
 	})
+	if err == nil {
+		err = withTimeZone(ctx, "issues", "first_seen", "last_seen", "created_at", "updated_at")
+	}
 	if err != nil {
 		return err
 	}
@@ -43,6 +46,9 @@ func createIssuesTables(ctx context.Context) error {
 		table.Enum("kind", "new", "regressed")
 		table.Timestamp("created_at").UseCurrent()
 	})
+	if err == nil {
+		err = withTimeZone(ctx, "issue_activity", "created_at")
+	}
 	if err != nil {
 		return err
 	}

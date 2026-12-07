@@ -70,6 +70,8 @@ go run ./apps/ingest/cmd/recorder
   fissata (`.claude/skills/writing-laravel-go-apps/scripts/docs-path.sh`), mai la memoria o Laravel PHP.
   Non cambiare la versione di `go.laravel.com` senza chiedere.
 - Migrazioni solo in `apps/web`, comprese quelle TimescaleDB in SQL.
+- Colonne temporali sempre `timestamptz`: lo schema builder scrive `timestamp`, quindi dopo `schema.Create`
+  si chiama `withTimeZone` (tranne le tabelle interne del framework: cache, code, sessioni).
 - Telemetria in SQL scritto a mano dietro l'interfaccia `EventStore`: query sempre parametrizzate,
   colonne di ordinamento e filtri da una whitelist, mai interpolati.
 - Ogni query sulla telemetria filtra per `project_id`.

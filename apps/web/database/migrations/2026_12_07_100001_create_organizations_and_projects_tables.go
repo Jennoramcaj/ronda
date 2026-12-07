@@ -14,6 +14,9 @@ func createOrganizationsAndProjectsTables(ctx context.Context) error {
 		table.String("slug").Unique()
 		table.Timestamps()
 	})
+	if err == nil {
+		err = withTimeZone(ctx, "organizations", "created_at", "updated_at")
+	}
 	if err != nil {
 		return err
 	}
@@ -25,6 +28,9 @@ func createOrganizationsAndProjectsTables(ctx context.Context) error {
 		table.Timestamps()
 		table.Primary("organization_id", "user_id")
 	})
+	if err == nil {
+		err = withTimeZone(ctx, "organization_user", "created_at", "updated_at")
+	}
 	if err != nil {
 		return err
 	}
@@ -39,6 +45,9 @@ func createOrganizationsAndProjectsTables(ctx context.Context) error {
 		table.Timestamps()
 		table.Unique("organization_id", "slug")
 	})
+	if err == nil {
+		err = withTimeZone(ctx, "projects", "created_at", "updated_at")
+	}
 	if err != nil {
 		return err
 	}
@@ -55,6 +64,9 @@ func createOrganizationsAndProjectsTables(ctx context.Context) error {
 		table.Timestamp("revoked_at").Nullable()
 		table.Timestamps()
 	})
+	if err == nil {
+		err = withTimeZone(ctx, "project_keys", "revoked_at", "created_at", "updated_at")
+	}
 	if err != nil {
 		return err
 	}

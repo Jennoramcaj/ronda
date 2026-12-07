@@ -86,11 +86,15 @@ func setup(base string) error {
 	u.RawQuery = q.Encode()
 	ingestURL = u.String()
 
-	cmd := exec.Command("go", "run", ".", "migrate", "--force")
-	cmd.Dir = filepath.Join("..", "..", "..", "web")
-	cmd.Env = append(os.Environ(), "DATABASE_URL="+adminURL)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return &migrateError{err, string(out)}
+	// migrate, then migrate:fresh: the second run checks that dropping and
+	// recreating the schema rebuilds hypertables and their policies.
+	for _, command := range []string{"migrate", "migrate:fresh"} {
+		cmd := exec.Command("go", "run", ".", command, "--force")
+		cmd.Dir = filepath.Join("..", "..", "..", "web")
+		cmd.Env = append(os.Environ(), "DATABASE_URL="+adminURL)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return &migrateError{err, string(out)}
+		}
 	}
 	return nil
 }
@@ -107,7 +111,12 @@ func (e *migrateError) Error() string {
 // integrationHarness creates a Laravel and a Vue project, each with a key,
 // and an API server on the real store.
 func integrationHarness(t *testing.T) (*harness, *pgxpool.Pool, *store.Store, *projects.Cache) {
-	admin, url := integration(t)
+	_, url := integration(t)
+	return integrationHarnessWith(t, url)
+}
+
+func integrationHarnessWith(t *testing.T, url string) (*harness, *pgxpool.Pool, *store.Store, *projects.Cache) {
+	admin, _ := integration(t)
 	ctx := context.Background()
 	_, err := admin.Exec(ctx, `
 		insert into organizations (id, name, slug) values (1, 'Sandbox', 'sandbox');
@@ -323,5 +332,61 @@ func TestIntegrationIngestGrants(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("ronda_ingest grants differ.\n got: %s\nwant: %s", strings.Join(got, "\n      "), strings.Join(want, "\n      "))
+	}
+}
+
+func TestIntegrationFreshSchemaHasHypertablesAndPolicies(t *testing.T) {
+	admin, _ := integration(t)
+	got := query[string](t, admin, `
+		select string_agg(x, ', ' order by x) from (
+			select hypertable_name || ' ' || d.time_interval::text || coalesce(' compressed', '') as x
+			from timescaledb_information.dimensions d
+			join timescaledb_information.hypertables h using (hypertable_schema, hypertable_name)
+			where h.compression_enabled
+			union all
+			select hypertable_name || ' ' || d.time_interval::text
+			from timescaledb_information.dimensions d
+			join timescaledb_information.hypertables h using (hypertable_schema, hypertable_name)
+			where not h.compression_enabled
+			union all
+			select proc_name || ' ' || hypertable_name || ' ' || coalesce(config->>'compress_after', config->>'drop_after')
+			from timescaledb_information.jobs where hypertable_name is not null
+		) s`)
+	want := "client_outcomes 7 days, events 1 day compressed, policy_compression events 1 day, " +
+		"policy_retention client_outcomes 30 days, policy_retention events 30 days"
+	if got != want {
+		t.Errorf("after migrate:fresh:\n got %s\nwant %s", got, want)
+	}
+	if n := query[int64](t, admin, `
+		select count(*) from information_schema.columns
+		where table_schema = 'public' and data_type = 'timestamp without time zone'
+		  and table_name in ('users', 'organizations', 'organization_user', 'projects', 'project_keys',
+		                     'issues', 'issue_activity', 'events', 'client_outcomes')`); n != 0 {
+		t.Errorf("%d application columns are timestamp without time zone", n)
+	}
+}
+
+// The ingest connection no longer pins a session time zone: the stored
+// moments must not depend on it.
+func TestIntegrationTimestampsIgnoreTheSessionTimeZone(t *testing.T) {
+	_, ingest := integration(t)
+	u, _ := url.Parse(ingest)
+	q := u.Query()
+	q.Set("timezone", "Pacific/Auckland")
+	u.RawQuery = q.Encode()
+
+	h, admin, _, _ := integrationHarnessWith(t, u.String())
+	file := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "unhandled-exception-event.envelope")
+	if got := h.do(t, request{key: keyA, body: readFile(t, file)}).StatusCode; got != 200 {
+		t.Fatal(got)
+	}
+	h.buf.Flush(context.Background())
+
+	// The fixture's own timestamp: 1796661523.095254.
+	if ts := query[string](t, admin, `select to_char(ts at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') from events`); ts != "2026-12-07 16:38:43.095254" {
+		t.Errorf("events.ts = %s UTC", ts)
+	}
+	if !query[bool](t, admin, `select i.first_seen = e.ts and i.last_seen = e.ts from issues i join events e using (project_id, fingerprint)`) {
+		t.Error("issue first_seen/last_seen differ from the event time")
 	}
 }

@@ -17,6 +17,9 @@ func createUsersTable(ctx context.Context) error {
 		table.RememberToken()
 		table.Timestamps()
 	})
+	if err == nil {
+		err = withTimeZone(ctx, "users", "email_verified_at", "created_at", "updated_at")
+	}
 	if err != nil {
 		return err
 	}

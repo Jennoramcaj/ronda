@@ -25,8 +25,6 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		return nil, fmt.Errorf("store: %w", err)
 	}
 	cfg.ConnConfig.RuntimeParams["application_name"] = "ronda-ingest"
-	// issues uses timestamp without time zone, written in UTC as Laravel does.
-	cfg.ConnConfig.RuntimeParams["timezone"] = "UTC"
 	cfg.MaxConns = 4
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
