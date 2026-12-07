@@ -15,6 +15,9 @@ const captures = path.join(root, 'fixtures', '_captured');
 const RECORDER = 'http://127.0.0.1:8099';
 const WEB = 'http://127.0.0.1:4173';
 const TIMEOUT_MS = Number(process.env.TIMEOUT ?? 30) * 1000;
+// SANDBOX_DSN sends the scenarios to another DSN (such as a local ingest) instead of the recorder.
+// Nothing is captured or verified then.
+const DSN = process.env.SANDBOX_DSN;
 
 const tmp = mkdtempSync(path.join(tmpdir(), 'ronda-capture-vue-'));
 const children = [];
@@ -55,6 +58,7 @@ function start(command, args, options = {}) {
 }
 
 async function setScenario(name) {
+    if (DSN) return;
     const res = await fetch(`${RECORDER}/_ronda/scenario`, { method: 'POST', body: JSON.stringify({ name }) });
     if (!res.ok) throw new Error(`set scenario ${name}: ${res.status}`);
 }
@@ -82,6 +86,11 @@ async function scenario(name, required, optional, run) {
     console.log(`==> ${name}`);
     await setScenario(name);
     await run();
+    if (DSN) {
+        await sleep(1000);
+        rows.push([name, '-', 'sent']);
+        return;
+    }
 
     const deadline = Date.now() + TIMEOUT_MS;
     let got = await received(name);
@@ -113,19 +122,27 @@ async function leave(page) {
 }
 
 try {
-    for (const url of [RECORDER, WEB]) {
+    for (const url of DSN ? [WEB] : [RECORDER, WEB]) {
         if (await reachable(url)) throw new Error(`something is already listening on ${url}: stop it first`);
     }
 
-    console.log('==> recorder');
-    execFileSync('go', ['build', '-o', path.join(tmp, 'recorder'), './apps/ingest/cmd/recorder'], { cwd: root });
-    rmSync(path.join(captures, 'sentry.javascript.vue'), { recursive: true, force: true });
-    start(path.join(tmp, 'recorder'), ['-dir', captures]);
-    await waitFor(`${RECORDER}/_ronda/captures`);
+    if (DSN) {
+        console.log(`==> sending to ${DSN} (no recorder, nothing verified)`);
+    } else {
+        console.log('==> recorder');
+        execFileSync('go', ['build', '-o', path.join(tmp, 'recorder'), './apps/ingest/cmd/recorder'], { cwd: root });
+        rmSync(path.join(captures, 'sentry.javascript.vue'), { recursive: true, force: true });
+        start(path.join(tmp, 'recorder'), ['-dir', captures]);
+        await waitFor(`${RECORDER}/_ronda/captures`);
+    }
 
     console.log('==> sandbox app');
     if (!existsSync(path.join(app, 'node_modules'))) execFileSync('npm', ['ci'], { cwd: app, stdio: 'ignore' });
-    execFileSync('npm', ['run', 'build'], { cwd: app, stdio: 'ignore' });
+    execFileSync('npm', ['run', 'build'], {
+        cwd: app,
+        stdio: 'ignore',
+        env: { ...process.env, ...(DSN && { VITE_SENTRY_DSN: DSN }) },
+    });
     start(path.join(app, 'node_modules', '.bin', 'vite'), ['preview', '--host', '127.0.0.1', '--port', '4173', '--strictPort'], {
         cwd: app,
     });

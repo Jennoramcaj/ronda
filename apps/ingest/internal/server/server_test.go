@@ -1,0 +1,411 @@
+package server
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"ronda/ingest/internal/batch"
+	"ronda/ingest/internal/config"
+	"ronda/ingest/internal/projects"
+	"ronda/ingest/internal/store"
+)
+
+const (
+	keyA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	keyB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+func testConfig() config.Config {
+	return config.Config{
+		MaxBodyBytes: 1 << 20, MaxDecompressedBytes: 10 << 20, MaxItemBytes: 1 << 20, MaxItems: 100,
+		KeyRefresh: time.Minute, EventsRetention: 30 * 24 * time.Hour,
+		FlushInterval: time.Hour, FlushRows: 1000, BufferRows: 10000, BufferBytes: 64 << 20, WriteRetries: 0,
+		IPPerMinute: 10000, RateLimitKeys: 1000,
+	}
+}
+
+// keySource serves fixed keys to projects.Cache.
+type keySource map[string]store.Project
+
+func (k keySource) Keys(context.Context) (map[string]store.Project, error) { return k, nil }
+
+var testKeys = keySource{
+	keyA: {ID: 1, EventsPerMinute: 10000, AllowedOrigins: []string{"https://shop.example.com"}},
+	keyB: {ID: 2, EventsPerMinute: 2},
+}
+
+// memWriter records batches instead of writing them.
+type memWriter struct {
+	mu   sync.Mutex
+	rows []store.Row
+	out  map[store.OutcomeKey]int64
+	err  error
+}
+
+func (m *memWriter) Write(_ context.Context, rows []store.Row, out map[store.OutcomeKey]int64) (store.Result, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil {
+		return store.Result{}, m.err
+	}
+	m.rows = append(m.rows, rows...)
+	if m.out == nil {
+		m.out = map[store.OutcomeKey]int64{}
+	}
+	for k, q := range out {
+		m.out[k] += q
+	}
+	return store.Result{Inserted: int64(len(rows))}, nil
+}
+
+func (m *memWriter) Ping(context.Context) error { return m.err }
+
+type harness struct {
+	srv *Server
+	buf *batch.Buffer
+	url string
+}
+
+func newHarness(t *testing.T, cfg config.Config, w batch.Writer, src keySource) *harness {
+	t.Helper()
+	keys := &projects.Cache{}
+	if err := keys.Load(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	buf := batch.New(w, batch.Options{MaxRows: cfg.BufferRows, MaxBytes: cfg.BufferBytes, FlushRows: cfg.FlushRows,
+		Interval: cfg.FlushInterval, Retries: cfg.WriteRetries})
+	srv := New(cfg, keys, buf)
+	srv.SetReady()
+	ts := httptest.NewUnstartedServer(srv.Handler())
+	ts.Config = HTTPServer("", srv.Handler())
+	ts.Start()
+	t.Cleanup(ts.Close)
+	return &harness{srv, buf, ts.URL}
+}
+
+type request struct {
+	project int64
+	key     string
+	body    []byte
+	header  map[string]string
+	method  string
+	path    string
+}
+
+func (h *harness) do(t *testing.T, r request) *http.Response {
+	t.Helper()
+	if r.method == "" {
+		r.method = http.MethodPost
+	}
+	if r.path == "" {
+		r.path = "envelope"
+	}
+	if r.project == 0 {
+		r.project = 1
+	}
+	req, err := http.NewRequest(r.method, h.url+"/api/"+strconv.FormatInt(r.project, 10)+"/"+r.path+"/", bytes.NewReader(r.body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.key != "" {
+		req.Header.Set("X-Sentry-Auth", "Sentry sentry_version=7, sentry_client=test/1.0, sentry_key="+r.key)
+	}
+	for k, v := range r.header {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp
+}
+
+func eventEnvelope(payload string) []byte {
+	return []byte("{}\n{\"type\":\"event\"}\n" + payload + "\n")
+}
+
+const simpleEvent = `{"event_id":"0123456789abcdef0123456789abcdef","exception":{"values":[{"type":"E","value":"boom"}]}}`
+
+func TestAuthentication(t *testing.T) {
+	h := newHarness(t, testConfig(), &memWriter{}, testKeys)
+	body := eventEnvelope(simpleEvent)
+
+	tests := []struct {
+		name string
+		req  request
+		want int
+	}{
+		{"valid key", request{key: keyA, body: body}, 200},
+		{"no key", request{body: body}, 401},
+		{"unknown key", request{key: "cccccccccccccccccccccccccccccccc", body: body}, 403},
+		{"key of another project", request{project: 2, key: keyA, body: body}, 403},
+		{"bad project id", request{project: -1, key: keyA, body: body}, 404},
+		{"store endpoint", request{key: keyA, body: []byte(simpleEvent), path: "store"}, 200},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := h.do(t, tt.req).StatusCode; got != tt.want {
+				t.Errorf("status %d, want %d", got, tt.want)
+			}
+		})
+	}
+
+	// The key may also come as a query parameter, as browser SDKs send it.
+	resp, err := http.Post(h.url+"/api/1/envelope/?sentry_key="+keyA+"&sentry_version=7", "text/plain", bytes.NewReader(body))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("sentry_key parameter: %v %v", resp.StatusCode, err)
+	}
+}
+
+func TestCORS(t *testing.T) {
+	h := newHarness(t, testConfig(), &memWriter{}, testKeys)
+	body := eventEnvelope(simpleEvent)
+	allow := func(r *http.Response) string { return r.Header.Get("Access-Control-Allow-Origin") }
+
+	if got := allow(h.do(t, request{key: keyA, body: body, header: map[string]string{"Origin": "https://shop.example.com"}})); got != "https://shop.example.com" {
+		t.Errorf("allowed origin: header %q", got)
+	}
+	if got := allow(h.do(t, request{key: keyA, body: body, header: map[string]string{"Origin": "https://evil.example.com"}})); got != "" {
+		t.Errorf("other origin got header %q", got)
+	}
+	if got := allow(h.do(t, request{project: 2, key: keyB, body: body, header: map[string]string{"Origin": "https://shop.example.com"}})); got != "" {
+		t.Errorf("empty allow list got header %q", got)
+	}
+	pre := h.do(t, request{method: http.MethodOptions, header: map[string]string{"Origin": "https://shop.example.com"}})
+	if pre.StatusCode != 204 || allow(pre) != "https://shop.example.com" || pre.Header.Get("Access-Control-Allow-Methods") == "" {
+		t.Errorf("preflight: %d %v", pre.StatusCode, pre.Header)
+	}
+	if pre := h.do(t, request{method: http.MethodOptions, header: map[string]string{"Origin": "https://evil.example.com"}}); allow(pre) != "" {
+		t.Errorf("preflight from another origin got %q", allow(pre))
+	}
+}
+
+func gzipped(t *testing.T, data []byte) []byte {
+	var b bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
+	zw.Write(data)
+	zw.Close()
+	return b.Bytes()
+}
+
+func TestLimits(t *testing.T) {
+	w := &memWriter{}
+	h := newHarness(t, testConfig(), w, testKeys)
+
+	bomb := gzipped(t, make([]byte, 200<<20)) // 200 MB of zeros in about 200 KB
+	frames := make([]string, 10000)
+	for i := range frames {
+		frames[i] = `{"filename":"/app/x.php","function":"f` + strconv.Itoa(i) + `","in_app":true}`
+	}
+	manyFrames := `{"event_id":"11111111111111111111111111111111","exception":{"values":[{"type":"E","stacktrace":{"frames":[` + strings.Join(frames, ",") + `]}}]}}`
+
+	tests := []struct {
+		name string
+		req  request
+		want int
+	}{
+		{"gzip bomb", request{key: keyA, body: bomb, header: map[string]string{"Content-Encoding": "gzip"}}, 413},
+		{"compressed body over 1 MB", request{key: keyA, body: bytes.Repeat([]byte("x"), 1<<20+1)}, 413},
+		{"item over 1 MB", request{key: keyA, body: eventEnvelope(`{"message":"` + strings.Repeat("x", 1<<20) + `"}`),
+			header: map[string]string{"Content-Encoding": "gzip"}}, 413},
+		{"deep JSON", request{key: keyA, body: eventEnvelope(strings.Repeat(`{"a":`, 5000) + "1" + strings.Repeat("}", 5000))}, 400},
+		{"malformed envelope", request{key: keyA, body: []byte("not an envelope")}, 400},
+		{"broken gzip", request{key: keyA, body: []byte("nope"), header: map[string]string{"Content-Encoding": "gzip"}}, 400},
+		{"unsupported encoding", request{key: keyA, body: []byte("x"), header: map[string]string{"Content-Encoding": "br"}}, 415},
+		{"10,000 frames", request{key: keyA, body: eventEnvelope(manyFrames)}, 200},
+		{"invalid UTF-8", request{key: keyA, body: eventEnvelope(`{"event_id":"22222222222222222222222222222222","message":"bad ` + "\xff\xfe" + `"}`)}, 200},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.req.header["Content-Encoding"] == "gzip" && tt.name != "gzip bomb" && tt.name != "broken gzip" {
+				tt.req.body = gzipped(t, tt.req.body)
+			}
+			if got := h.do(t, tt.req).StatusCode; got != tt.want {
+				t.Errorf("status %d, want %d", got, tt.want)
+			}
+		})
+	}
+
+	h.buf.Flush(context.Background())
+	if len(w.rows) != 2 {
+		t.Fatalf("%d rows buffered, want 2", len(w.rows))
+	}
+	var payload struct {
+		Exception struct {
+			Values []struct{ Stacktrace struct{ Frames []any } }
+		}
+		Message string
+	}
+	json.Unmarshal(w.rows[0].Payload, &payload)
+	if n := len(payload.Exception.Values[0].Stacktrace.Frames); n != 100 {
+		t.Errorf("%d frames stored, want 100", n)
+	}
+	json.Unmarshal(w.rows[1].Payload, &payload)
+	if !json.Valid(w.rows[1].Payload) || !strings.HasPrefix(payload.Message, "bad ") {
+		t.Errorf("invalid UTF-8 payload: %q", w.rows[1].Payload)
+	}
+
+	// Headers beyond MaxHeaderBytes are refused before the handler runs.
+	req, _ := http.NewRequest(http.MethodPost, h.url+"/api/1/envelope/", nil)
+	req.Header.Set("X-Huge", strings.Repeat("x", 64<<10))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+		t.Errorf("huge headers: %v %v", resp.StatusCode, err)
+	}
+}
+
+func TestRateLimitPerKey(t *testing.T) {
+	h := newHarness(t, testConfig(), &memWriter{}, testKeys)
+	body := eventEnvelope(simpleEvent)
+	for i := range 2 {
+		if got := h.do(t, request{project: 2, key: keyB, body: body}).StatusCode; got != 200 {
+			t.Fatalf("request %d: %d", i, got)
+		}
+	}
+	resp := h.do(t, request{project: 2, key: keyB, body: body})
+	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "30" || resp.Header.Get("X-Sentry-Rate-Limits") != "30::key" {
+		t.Errorf("third request: %d %v", resp.StatusCode, resp.Header)
+	}
+	if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
+		t.Errorf("another key was limited: %d", got)
+	}
+}
+
+func TestRateLimitPerIP(t *testing.T) {
+	cfg := testConfig()
+	cfg.IPPerMinute = 1
+	h := newHarness(t, cfg, &memWriter{}, testKeys)
+	h.do(t, request{key: keyA, body: eventEnvelope(simpleEvent)})
+	if got := h.do(t, request{key: keyA, body: eventEnvelope(simpleEvent)}).StatusCode; got != 429 {
+		t.Errorf("second request from the same IP: %d", got)
+	}
+}
+
+func TestBufferFullAndDatabaseDown(t *testing.T) {
+	cfg := testConfig()
+	cfg.BufferRows, cfg.FlushRows = 3, 3
+	// A store whose database does not answer: nothing listens on port 1.
+	db, err := store.Open(context.Background(), "postgres://ronda_ingest@127.0.0.1:1/ronda?connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h := newHarness(t, cfg, db, testKeys)
+	body := eventEnvelope(simpleEvent)
+
+	for i := range 3 {
+		if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
+			t.Fatalf("request %d: %d", i, got)
+		}
+	}
+	if resp := h.do(t, request{key: keyA, body: body}); resp.StatusCode != 503 || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("full buffer: %d", resp.StatusCode)
+	}
+
+	h.buf.Flush(context.Background()) // fails: the batch is dropped and the buffer is empty again
+	if resp := h.do(t, request{key: keyA, body: body}); resp.StatusCode != 503 {
+		t.Fatalf("database down: %d, want 503", resp.StatusCode)
+	}
+	if h.buf.Dropped.Load() != 3 {
+		t.Errorf("dropped %d events, want 3", h.buf.Dropped.Load())
+	}
+}
+
+func TestNotReadyUntilStarted(t *testing.T) {
+	cfg := testConfig()
+	srv := New(cfg, &projects.Cache{}, batch.New(&memWriter{}, batch.Options{MaxRows: 1, MaxBytes: 1, FlushRows: 1, Interval: time.Hour}))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != 503 {
+		t.Errorf("healthz before start: %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/1/envelope/", nil))
+	if rec.Code != 503 {
+		t.Errorf("envelope before start: %d", rec.Code)
+	}
+	srv.SetReady()
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != 200 {
+		t.Errorf("healthz after start: %d", rec.Code)
+	}
+}
+
+func TestEventTime(t *testing.T) {
+	srv := New(testConfig(), &projects.Cache{}, nil)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name   string
+		ts     time.Time
+		wantTS time.Time
+	}{
+		{"recent", now.Add(-time.Hour), now.Add(-time.Hour)},
+		{"missing", time.Time{}, now},
+		{"older than retention", now.Add(-31 * 24 * time.Hour), now},
+		{"30 seconds ahead", now.Add(30 * time.Second), now.Add(30 * time.Second)},
+		{"2 minutes ahead", now.Add(2 * time.Minute), now},
+	}
+	for _, tt := range tests {
+		if got := srv.eventTime(tt.ts, now); !got.Equal(tt.wantTS) {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.wantTS)
+		}
+	}
+}
+
+func TestClientIP(t *testing.T) {
+	cfg := testConfig()
+	cfg.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	srv := New(cfg, &projects.Cache{}, nil)
+	tests := []struct{ remote, xff, want string }{
+		{"203.0.113.7:5000", "", "203.0.113.7"},
+		{"203.0.113.7:5000", "198.51.100.1", "203.0.113.7"}, // untrusted peer: header ignored
+		{"10.0.0.2:5000", "198.51.100.1", "198.51.100.1"},
+		{"10.0.0.2:5000", "192.0.2.9, 198.51.100.1, 10.0.0.3", "198.51.100.1"},
+		{"10.0.0.2:5000", "garbage", "10.0.0.2"},
+	}
+	for _, tt := range tests {
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.RemoteAddr = tt.remote
+		if tt.xff != "" {
+			r.Header.Set("X-Forwarded-For", tt.xff)
+		}
+		if got := srv.clientIP(r); got != tt.want {
+			t.Errorf("%s via %q: %s, want %s", tt.remote, tt.xff, got, tt.want)
+		}
+	}
+}
+
+// fixtureFiles returns the promoted envelopes of one SDK directory.
+func fixtureFiles(t *testing.T, sdk string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", sdk, "*", "*.envelope"))
+	if err != nil || len(files) == 0 {
+		t.Skipf("no %s fixtures", sdk)
+	}
+	return files
+}
+
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}

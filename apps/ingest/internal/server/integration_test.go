@@ -1,0 +1,327 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"ronda/ingest/internal/projects"
+	"ronda/ingest/internal/store"
+)
+
+// Integration tests run when RONDA_TEST_DATABASE_URL points at a Postgres
+// with TimescaleDB as a role that may create databases, such as the
+// development database:
+//
+//	RONDA_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/ronda go test ./apps/ingest/...
+//
+// They recreate the database ronda_ingest_test, apply the apps/web
+// migrations with `go run . migrate --force` (the simplest way to run the
+// real migrations without importing Laravel Go here), and connect with
+// role=ronda_ingest, so every query runs with the ingest role's grants.
+
+const testDatabase = "ronda_ingest_test"
+
+var (
+	setupOnce           sync.Once
+	setupErr            error
+	adminURL, ingestURL string
+)
+
+func integration(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	base := os.Getenv("RONDA_TEST_DATABASE_URL")
+	if base == "" {
+		t.Skip("RONDA_TEST_DATABASE_URL not set")
+	}
+	setupOnce.Do(func() { setupErr = setup(base) })
+	if setupErr != nil {
+		t.Fatal(setupErr)
+	}
+	admin, err := pgxpool.New(context.Background(), adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
+	// Each test starts from empty tables.
+	_, err = admin.Exec(context.Background(), `truncate organizations, projects, project_keys, issues, issue_activity, events, client_outcomes restart identity cascade`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return admin, ingestURL
+}
+
+func setup(base string) error {
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, base)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, "drop database if exists "+testDatabase+" with (force)"); err != nil {
+		return err
+	}
+	if _, err := conn.Exec(ctx, "create database "+testDatabase); err != nil {
+		return err
+	}
+
+	u, err := url.Parse(base)
+	if err != nil {
+		return err
+	}
+	u.Path = "/" + testDatabase
+	adminURL = u.String()
+	q := u.Query()
+	q.Set("role", "ronda_ingest")
+	u.RawQuery = q.Encode()
+	ingestURL = u.String()
+
+	cmd := exec.Command("go", "run", ".", "migrate", "--force")
+	cmd.Dir = filepath.Join("..", "..", "..", "web")
+	cmd.Env = append(os.Environ(), "DATABASE_URL="+adminURL)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return &migrateError{err, string(out)}
+	}
+	return nil
+}
+
+type migrateError struct {
+	err error
+	out string
+}
+
+func (e *migrateError) Error() string {
+	return "migrating the test database: " + e.err.Error() + "\n" + e.out
+}
+
+// integrationHarness creates a Laravel and a Vue project, each with a key,
+// and an API server on the real store.
+func integrationHarness(t *testing.T) (*harness, *pgxpool.Pool, *store.Store, *projects.Cache) {
+	admin, url := integration(t)
+	ctx := context.Background()
+	_, err := admin.Exec(ctx, `
+		insert into organizations (id, name, slug) values (1, 'Sandbox', 'sandbox');
+		insert into projects (id, organization_id, name, slug, platform, allowed_origins) values
+			(1, 1, 'Laravel', 'laravel', 'laravel', '{}'),
+			(2, 1, 'Vue', 'vue', 'javascript', '{http://127.0.0.1:4173}');
+		insert into project_keys (project_id, public_key, label) values
+			(1, '`+keyA+`', 'test'), (2, '`+keyB+`', 'test');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	if err := db.CheckSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testConfig()
+	h := newHarness(t, cfg, db, keySource{})
+	keys := h.srv.keys
+	if err := keys.Load(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	return h, admin, db, keys
+}
+
+func query[T any](t *testing.T, admin *pgxpool.Pool, sql string) T {
+	t.Helper()
+	var v T
+	if err := admin.QueryRow(context.Background(), sql).Scan(&v); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return v
+}
+
+// sendFixtures posts every promoted envelope of an SDK to a project.
+func sendFixtures(t *testing.T, h *harness, sdk string, project int64, key string) {
+	t.Helper()
+	for _, f := range fixtureFiles(t, sdk) {
+		if got := h.do(t, request{project: project, key: key, body: readFile(t, f)}).StatusCode; got != 200 {
+			t.Fatalf("%s: status %d", filepath.Base(f), got)
+		}
+	}
+	h.buf.Flush(context.Background())
+}
+
+func TestIntegrationFixturesBecomeIssues(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	sendFixtures(t, h, "sentry.php.laravel", 1, keyA)
+	sendFixtures(t, h, "sentry.javascript.vue", 2, keyB)
+	if d := h.buf.Dropped.Load(); d != 0 {
+		t.Fatalf("%d events dropped", d)
+	}
+
+	// 5 Laravel events and 2 Vue events; transactions, spans, logs, sessions and check-ins are not stored.
+	if n := query[int64](t, admin, `select count(*) from events where project_id = 1`); n != 5 {
+		t.Errorf("Laravel events: %d, want 5", n)
+	}
+	if n := query[int64](t, admin, `select count(*) from events where project_id = 2`); n != 2 {
+		t.Errorf("Vue events: %d, want 2", n)
+	}
+	if n := query[int64](t, admin, `select count(*) from issues where project_id = 1`); n != 5 {
+		t.Errorf("Laravel issues: %d, want 5", n)
+	}
+	if n := query[int64](t, admin, `select count(*) from issues where project_id = 2`); n != 2 {
+		t.Errorf("Vue issues: %d, want 2", n)
+	}
+	if n := query[int64](t, admin, `select count(*) from issue_activity where kind = 'new'`); n != 7 {
+		t.Errorf("new issues in the outbox: %d, want 7", n)
+	}
+	if parts := query[string](t, admin, `select fingerprint_parts::text from issues where title like 'UnexpectedValueException%'`); parts != `["sandbox", "custom-fingerprint"]` {
+		t.Errorf("custom fingerprint parts: %s", parts)
+	}
+	if n := query[int64](t, admin, `select count(*) from events e join issues i using (project_id, fingerprint)`); n != 7 {
+		t.Errorf("events joined to their issue: %d, want 7", n)
+	}
+
+	// Client reports: before_send from Laravel, sample_rate from Vue.
+	if q := query[int64](t, admin, `select coalesce(sum(quantity), 0) from client_outcomes where project_id = 1 and reason = 'before_send' and category = 'error'`); q != 1 {
+		t.Errorf("Laravel before_send/error: %d, want 1", q)
+	}
+	if q := query[int64](t, admin, `select coalesce(sum(quantity), 0) from client_outcomes where project_id = 2 and reason = 'sample_rate' and category = 'transaction'`); q < 1 {
+		t.Errorf("Vue sample_rate/transaction: %d", q)
+	}
+
+	// SDK retries: the same envelopes again change nothing.
+	sendFixtures(t, h, "sentry.php.laravel", 1, keyA)
+	sendFixtures(t, h, "sentry.javascript.vue", 2, keyB)
+	if n := query[int64](t, admin, `select count(*) from events`); n != 7 {
+		t.Errorf("events after resending: %d, want 7", n)
+	}
+	if n := query[int64](t, admin, `select sum(times_seen) from issues`); n != 7 {
+		t.Errorf("times_seen after resending: %d, want 7", n)
+	}
+	if n := query[int64](t, admin, `select count(*) from issue_activity`); n != 7 {
+		t.Errorf("outbox after resending: %d, want 7", n)
+	}
+}
+
+func TestIntegrationResolvedIssueRegresses(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	file := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "unhandled-exception-event.envelope")
+	body := readFile(t, file)
+	if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
+		t.Fatal(got)
+	}
+	h.buf.Flush(context.Background())
+	if _, err := admin.Exec(context.Background(), `update issues set status = 'resolved'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same error again, as a new event.
+	again := bytes.Replace(body, []byte("eed64f439ef8442c94686461f5bff4c8"), []byte("eed64f439ef8442c94686461f5bff4c9"), 1)
+	if bytes.Equal(again, body) {
+		t.Fatal("event id not found in the fixture")
+	}
+	if got := h.do(t, request{key: keyA, body: again}).StatusCode; got != 200 {
+		t.Fatal(got)
+	}
+	h.buf.Flush(context.Background())
+
+	if s := query[string](t, admin, `select status || ' ' || times_seen from issues`); s != "unresolved 2" {
+		t.Errorf("issue after the new event: %s, want unresolved 2", s)
+	}
+	if kinds := query[string](t, admin, `select string_agg(kind, ',' order by id) from issue_activity`); kinds != "new,regressed" {
+		t.Errorf("outbox: %s, want new,regressed", kinds)
+	}
+}
+
+func TestIntegrationKeys(t *testing.T) {
+	h, admin, db, keys := integrationHarness(t)
+	body := eventEnvelope(simpleEvent)
+	if got := h.do(t, request{project: 1, key: keyB, body: body}).StatusCode; got != 403 {
+		t.Errorf("key of another project: %d, want 403", got)
+	}
+
+	if _, err := admin.Exec(context.Background(), `update project_keys set revoked_at = now() where public_key = $1`, keyA); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
+		t.Errorf("revoked key before the refresh: %d, want 200", got)
+	}
+	if err := keys.Load(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 403 {
+		t.Errorf("revoked key after the refresh: %d, want 403", got)
+	}
+}
+
+func TestIntegrationCORS(t *testing.T) {
+	h, _, _, _ := integrationHarness(t)
+	body := eventEnvelope(simpleEvent)
+	resp := h.do(t, request{project: 2, key: keyB, body: body, header: map[string]string{"Origin": "http://127.0.0.1:4173"}})
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "http://127.0.0.1:4173" {
+		t.Errorf("allowed origin: %q", got)
+	}
+	resp = h.do(t, request{project: 2, key: keyB, body: body, header: map[string]string{"Origin": "https://evil.example.com"}})
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Errorf("other origin: %q", got)
+	}
+}
+
+// TestIntegrationIngestGrants checks that ronda_ingest has exactly the
+// privileges of docs/architecture.md, "Infrastruttura".
+func TestIntegrationIngestGrants(t *testing.T) {
+	admin, _ := integration(t)
+	rows, err := admin.Query(context.Background(), `
+		select privilege_type || ' ' || table_name || coalesce('.' || column_name, '')
+		from (
+			select privilege_type, table_name, column_name from information_schema.column_privileges
+			where grantee = 'ronda_ingest' and table_schema = 'public'
+			  and (table_schema, table_name, privilege_type) not in (
+				select table_schema, table_name, privilege_type from information_schema.table_privileges
+				where grantee = 'ronda_ingest')
+			union all
+			select privilege_type, table_name, null from information_schema.table_privileges
+			where grantee = 'ronda_ingest' and table_schema = 'public'
+			union all
+			select 'USAGE', object_name, null from information_schema.usage_privileges
+			where grantee = 'ronda_ingest' and object_type = 'SEQUENCE'
+		) p order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"INSERT client_outcomes",
+		"INSERT events",
+		"INSERT issue_activity.issue_id", "INSERT issue_activity.kind",
+		"INSERT issues.created_at", "INSERT issues.culprit", "INSERT issues.fingerprint", "INSERT issues.fingerprint_parts",
+		"INSERT issues.first_release", "INSERT issues.first_seen", "INSERT issues.last_release", "INSERT issues.last_seen",
+		"INSERT issues.level", "INSERT issues.platform", "INSERT issues.project_id", "INSERT issues.times_seen",
+		"INSERT issues.title", "INSERT issues.updated_at",
+		"SELECT client_outcomes.bucket", "SELECT client_outcomes.category", "SELECT client_outcomes.project_id",
+		"SELECT client_outcomes.quantity", "SELECT client_outcomes.reason",
+		"SELECT events.event_id", "SELECT events.project_id", "SELECT events.ts",
+		"SELECT issues.created_at", "SELECT issues.fingerprint", "SELECT issues.id", "SELECT issues.last_release",
+		"SELECT issues.last_seen", "SELECT issues.project_id", "SELECT issues.status", "SELECT issues.times_seen",
+		"SELECT project_keys.project_id", "SELECT project_keys.public_key", "SELECT project_keys.revoked_at",
+		"SELECT projects.allowed_origins", "SELECT projects.events_per_minute", "SELECT projects.id",
+		"UPDATE client_outcomes.quantity",
+		"UPDATE issues.last_release", "UPDATE issues.last_seen", "UPDATE issues.status", "UPDATE issues.times_seen",
+		"UPDATE issues.updated_at",
+		"USAGE issue_activity_id_seq", "USAGE issues_id_seq",
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("ronda_ingest grants differ.\n got: %s\nwant: %s", strings.Join(got, "\n      "), strings.Join(want, "\n      "))
+	}
+}

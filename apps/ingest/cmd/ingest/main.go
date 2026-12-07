@@ -46,15 +46,7 @@ func run() error {
 		Interval: cfg.FlushInterval, Retries: cfg.WriteRetries,
 	})
 	srv := server.New(cfg, keys, buf)
-	httpServer := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    32 << 10,
-	}
+	httpServer := server.HTTPServer(cfg.Addr, srv.Handler())
 
 	// Background work stops after the HTTP server, so nothing in flight is lost.
 	workCtx, stopWork := context.WithCancel(context.Background())

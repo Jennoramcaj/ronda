@@ -19,7 +19,7 @@ import (
 // CreateProject creates an organization (if missing), a project (if missing)
 // and a new DSN key, and prints the DSN. It stands in for the UI until phase 1B.
 type CreateProject struct {
-	org, project, platform, ingestURL string
+	org, project, platform, ingestURL, origins string
 }
 
 var platforms = []string{"laravel", "javascript", "react-native", "other"}
@@ -33,6 +33,7 @@ func (p *CreateProject) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&p.org, "org", "", "Organization `name`, created if missing")
 	flags.StringVar(&p.project, "project", "", "Project `name`, created in the organization if missing")
 	flags.StringVar(&p.platform, "platform", "other", "Project `platform`: "+strings.Join(platforms, ", "))
+	flags.StringVar(&p.origins, "origins", "", "Comma-separated `origins` allowed to send events from a browser (CORS)")
 	flags.StringVar(&p.ingestURL, "ingest-url", "http://127.0.0.1:8090", "Public `URL` of the ingest service, used in the DSN")
 }
 
@@ -47,6 +48,17 @@ func (p *CreateProject) Run(ctx context.Context, c *console.Console) error {
 	base, err := url.Parse(p.ingestURL)
 	if err != nil || base.Host == "" {
 		return fmt.Errorf("--ingest-url: not a URL: %q", p.ingestURL)
+	}
+
+	origins := []string{}
+	for o := range strings.SplitSeq(p.origins, ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			u, err := url.Parse(o)
+			if err != nil || u.Scheme == "" || u.Host == "" || u.Path != "" {
+				return fmt.Errorf("--origins: %q is not an origin like https://app.example.com", o)
+			}
+			origins = append(origins, o)
+		}
 	}
 
 	key, err := newPublicKey()
@@ -64,10 +76,12 @@ func (p *CreateProject) Run(ctx context.Context, c *console.Console) error {
 			return err
 		}
 		projectID, err = db.SelectOne[int64](ctx, `
-			insert into projects (organization_id, name, slug, platform, created_at, updated_at)
-			values (?, ?, ?, ?, now(), now())
-			on conflict (organization_id, slug) do update set updated_at = projects.updated_at
-			returning id`, orgID, p.project, projectSlug, p.platform)
+			insert into projects (organization_id, name, slug, platform, allowed_origins, created_at, updated_at)
+			values (?, ?, ?, ?, ?, now(), now())
+			on conflict (organization_id, slug) do update set
+				allowed_origins = array(select distinct unnest(projects.allowed_origins || excluded.allowed_origins)),
+				updated_at = projects.updated_at
+			returning id`, orgID, p.project, projectSlug, p.platform, origins)
 		if err != nil {
 			return err
 		}

@@ -69,6 +69,20 @@ func New(cfg config.Config, keys *projects.Cache, buf *batch.Buffer) *Server {
 // SetReady opens the API once the schema is verified and the keys are loaded.
 func (s *Server) SetReady() { s.ready.Store(true) }
 
+// HTTPServer bounds how long a client may hold a connection and how large
+// its headers may be.
+func HTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+	}
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/{project_id}/envelope/", func(w http.ResponseWriter, r *http.Request) { s.ingest(w, r, true) })

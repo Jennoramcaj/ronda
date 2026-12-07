@@ -26,7 +26,8 @@ const traceLifecycle = params.get('traceLifecycle') ?? undefined;
 
 Sentry.init({
     app,
-    dsn: 'http://public@127.0.0.1:8099/1',
+    // The runner sets VITE_SENTRY_DSN at build time to send to another DSN, such as a local ingest.
+    dsn: import.meta.env.VITE_SENTRY_DSN || 'http://public@127.0.0.1:8099/1',
     environment: 'sandbox',
     release: 'ronda-sandbox-vue@1.0.0',
     integrations: [Sentry.browserTracingIntegration({ router })],

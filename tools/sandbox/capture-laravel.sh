@@ -13,6 +13,9 @@ TIMEOUT=${TIMEOUT:-30}
 TMP=$(mktemp -d)
 PIDS=()
 export SANDBOX_PORT=$PORT
+# SANDBOX_DSN sends the scenarios to another DSN reachable from the container (such as a local
+# ingest at host.docker.internal) instead of the recorder. Nothing is captured or verified then.
+DSN=${SANDBOX_DSN:-}
 
 compose() { docker compose -f "$SANDBOX/compose.yml" "$@"; }
 artisan() { compose exec -T laravel php artisan "$@"; }
@@ -40,19 +43,23 @@ wait_http() {
     done
 }
 
-for url in "$RECORDER" "$WEB"; do
+for url in $([ -n "$DSN" ] || echo "$RECORDER") "$WEB"; do
     if curl -s -o /dev/null "$url"; then
         echo "something is already listening on $url: stop it first" >&2
         exit 1
     fi
 done
 
-echo "==> recorder"
-(cd "$ROOT" && go build -o "$TMP/recorder" ./apps/ingest/cmd/recorder)
-rm -rf "$CAPTURES/sentry.php.laravel"
-"$TMP/recorder" -dir "$CAPTURES" >"$TMP/recorder.log" 2>&1 &
-PIDS+=($!)
-wait_http "$RECORDER/_ronda/captures"
+if [ -n "$DSN" ]; then
+    echo "==> sending to $DSN (no recorder, nothing verified)"
+else
+    echo "==> recorder"
+    (cd "$ROOT" && go build -o "$TMP/recorder" ./apps/ingest/cmd/recorder)
+    rm -rf "$CAPTURES/sentry.php.laravel"
+    "$TMP/recorder" -dir "$CAPTURES" >"$TMP/recorder.log" 2>&1 &
+    PIDS+=($!)
+    wait_http "$RECORDER/_ronda/captures"
+fi
 
 echo "==> sandbox app (container)"
 compose build --quiet
@@ -70,6 +77,7 @@ start_server() {
 }
 
 set_scenario() {
+    [ -z "$DSN" ] || return 0
     curl -sf -o /dev/null -X POST "$RECORDER/_ronda/scenario" -d "{\"name\":\"$1\"}"
 }
 
@@ -101,6 +109,11 @@ scenario() {
     echo "==> $name"
     set_scenario "$name"
     "$@" >/dev/null 2>&1 || true
+    if [ -n "$DSN" ]; then
+        sleep 1
+        ROWS+=("$name|-|sent")
+        return
+    fi
 
     local deadline=$((SECONDS + TIMEOUT)) got lacking
     while :; do

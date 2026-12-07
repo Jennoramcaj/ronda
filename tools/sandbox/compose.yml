@@ -21,7 +21,7 @@ services:
       - ./laravel:/app
       - vendor:/app/vendor
     environment:
-      SENTRY_LARAVEL_DSN: http://public@host.docker.internal:8099/1
+      SENTRY_LARAVEL_DSN: ${SANDBOX_DSN:-http://public@host.docker.internal:8099/1}
       SENTRY_TRACES_SAMPLE_RATE: ${SANDBOX_TRACES_SAMPLE_RATE:-1.0}
       PHP_CLI_SERVER_WORKERS: 4
     ports:
