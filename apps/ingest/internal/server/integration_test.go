@@ -407,3 +407,81 @@ func TestIntegrationTimestampsIgnoreTheSessionTimeZone(t *testing.T) {
 		t.Error("issue first_seen/last_seen differ from the event time")
 	}
 }
+
+func TestIntegrationDuplicatesChangeNothing(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	file := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "unhandled-exception-event.envelope")
+	body := readFile(t, file)
+	send := func() {
+		t.Helper()
+		if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
+			t.Fatal(got)
+		}
+		h.buf.Flush(context.Background())
+	}
+	issue := func() string {
+		return query[string](t, admin, `select status || ' ' || times_seen || ' ' || last_seen || ' ' || updated_at from issues`)
+	}
+
+	send()
+	before := issue()
+	if _, err := admin.Exec(context.Background(), `update issues set status = 'resolved'`); err != nil {
+		t.Fatal(err)
+	}
+	resolved := issue()
+
+	send() // the same envelope: an SDK retry
+	if n := query[int64](t, admin, `select count(*) from events`); n != 1 {
+		t.Errorf("events after the retry: %d, want 1", n)
+	}
+	if got := issue(); got != resolved {
+		t.Errorf("issue changed on a duplicate:\n before %s\n after  %s", resolved, got)
+	}
+	if kinds := query[string](t, admin, `select string_agg(kind, ',') from issue_activity`); kinds != "new" {
+		t.Errorf("outbox after the retry: %s, want new", kinds)
+	}
+	if !strings.HasPrefix(before, "unresolved 1 ") {
+		t.Errorf("issue after the first event: %s", before)
+	}
+}
+
+// If any step of the batch fails, the events insert, the regression and the
+// issue upsert roll back together.
+func TestIntegrationBatchIsOneTransaction(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	ctx := context.Background()
+	file := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "unhandled-exception-event.envelope")
+	body := readFile(t, file)
+	if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
+		t.Fatal(got)
+	}
+	h.buf.Flush(ctx)
+	if _, err := admin.Exec(ctx, `update issues set status = 'resolved'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// The upsert, the last statement touching issues, now fails for lack of a grant.
+	if _, err := admin.Exec(ctx, `revoke update (times_seen) on issues from ronda_ingest`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { admin.Exec(context.Background(), `grant update (times_seen) on issues to ronda_ingest`) })
+
+	again := bytes.Replace(body, []byte("eed64f439ef8442c94686461f5bff4c8"), []byte("eed64f439ef8442c94686461f5bff4ca"), 1)
+	if got := h.do(t, request{key: keyA, body: again}).StatusCode; got != 200 {
+		t.Fatal(got)
+	}
+	h.buf.Flush(ctx)
+
+	if d := h.buf.Dropped.Load(); d != 1 {
+		t.Fatalf("dropped %d events, want the failed batch's 1", d)
+	}
+	if n := query[int64](t, admin, `select count(*) from events`); n != 1 {
+		t.Errorf("events: %d, want 1: the insert must roll back with the upsert", n)
+	}
+	if s := query[string](t, admin, `select status || ' ' || times_seen from issues`); s != "resolved 1" {
+		t.Errorf("issue: %s, want resolved 1: the regression must roll back too", s)
+	}
+	if kinds := query[string](t, admin, `select string_agg(kind, ',') from issue_activity`); kinds != "new" {
+		t.Errorf("outbox: %s, want new", kinds)
+	}
+}
