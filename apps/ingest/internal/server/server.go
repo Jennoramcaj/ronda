@@ -113,10 +113,17 @@ func fail(w http.ResponseWriter, status int, detail string) {
 	json.NewEncoder(w).Encode(map[string]string{"detail": detail})
 }
 
-func (s *Server) tooMany(w http.ResponseWriter, wait time.Duration) {
+// rateLimitCategories are the Sentry data categories a 429 covers. Both
+// limits apply to whole requests, so they cover every category.
+const rateLimitCategories = "default;error;transaction;span;security;attachment;session;profile;profile_chunk;" +
+	"replay;feedback;monitor;log_item;log_byte;trace_metric"
+
+// tooMany answers 429 in Sentry's format
+// (retry_after:categories:scope:reason_code), so SDKs back off on their own.
+func (s *Server) tooMany(w http.ResponseWriter, wait time.Duration, reason string) {
 	secs := max(1, int(wait.Seconds()+0.999))
 	w.Header().Set("Retry-After", strconv.Itoa(secs))
-	w.Header().Set("X-Sentry-Rate-Limits", fmt.Sprintf("%d::key", secs))
+	w.Header().Set("X-Sentry-Rate-Limits", fmt.Sprintf("%d:%s:key:%s", secs, rateLimitCategories, reason))
 	fail(w, http.StatusTooManyRequests, "rate limited")
 }
 
@@ -155,7 +162,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 		return
 	}
 	if ok, wait := s.ipLimit.Allow(s.clientIP(r), s.cfg.IPPerMinute); !ok {
-		s.tooMany(w, wait)
+		s.tooMany(w, wait, "ip_rate_limit")
 		return
 	}
 	projectID, err := strconv.ParseInt(r.PathValue("project_id"), 10, 64)
@@ -182,7 +189,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 		return
 	}
 	if ok, wait := s.keyLimit.Allow(key, project.EventsPerMinute); !ok {
-		s.tooMany(w, wait)
+		s.tooMany(w, wait, "key_rate_limit")
 		return
 	}
 	select {

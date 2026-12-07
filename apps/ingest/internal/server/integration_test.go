@@ -514,3 +514,36 @@ func TestIntegrationContentEncodings(t *testing.T) {
 		t.Errorf("times_seen: %d, want 4", n)
 	}
 }
+
+func TestIntegrationBackpressureHeaders(t *testing.T) {
+	h, admin, db, keys := integrationHarness(t)
+	ctx := context.Background()
+	if _, err := admin.Exec(ctx, `update projects set events_per_minute = 1 where id = 2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.Load(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	body := eventEnvelope(simpleEvent)
+	h.do(t, request{project: 2, key: keyB, body: body})
+	resp := h.do(t, request{project: 2, key: keyB, body: body})
+	limits := strings.Split(resp.Header.Get("X-Sentry-Rate-Limits"), ":")
+	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "60" || len(limits) != 4 || limits[0] != "60" ||
+		!slices.Contains(strings.Split(limits[1], ";"), "error") || limits[2] != "key" {
+		t.Errorf("429: %d, Retry-After %q, X-Sentry-Rate-Limits %q", resp.StatusCode, resp.Header.Get("Retry-After"), resp.Header.Get("X-Sentry-Rate-Limits"))
+	}
+
+	// The database refuses the write: the batch fails and ingest answers 503 until it recovers.
+	if _, err := admin.Exec(ctx, `revoke insert on events from ronda_ingest`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { admin.Exec(context.Background(), `grant insert on events to ronda_ingest`) })
+	if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
+		t.Fatal(got)
+	}
+	h.buf.Flush(ctx)
+	resp = h.do(t, request{key: keyA, body: body})
+	if resp.StatusCode != 503 || resp.Header.Get("Retry-After") == "" {
+		t.Errorf("database unavailable: %d, Retry-After %q", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+}

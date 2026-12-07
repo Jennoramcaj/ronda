@@ -353,7 +353,8 @@ func TestRateLimitPerKey(t *testing.T) {
 		}
 	}
 	resp := h.do(t, request{project: 2, key: keyB, body: body})
-	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "30" || resp.Header.Get("X-Sentry-Rate-Limits") != "30::key" {
+	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "30" ||
+		resp.Header.Get("X-Sentry-Rate-Limits") != "30:"+rateLimitCategories+":key:key_rate_limit" {
 		t.Errorf("third request: %d %v", resp.StatusCode, resp.Header)
 	}
 	if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
