@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"encoding/json"
 	"io"
@@ -16,6 +17,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 
 	"ronda/ingest/internal/batch"
 	"ronda/ingest/internal/config"
@@ -212,6 +216,60 @@ func TestCORS(t *testing.T) {
 	}
 }
 
+// compress encodes data as an HTTP Content-Encoding would.
+func compress(t *testing.T, encoding string, data []byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	var w io.WriteCloser
+	switch encoding {
+	case "gzip":
+		w, _ = gzip.NewWriterLevel(&b, gzip.BestSpeed)
+	case "deflate":
+		w, _ = zlib.NewWriterLevel(&b, zlib.BestSpeed)
+	case "br":
+		w = brotli.NewWriterLevel(&b, 1)
+	case "zstd":
+		w, _ = zstd.NewWriter(&b, zstd.WithEncoderLevel(zstd.SpeedFastest))
+	default:
+		t.Fatalf("unknown encoding %s", encoding)
+	}
+	if _, err := w.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func TestContentEncodings(t *testing.T) {
+	w := &memWriter{}
+	h := newHarness(t, testConfig(), w, testKeys)
+	zeros := make([]byte, 200<<20) // decompresses to 20 times the limit
+	for _, enc := range []string{"gzip", "deflate", "br", "zstd"} {
+		t.Run(enc, func(t *testing.T) {
+			header := map[string]string{"Content-Encoding": enc}
+			if got := h.do(t, request{key: keyA, body: compress(t, enc, eventEnvelope(simpleEvent)), header: header}).StatusCode; got != 200 {
+				t.Errorf("valid body: %d", got)
+			}
+			bomb := compress(t, enc, zeros)
+			if len(bomb) > 1<<20 {
+				t.Fatalf("the bomb is %d bytes compressed, over the body limit", len(bomb))
+			}
+			if got := h.do(t, request{key: keyA, body: bomb, header: header}).StatusCode; got != 413 {
+				t.Errorf("200 MB bomb: %d, want 413", got)
+			}
+			if got := h.do(t, request{key: keyA, body: []byte("not compressed at all"), header: header}).StatusCode; got != 400 {
+				t.Errorf("corrupt body: %d, want 400", got)
+			}
+		})
+	}
+	h.buf.Flush(context.Background())
+	if len(w.rows) != 4 {
+		t.Errorf("%d events buffered, want one per encoding", len(w.rows))
+	}
+}
+
 func gzipped(t *testing.T, data []byte) []byte {
 	var b bytes.Buffer
 	zw, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
@@ -243,7 +301,7 @@ func TestLimits(t *testing.T) {
 		{"deep JSON", request{key: keyA, body: eventEnvelope(strings.Repeat(`{"a":`, 5000) + "1" + strings.Repeat("}", 5000))}, 400},
 		{"malformed envelope", request{key: keyA, body: []byte("not an envelope")}, 400},
 		{"broken gzip", request{key: keyA, body: []byte("nope"), header: map[string]string{"Content-Encoding": "gzip"}}, 400},
-		{"unsupported encoding", request{key: keyA, body: []byte("x"), header: map[string]string{"Content-Encoding": "br"}}, 415},
+		{"unsupported encoding", request{key: keyA, body: []byte("x"), header: map[string]string{"Content-Encoding": "compress"}}, 415},
 		{"10,000 frames", request{key: keyA, body: eventEnvelope(manyFrames)}, 200},
 		{"invalid UTF-8", request{key: keyA, body: eventEnvelope(`{"event_id":"22222222222222222222222222222222","message":"bad ` + "\xff\xfe" + `"}`)}, 200},
 	}

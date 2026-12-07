@@ -24,6 +24,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
+
 	"ronda/ingest/internal/batch"
 	"ronda/ingest/internal/config"
 	"ronda/ingest/internal/projects"
@@ -289,7 +292,7 @@ func (s *Server) Discarded() map[string]int64 {
 }
 
 // readBody reads the body within the compressed limit and decompresses it
-// within the decompressed limit, so a gzip bomb stops at the limit.
+// (gzip, deflate, br, zstd) within the decompressed limit.
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
 	tooLarge := errors.New("request body too large")
 	if r.ContentLength > s.cfg.MaxBodyBytes {
@@ -321,9 +324,21 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, 
 		} else {
 			dec = flate.NewReader(bytes.NewReader(raw))
 		}
+	case "br":
+		dec = brotli.NewReader(bytes.NewReader(raw))
+	case "zstd":
+		// MaxMemory also caps the window the frame header may ask for.
+		zr, err := zstd.NewReader(bytes.NewReader(raw), zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderMaxMemory(uint64(s.cfg.MaxDecompressedBytes)))
+		if err != nil {
+			return nil, http.StatusBadRequest, errors.New("invalid zstd body")
+		}
+		defer zr.Close()
+		dec = zr
 	default:
 		return nil, http.StatusUnsupportedMediaType, fmt.Errorf("unsupported Content-Encoding %q", enc)
 	}
+	// One limit for every encoding: a decompression bomb stops here.
 	body, err := io.ReadAll(io.LimitReader(dec, s.cfg.MaxDecompressedBytes+1))
 	if err != nil {
 		return nil, http.StatusBadRequest, errors.New("invalid compressed body")

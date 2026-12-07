@@ -61,7 +61,7 @@ solo la velocità (ingestion). Un solo database: Postgres con TimescaleDB.
 | Dashboard (backend) | Laravel Go 0.x, Go 1.27+                    | Beta dal 2 dicembre 2026: versione fissata in `go.mod`, aggiornamenti solo manuali |
 | Dashboard (frontend)| Inertia v3 + Vue 3 + TypeScript + Tailwind CSS | Inertia è integrato in Laravel Go; nessuna API REST separata per la UI |
 | Grafici             | Apache ECharts (`vue-echarts`)              | Serie temporali, istogrammi di latenza, waterfall degli span |
-| Ingestion           | Go standard library (`net/http`) + `pgx`    | Nessun framework: parsing envelope, validazione, scrittura a batch con `COPY` |
+| Ingestion           | Go standard library (`net/http`) + `pgx`, decoder `brotli` e `zstd` | Nessun framework: parsing envelope, validazione, scrittura a batch con `COPY` |
 | Worker              | Laravel Go (code e scheduler)               | Outbox delle issue, alert, manutenzione; coda su Postgres, niente Redis |
 | Database            | PostgreSQL 17 + TimescaleDB                 | Hypertable per eventi e span, continuous aggregates, retention e compressione native |
 | Test                | `go test` + fixture di envelope reali       | Fixture catturate da sentry-laravel, sentry-javascript, sentry-react-native |

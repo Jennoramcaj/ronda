@@ -63,7 +63,8 @@ go run ./apps/ingest/cmd/recorder
 
 ## Regole non negoziabili
 
-- `apps/ingest` e `pkg/telemetry`: solo standard library più `pgx`. Nessun framework.
+- `apps/ingest` e `pkg/telemetry`: solo standard library più `pgx`; in `apps/ingest` anche i decoder
+  `andybalholm/brotli` e `klauspost/compress/zstd` (la standard library non ha `br` né `zstd`). Nessun framework.
 - `ronda_ingest` ha solo i permessi elencati in `docs/architecture.md` ("Infrastruttura"): ogni nuova
   colonna letta o scritta da ingest vuole il suo `GRANT` nella migrazione e in `TestIntegrationIngestGrants`.
 - Laravel Go solo in `apps/web`. Per le sue API usa la documentazione inclusa nel modulo alla versione

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -483,5 +484,33 @@ func TestIntegrationBatchIsOneTransaction(t *testing.T) {
 	}
 	if kinds := query[string](t, admin, `select string_agg(kind, ',') from issue_activity`); kinds != "new" {
 		t.Errorf("outbox: %s, want new", kinds)
+	}
+}
+
+func TestIntegrationContentEncodings(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	file := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "unhandled-exception-event.envelope")
+	body := readFile(t, file)
+	for i, enc := range []string{"gzip", "deflate", "br", "zstd"} {
+		// A distinct event id per encoding, so each one is a new event.
+		id := []byte("eed64f439ef8442c94686461f5bff4d" + strconv.Itoa(i))
+		event := bytes.Replace(body, []byte("eed64f439ef8442c94686461f5bff4c8"), id, 1)
+		if got := h.do(t, request{key: keyA, body: compress(t, enc, event), header: map[string]string{"Content-Encoding": enc}}).StatusCode; got != 200 {
+			t.Errorf("%s: %d", enc, got)
+		}
+	}
+	bomb := compress(t, "zstd", make([]byte, 200<<20))
+	if got := h.do(t, request{key: keyA, body: bomb, header: map[string]string{"Content-Encoding": "zstd"}}).StatusCode; got != 413 {
+		t.Errorf("zstd bomb: %d, want 413", got)
+	}
+	if got := h.do(t, request{key: keyA, body: body, header: map[string]string{"Content-Encoding": "lzma"}}).StatusCode; got != 415 {
+		t.Errorf("unknown encoding: %d, want 415", got)
+	}
+	h.buf.Flush(context.Background())
+	if n := query[int64](t, admin, `select count(*) from events`); n != 4 {
+		t.Errorf("events: %d, want one per encoding", n)
+	}
+	if n := query[int64](t, admin, `select times_seen from issues`); n != 4 {
+		t.Errorf("times_seen: %d, want 4", n)
 	}
 }
