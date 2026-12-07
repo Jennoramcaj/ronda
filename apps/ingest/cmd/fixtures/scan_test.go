@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,7 +109,7 @@ func TestPromoteCopiesBytesAndNumbersByArrival(t *testing.T) {
 	write(t, stale, "old")
 
 	var out strings.Builder
-	if ok, err := promote(&out, from, to); !ok || err != nil {
+	if ok, err := promote(&out, from, to, true); !ok || err != nil {
 		t.Fatalf("promote failed: %v\n%s", err, out.String())
 	}
 
@@ -125,12 +126,58 @@ func TestPromoteCopiesBytesAndNumbersByArrival(t *testing.T) {
 	}
 }
 
+func TestPromoteKeepsLargestEnvelopePerItemSet(t *testing.T) {
+	from, to := t.TempDir(), t.TempDir()
+	dir := filepath.Join(from, "sentry.javascript.vue", "11.23.0", "sample-rate")
+	const (
+		small   = "{}\n{\"type\":\"transaction\"}\n{}\n"
+		large   = "{}\n{\"type\":\"transaction\"}\n{\"spans\":[1,2,3]}\n"
+		tie     = "{}\n{\"type\":\"transaction\"}\n{\"spans\":[4,5,6]}\n"
+		report  = "{}\n{\"type\":\"client_report\"}\n{}\n"
+		mixed   = "{}\n{\"type\":\"session\"}\n{}\n{\"type\":\"transaction\"}\n{}\n{\"type\":\"session\"}\n{}\n"
+		spanV2  = "{}\n{\"type\":\"span\",\"content_type\":\"application/vnd.sentry.items.span.v2+json\"}\n{}\n"
+		spanOld = "{}\n{\"type\":\"span\"}\n{}\n"
+	)
+	for i, data := range []string{small, large, tie, report, mixed, spanV2, spanOld} {
+		write(t, filepath.Join(dir, fmt.Sprintf("20261207T000000.000Z-%06d-x.envelope", i)), data)
+	}
+	write(t, filepath.Join(dir, "20261207T000000.000Z-000001-x.meta.json"), `{"large":true}`)
+	stale := filepath.Join(to, "sentry.javascript.vue", "11.23.0", "sample-rate-1.envelope")
+	write(t, stale, "old")
+
+	var out strings.Builder
+	if ok, err := promote(&out, from, to, false); !ok || err != nil {
+		t.Fatalf("promote failed: %v\n%s", err, out.String())
+	}
+
+	dest := filepath.Join(to, "sentry.javascript.vue", "11.23.0")
+	want := map[string]string{
+		"sample-rate-transaction.envelope":         large,
+		"sample-rate-transaction.meta.json":        `{"large":true}`,
+		"sample-rate-client_report.envelope":       report,
+		"sample-rate-session+transaction.envelope": mixed,
+		"sample-rate-span.envelope":                spanOld, // "span;" sorts before "span;application/…"
+		"sample-rate-span-2.envelope":              spanV2,
+	}
+	for name, data := range want {
+		if got, _ := os.ReadFile(filepath.Join(dest, name)); string(got) != data {
+			t.Errorf("%s = %q, want %q", name, got, data)
+		}
+	}
+	if entries, _ := os.ReadDir(dest); len(entries) != len(want) {
+		t.Errorf("got %d files, want %d: %v", len(entries), len(want), entries)
+	}
+	if _, err := os.Stat(stale); err == nil {
+		t.Errorf("%s should have been removed", stale)
+	}
+}
+
 func TestPromoteRefusesBlockingFindings(t *testing.T) {
 	from, to := t.TempDir(), t.TempDir()
 	write(t, filepath.Join(from, "sdk", "1.0", "capture", "a.envelope"), `{"email":"mario@gmail.com"}`)
 
 	var out strings.Builder
-	if ok, _ := promote(&out, from, to); ok {
+	if ok, _ := promote(&out, from, to, false); ok {
 		t.Fatal("promote succeeded with a blocking finding")
 	}
 	if entries, _ := os.ReadDir(to); len(entries) != 0 {

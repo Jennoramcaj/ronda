@@ -10,7 +10,7 @@ go test ./pkg/telemetry/envelope -run Phase0 -v    # si salta finché fixtures/e
 
 ```
 fixtures/_captured/<sdk>/<versione>/<scenario>/          catture grezze, ignorate da git
-fixtures/envelopes/<sdk>/<versione>/<scenario>[-n].envelope   fixture revisionate, nel repo
+fixtures/envelopes/<sdk>/<versione>/<scenario>-<tipi>.envelope fixture revisionate, nel repo
 ```
 
 ## Regole
@@ -45,10 +45,15 @@ scenario → item ricevuti → OK/MISSING ed esce con codice ≠ 0 se manca un i
   dell'emulatore Android è consentito), token (JWT, `Bearer`, valori ad alta entropia in campi tipo
   `token`/`secret`/`password`), percorsi assoluti `/Users/…` e `/home/<utente>/…`, hostname `*.local`
   e il nome della macchina che esegue lo scan, in qualsiasi campo.
-- `promote` copia in `fixtures/envelopes/` solo se lo scan non ha bloccanti; gli scenari con più
-  envelope sono numerati in ordine di arrivo (`queue-job-1`, `queue-job-2`), ogni `.envelope` ha
-  accanto il suo `.meta.json`. Lo scenario `unsorted` non viene mai promosso. Ripromuovere uno
-  scenario sostituisce i file precedenti.
+- `promote` copia in `fixtures/envelopes/` solo se lo scan non ha bloccanti. Per ogni scenario
+  raggruppa gli envelope per insieme di tipi di item (per `span` e `log` conta anche il
+  `content_type`) e di ogni gruppo tiene il più grande, a parità il primo arrivato:
+  `<scenario>-<tipi>.envelope`, con i tipi in ordine alfabetico uniti da `+`
+  (`sample-rate-client_report`, `error-component-span`, `queue-job-transaction`). Con `--all` li tiene
+  tutti, numerati in ordine di arrivo (`queue-job-1`, `queue-job-2`). Ogni `.envelope` ha accanto il
+  suo `.meta.json`; lo scenario `unsorted` non viene mai promosso. Ogni cartella
+  `<sdk>/<versione>` promossa viene sostituita per intero: ripromuovi sempre tutti gli scenari di
+  quella versione.
 - Dopo `promote`, rileggi a mano i file (vedi "Revisione") prima di committarli.
 
 ### Scenari Laravel (`tools/sandbox/laravel`, route `/scenarios/<nome>`)

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -11,14 +12,15 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
+
+	"ronda/telemetry/envelope"
 )
 
 const usage = `usage:
   fixtures scan [dir]                 (default fixtures/_captured)
-  fixtures promote [-from dir] [-to dir]`
+  fixtures promote [-from dir] [-to dir] [--all]`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -39,8 +41,9 @@ func main() {
 		fl := flag.NewFlagSet("promote", flag.ExitOnError)
 		from := fl.String("from", "fixtures/_captured", "captured envelopes")
 		to := fl.String("to", "fixtures/envelopes", "promoted fixtures")
+		all := fl.Bool("all", false, "promote every envelope, numbered by arrival, not the largest per item set")
 		_ = fl.Parse(os.Args[2:])
-		ok, err = promote(os.Stdout, *from, *to)
+		ok, err = promote(os.Stdout, *from, *to, *all)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -103,10 +106,17 @@ func captureFiles(dir string) ([]string, error) {
 	return files, err
 }
 
-// promote copies, byte for byte, every scenario under from/<sdk>/<version>/
-// to to/<sdk>/<version>/<scenario>[-n].envelope, refusing if the scan finds
-// anything blocking. Captures of the "unsorted" scenario are never promoted.
-func promote(w io.Writer, from, to string) (bool, error) {
+// promote copies, byte for byte, the captures under from/<sdk>/<version>/<scenario>/
+// to to/<sdk>/<version>/, refusing if the scan finds anything blocking. For each
+// scenario it keeps the largest envelope per item set, named <scenario>-<types>;
+// with all it keeps every envelope as <scenario>[-n] in arrival order. Captures of
+// the "unsorted" scenario are never promoted.
+//
+// ponytail: each promoted <sdk>/<version> directory is replaced as a whole, so a
+// partial capture drops the other scenarios of that version (git shows it).
+// Per-scenario removal needs names that cannot collide ("pageload-" vs
+// "pageload-stream-").
+func promote(w io.Writer, from, to string, all bool) (bool, error) {
 	scenarios, err := filepath.Glob(filepath.Join(from, "*", "*", "*"))
 	if err != nil {
 		return false, err
@@ -141,56 +151,112 @@ func promote(w io.Writer, from, to string) (bool, error) {
 		return false, err
 	}
 
+	cleared := map[string]bool{}
 	for _, dir := range slices.Sorted(maps.Keys(groups)) {
 		rel, _ := filepath.Rel(from, dir)
 		sdkVersion, scenario := filepath.Dir(rel), filepath.Base(rel)
 		dest := filepath.Join(to, sdkVersion)
-		if err := os.MkdirAll(dest, 0o755); err != nil {
-			return false, err
-		}
-		if err := removeScenario(dest, scenario); err != nil {
-			return false, err
+		if !cleared[dest] {
+			if err := os.RemoveAll(dest); err != nil {
+				return false, err
+			}
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				return false, err
+			}
+			cleared[dest] = true
 		}
 
-		envelopes := groups[dir]
-		for i, src := range envelopes {
-			name := scenario
-			if len(envelopes) > 1 {
-				name = fmt.Sprintf("%s-%d", scenario, i+1)
-			}
-			target := filepath.Join(dest, name+".envelope")
-			if err := copyFile(src, target); err != nil {
+		picks, err := pickEnvelopes(scenario, groups[dir], all)
+		if err != nil {
+			return false, err
+		}
+		for _, p := range picks {
+			target := filepath.Join(dest, p.name+".envelope")
+			if err := copyFile(p.src, target); err != nil {
 				return false, err
 			}
-			if err := copyFile(metaPath(src), filepath.Join(dest, name+".meta.json")); err != nil && !os.IsNotExist(err) {
+			if err := copyFile(metaPath(p.src), filepath.Join(dest, p.name+".meta.json")); err != nil && !os.IsNotExist(err) {
 				return false, err
 			}
-			fmt.Fprintf(w, "promoted %s -> %s\n", src, target)
+			fmt.Fprintf(w, "promoted %s -> %s\n", p.src, target)
 		}
 	}
 	return true, nil
 }
 
-func metaPath(envelope string) string {
-	return strings.TrimSuffix(envelope, ".envelope") + ".meta.json"
+type pick struct {
+	name, src string
+	size      int
 }
 
-// removeScenario deletes an earlier promotion of the scenario, so a new
-// capture with fewer envelopes leaves no stale numbered files behind.
-func removeScenario(dir, scenario string) error {
-	own := regexp.MustCompile(`^` + regexp.QuoteMeta(scenario) + `(-\d+)?\.(envelope|meta\.json)$`)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if own.MatchString(e.Name()) {
-			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
-				return err
+// pickEnvelopes names the envelopes of one scenario, given in arrival order.
+func pickEnvelopes(scenario string, envelopes []string, all bool) ([]pick, error) {
+	if all {
+		var picks []pick
+		for i, src := range envelopes {
+			name := scenario
+			if len(envelopes) > 1 {
+				name = fmt.Sprintf("%s-%d", scenario, i+1)
 			}
+			picks = append(picks, pick{name: name, src: src})
+		}
+		return picks, nil
+	}
+
+	best := map[string]*pick{}
+	for _, src := range envelopes {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			return nil, err
+		}
+		env, err := envelope.Parse(data, envelope.Limits{MaxItems: len(data) + 1, MaxItemSize: len(data) + 1})
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", src, err)
+		}
+		key, types := itemSet(env)
+		if b := best[key]; b == nil {
+			best[key] = &pick{scenario + "-" + types, src, len(data)}
+		} else if len(data) > b.size { // ties keep the first to arrive
+			b.src, b.size = src, len(data)
 		}
 	}
-	return nil
+
+	// Sets that differ only by content type share a name: number the later ones.
+	var picks []pick
+	seen := map[string]int{}
+	for _, key := range slices.Sorted(maps.Keys(best)) {
+		p := *best[key]
+		if seen[p.name]++; seen[p.name] > 1 {
+			p.name = fmt.Sprintf("%s-%d", p.name, seen[p.name])
+		}
+		picks = append(picks, p)
+	}
+	return picks, nil
+}
+
+// itemSet returns the set of item types in env as a grouping key, where span
+// and log items also count their content type, and as a file name part.
+func itemSet(env *envelope.Envelope) (key, name string) {
+	keys, names := map[string]bool{}, map[string]bool{}
+	for _, it := range env.Items {
+		k := it.Type
+		if it.Type == "span" || it.Type == "log" {
+			var h struct {
+				ContentType string `json:"content_type"`
+			}
+			_ = json.Unmarshal(it.Header, &h)
+			k += ";" + h.ContentType
+		}
+		keys[k], names[it.Type] = true, true
+	}
+	if len(names) == 0 {
+		return "", "empty"
+	}
+	return strings.Join(slices.Sorted(maps.Keys(keys)), ","), strings.Join(slices.Sorted(maps.Keys(names)), "+")
+}
+
+func metaPath(path string) string {
+	return strings.TrimSuffix(path, ".envelope") + ".meta.json"
 }
 
 func copyFile(src, dst string) error {
