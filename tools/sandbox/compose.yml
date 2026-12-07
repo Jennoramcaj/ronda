@@ -10,7 +10,9 @@ services:
       context: laravel
       dockerfile_inline: |
         FROM php:8.6.0-cli-trixie
-        RUN apt-get update && apt-get install -y --no-install-recommends unzip \
+        # mbstring is required by Laravel and not compiled into the official image.
+        RUN apt-get update && apt-get install -y --no-install-recommends unzip libonig-dev \
+            && docker-php-ext-install mbstring \
             && rm -rf /var/lib/apt/lists/*
         COPY --from=composer:2.11.3 /usr/bin/composer /usr/bin/composer
     hostname: sandbox
