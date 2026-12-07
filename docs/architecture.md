@@ -90,6 +90,7 @@ Riferimento del protocollo: https://develop.sentry.dev
 |-----------------------------------------|-----------------------------------------------|------|
 | `event`                                 | Eccezioni e messaggi → issue                  | 1 |
 | `transaction`                           | Richieste HTTP, job, comandi con i loro span  | 2 |
+| `span` (v2, `application/vnd.sentry.items.span.v2+json`) | Span in streaming: default di sentry-javascript 11 | 2 |
 | `check_in`                              | Monitor dello scheduler                       | 3 |
 | `log`                                   | Log strutturati                               | 3 |
 | `session`, `sessions`                   | Release health (sessioni senza crash)         | 4 |
@@ -102,12 +103,33 @@ Riferimento del protocollo: https://develop.sentry.dev
 |---------------------------------|---------------------------|
 | Richieste e route               | Transaction con `op = http.server`: nome della route, status, durata |
 | Query lente                     | Span `db.sql.query`: SQL normalizzato e aggregato per durata e frequenza |
-| N+1                             | Stessa query normalizzata ripetuta più di N volte nella stessa transaction |
+| N+1                             | Stessa query normalizzata ripetuta più di N volte nella stessa transaction (o segmento) |
 | Job                             | Transaction con `op = queue.process`: esito, durata, tentativi |
 | Cache, HTTP in uscita, notifiche| Span `cache.*`, `http.client`, notification |
 | Scheduler                       | Check-in inviati da `->sentryMonitor()` |
 | Eccezioni                       | Item `event`, raggruppati in issue |
 | Utenti colpiti                  | Contesto `user` di eventi e transaction |
+
+### Due formati per le trace
+
+Gli SDK inviano le trace in due formati, e dalla fase 2 l'ingestion li accetta entrambi:
+
+- **Transaction (statico):** un item `transaction` che contiene tutti i suoi span. È il formato di
+  sentry-laravel 4.x e di sentry-javascript con `traceLifecycle: 'static'`.
+- **Span streaming:** item `span` v2 con più span per item (`item_count`), inviati a lotti mentre la
+  trace è ancora in corso. È il default di sentry-javascript 11. La radice locale è lo span con
+  `is_segment: true`, che fa le veci della transaction. Gli attributi sono tipizzati (`{value, type}`)
+  e op, nome della transaction e origine stanno negli attributi `sentry.*`.
+
+L'ingestion porta entrambi allo stesso modello. Lo span segmento diventa una riga di `transactions`, il
+cui `segment_id` è il suo `span_id`; gli altri span diventano righe di `spans` con il `segment_id` del
+loro segmento. Per un item `transaction` il segmento è lo span radice del trace context. Fino alla fase 2
+gli item `span` vengono accettati con `200` e scartati.
+
+Conseguenza: in streaming gli span di una stessa transaction arrivano in envelope diversi, quindi
+l'ingestion non può calcolare niente che richieda la transaction intera. Il rilevamento degli N+1 lavora
+sulle righe di `spans` raggruppate per `(project_id, segment_id, hash della query)`, nel worker o negli
+aggregati, mai nell'ingestion.
 
 ### Elaborazione nell'ingestion
 
@@ -142,8 +164,8 @@ first/last seen, conteggio, assegnatario), `alert_rules`, `alert_channels`, `rel
 | Tabella        | Colonne principali |
 |----------------|--------------------|
 | `events`       | ts, project_id, event_id, fingerprint, level, eccezione e stack trace (`jsonb`), tag, utente, release, environment |
-| `transactions` | ts, project_id, trace_id, nome, op, status HTTP, durata, sample_rate, utente, release |
-| `spans`        | ts, project_id, trace_id, parent, op, descrizione normalizzata + hash, durata |
+| `transactions` | ts, project_id, trace_id, segment_id, nome, op, status HTTP, durata, sample_rate, utente, release |
+| `spans`        | ts, project_id, trace_id, segment_id, parent, op, descrizione normalizzata + hash, durata |
 | `check_ins`    | ts, project_id, monitor, stato, durata |
 | `logs`         | ts, project_id, livello, testo, attributi (`jsonb`), trace_id |
 
@@ -244,6 +266,9 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
 - Binding SQL disattivati di default e scrubbing lato server delle chiavi sensibili (`password`,
   `token`, `authorization`, `cookie`, `secret`) prima della scrittura.
 - Retention per progetto e cancellazione dei dati di un singolo utente su richiesta (GDPR).
+- Configurazione degli SDK da documentare: in sentry-laravel `send_default_pii` disattivato; in
+  sentry-javascript 11 `dataCollection`, che ha sostituito `sendDefaultPii` e di default raccoglie
+  tutto, va ristretto in modo esplicito (utente, cookie, header, body, query string).
 
 ### Infrastruttura
 - Utenti database separati: l'ingestion può solo inserire nelle tabelle di telemetria e leggere le
@@ -287,6 +312,8 @@ in `apps/web`.
   la documentazione inclusa nel modulo alla versione fissata, non quella che ricorda.
 - Fixture prima del codice: la fase 0 è un registratore che salva su disco gli envelope veri inviati
   da sentry-laravel, sentry-javascript e sentry-react-native; parser e viste si testano su quelli.
+  Le fixture si rigenerano con la sandbox in `tools/sandbox/`; quelle lato server si catturano in un
+  container Linux, come la produzione, senza percorsi né hostname della macchina di sviluppo.
 - Normalizzazione SQL e fingerprint con test a tabella in `pkg/telemetry`, perché da loro dipendono
   tutte le viste aggregate.
 - Ogni fase si chiude con una review di sicurezza del codice prima del deploy.
