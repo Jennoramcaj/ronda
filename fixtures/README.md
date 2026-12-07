@@ -72,6 +72,7 @@ scenario → item ricevuti → OK/MISSING ed esce con codice ≠ 0 se manca un i
 | `queue-job` | dispatch (driver `database`) + `queue:work --stop-when-empty` | 2 × `transaction` |
 | `scheduler` | `schedule:run` di un comando con `->sentryMonitor()` | 2 × `check_in` |
 | `log` | `Log::info`/`warning` sul canale `sentry_logs` | `log`, `transaction` |
+| `before-send-discard` | eccezione non gestita scartata da `before_send` | `client_report` (`before_send`, `error`), `transaction` |
 | `sample-rate` | 20 richieste con `SENTRY_TRACES_SAMPLE_RATE=0.25` | `transaction` (+ `client_report` opzionale) |
 
 Configurazione rilevante (letta dal `vendor/` della versione installata):
@@ -80,7 +81,10 @@ Configurazione rilevante (letta dal `vendor/` della versione installata):
 - `send_client_reports` è disattivato di default in sentry-php 4.x e i report non vengono mai inviati
   da soli: la sandbox lo attiva e chiama `ClientReportAggregator::flush()` a fine richiesta.
   Anche così, sentry-laravel 4.31 non chiude le transaction non campionate, quindi lo scarto per
-  `sample_rate` non produce client report.
+  `sample_rate` non produce client report: il `client_report` di Laravel viene da `before-send-discard`.
+- `before_send` è il callable `[App\Sentry\BeforeSend::class, 'handle']` e non una closure, perché
+  `config:cache` non serializza le closure. La documentazione installata di sentry-laravel non ne
+  parla: sentry-php accetta qualsiasi `callable`.
 - L'app gira in un container Linux (`tools/sandbox/compose.yml`, PHP CLI ufficiale, `hostname: sandbox`,
   codice in `/app`, `vendor/` in un volume): `abs_path`, `server_name` e `kernel_version` sono quelli
   del container, come in produzione. Il container raggiunge il registratore sull'host con

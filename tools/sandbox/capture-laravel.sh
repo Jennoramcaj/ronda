@@ -143,6 +143,7 @@ scenario cache "transaction" "" get cache
 scenario queue-job "transaction transaction" "" job
 scenario scheduler "check_in check_in" "" schedule
 scenario log "log transaction" "" get log
+scenario before-send-discard "client_report transaction" "" get before-send-discard
 
 start_server 0.25
 scenario sample-rate "transaction" "client_report" many queries 20

@@ -3,6 +3,7 @@
 use App\Jobs\PublishDigest;
 use App\Models\Author;
 use App\Models\Post;
+use App\Sentry\BeforeSend;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -101,4 +102,7 @@ Route::prefix('scenarios')->group(function () {
 
         return 'logged';
     });
+
+    // Unhandled, then dropped by App\Sentry\BeforeSend: sentry-php sends a client report instead.
+    Route::get('before-send-discard', fn () => throw new RuntimeException(BeforeSend::DISCARD));
 });
