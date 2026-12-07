@@ -1,0 +1,311 @@
+// Package store is the ingest service's access to Postgres: the schema check
+// at startup, the DSN keys and the batch write. Every query is
+// parameterized; the role is ronda_ingest (docs/architecture.md, "Sicurezza").
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Store struct{ pool *pgxpool.Pool }
+
+// Open connects lazily: an unreachable database surfaces in CheckSchema.
+func Open(ctx context.Context, url string) (*Store, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	cfg.ConnConfig.RuntimeParams["application_name"] = "ronda-ingest"
+	// issues uses timestamp without time zone, written in UTC as Laravel does.
+	cfg.ConnConfig.RuntimeParams["timezone"] = "UTC"
+	cfg.MaxConns = 4
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	return &Store{pool}, nil
+}
+
+func (s *Store) Close() { s.pool.Close() }
+
+func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
+
+// columns are what this package reads and writes, by table.
+var columns = map[string][]string{
+	"projects":        {"id", "events_per_minute", "allowed_origins"},
+	"project_keys":    {"project_id", "public_key", "revoked_at"},
+	"events":          {"ts", "received_at", "project_id", "event_id", "fingerprint", "level", "platform", "environment", "release", "title", "culprit", "user", "tags", "payload"},
+	"issues":          {"id", "project_id", "fingerprint", "fingerprint_parts", "title", "culprit", "level", "platform", "status", "first_seen", "last_seen", "times_seen", "first_release", "last_release", "created_at", "updated_at"},
+	"issue_activity":  {"issue_id", "kind"},
+	"client_outcomes": {"bucket", "project_id", "category", "reason", "quantity"},
+}
+
+// CheckSchema verifies that every table and column this service uses exists
+// and is visible to the role: information_schema lists only the columns the
+// current role has some privilege on, so a missing grant fails here too.
+func (s *Store) CheckSchema(ctx context.Context) error {
+	rows, err := s.pool.Query(ctx, `
+		select table_name::text, column_name::text from information_schema.columns
+		where table_schema = current_schema() and table_name = any($1)`,
+		slices.Collect(maps.Keys(columns)))
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for rows.Next() {
+		var table, column string
+		if err := rows.Scan(&table, &column); err != nil {
+			return err
+		}
+		seen[table+"."+column] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var missing []string
+	for table, cols := range columns {
+		for _, c := range cols {
+			if !seen[table+"."+c] {
+				missing = append(missing, table+"."+c)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return fmt.Errorf("schema not ready, missing or not granted: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+type Project struct {
+	ID              int64
+	EventsPerMinute int
+	AllowedOrigins  []string
+}
+
+// Keys returns the active DSN keys with their project.
+func (s *Store) Keys(ctx context.Context) (map[string]Project, error) {
+	projects := map[int64]Project{}
+	rows, err := s.pool.Query(ctx, `select id, events_per_minute, allowed_origins from projects`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var p Project
+		if err := rows.Scan(&p.ID, &p.EventsPerMinute, &p.AllowedOrigins); err != nil {
+			return nil, err
+		}
+		projects[p.ID] = p
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	keys := map[string]Project{}
+	rows, err = s.pool.Query(ctx, `select public_key, project_id from project_keys where revoked_at is null`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var key string
+		var projectID int64
+		if err := rows.Scan(&key, &projectID); err != nil {
+			return nil, err
+		}
+		if p, ok := projects[projectID]; ok {
+			keys[key] = p
+		}
+	}
+	return keys, rows.Err()
+}
+
+// Row is one event ready to be written.
+type Row struct {
+	TS, ReceivedAt   time.Time
+	ProjectID        int64
+	EventID          [16]byte
+	Fingerprint      string
+	FingerprintParts []string
+	Level, Platform  string
+	Environment      string // empty is NULL
+	Release          string // empty is NULL
+	Title, Culprit   string
+	User             json.RawMessage // nil is NULL
+	Tags             map[string]string
+	Payload          []byte
+}
+
+type OutcomeKey struct {
+	Bucket           time.Time // truncated to the minute
+	ProjectID        int64
+	Category, Reason string
+}
+
+// Result counts what a batch changed.
+type Result struct {
+	Inserted, NewIssues, Regressed int64
+}
+
+var stagingColumns = []string{"ts", "received_at", "project_id", "event_id", "fingerprint", "fingerprint_parts",
+	"level", "platform", "environment", "release", "title", "culprit", "user", "tags", "payload"}
+
+// Write stores a batch in one transaction (docs/architecture.md,
+// "Elaborazione nell'ingestion"): events through a staging table without
+// duplicates, the issues they belong to, the outbox, and client outcomes.
+func (s *Store) Write(ctx context.Context, rows []Row, outcomes map[OutcomeKey]int64) (Result, error) {
+	var res Result
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if len(rows) > 0 {
+			if err := writeEvents(ctx, tx, rows, &res); err != nil {
+				return err
+			}
+		}
+		if len(outcomes) > 0 {
+			return writeOutcomes(ctx, tx, outcomes)
+		}
+		return nil
+	})
+	return res, err
+}
+
+func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error {
+	_, err := tx.Exec(ctx, `
+		create temp table staging (
+			ts timestamptz, received_at timestamptz, project_id bigint, event_id uuid, fingerprint char(32),
+			fingerprint_parts jsonb, level text, platform text, environment text, release text, title text,
+			culprit text, "user" jsonb, tags jsonb, payload jsonb, inserted boolean not null default false
+		) on commit drop`)
+	if err != nil {
+		return err
+	}
+
+	// A retried envelope may repeat an event inside the same batch.
+	type key struct {
+		project int64
+		id      [16]byte
+		ts      time.Time
+	}
+	seen := make(map[key]bool, len(rows))
+	src := make([][]any, 0, len(rows))
+	for _, r := range rows {
+		k := key{r.ProjectID, r.EventID, r.TS}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		parts, _ := json.Marshal(r.FingerprintParts)
+		tags, _ := json.Marshal(r.Tags)
+		src = append(src, []any{r.TS, r.ReceivedAt, r.ProjectID, r.EventID, r.Fingerprint, json.RawMessage(parts),
+			r.Level, r.Platform, nullable(r.Environment), nullable(r.Release), r.Title, r.Culprit,
+			nullableJSON(r.User), json.RawMessage(tags), json.RawMessage(r.Payload)})
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"staging"}, stagingColumns, pgx.CopyFromRows(src)); err != nil {
+		return err
+	}
+
+	tag, err := tx.Exec(ctx, `
+		with ins as (
+			insert into events (ts, received_at, project_id, event_id, fingerprint, level, platform, environment,
+			                    release, title, culprit, "user", tags, payload)
+			select ts, received_at, project_id, event_id, fingerprint, level, platform, environment,
+			       release, title, culprit, "user", tags, payload
+			from staging
+			on conflict (project_id, event_id, ts) do nothing
+			returning project_id, event_id, ts
+		)
+		update staging s set inserted = true
+		from ins where s.project_id = ins.project_id and s.event_id = ins.event_id and s.ts = ins.ts`)
+	if err != nil {
+		return err
+	}
+	if res.Inserted = tag.RowsAffected(); res.Inserted == 0 {
+		return nil
+	}
+
+	// Regressions first: the upsert below must not see them as resolved.
+	tag, err = tx.Exec(ctx, `
+		with regressed as (
+			update issues i set status = 'unresolved', updated_at = now()
+			from (select distinct project_id, fingerprint from staging where inserted) g
+			where i.project_id = g.project_id and i.fingerprint = g.fingerprint and i.status = 'resolved'
+			returning i.id
+		)
+		insert into issue_activity (issue_id, kind) select id, 'regressed' from regressed`)
+	if err != nil {
+		return err
+	}
+	res.Regressed = tag.RowsAffected()
+
+	// created_at = now() holds only for rows inserted by this transaction:
+	// now() is the transaction's start time and the update leaves created_at alone.
+	tag, err = tx.Exec(ctx, `
+		with upserted as (
+			insert into issues (project_id, fingerprint, fingerprint_parts, title, culprit, level, platform,
+			                    first_seen, last_seen, times_seen, first_release, last_release, created_at, updated_at)
+			select project_id, fingerprint,
+			       (array_agg(fingerprint_parts order by ts))[1],
+			       (array_agg(title order by ts))[1],
+			       (array_agg(culprit order by ts))[1],
+			       (array_agg(level order by ts))[1],
+			       (array_agg(platform order by ts))[1],
+			       min(ts), max(ts), count(*),
+			       (array_agg(release order by ts) filter (where release is not null))[1],
+			       (array_agg(release order by ts desc) filter (where release is not null))[1],
+			       now(), now()
+			from staging where inserted
+			group by project_id, fingerprint
+			order by project_id, fingerprint
+			on conflict (project_id, fingerprint) do update set
+				times_seen = issues.times_seen + excluded.times_seen,
+				last_seen = greatest(issues.last_seen, excluded.last_seen),
+				last_release = coalesce(excluded.last_release, issues.last_release),
+				updated_at = now()
+			returning id, created_at = now() as created
+		)
+		insert into issue_activity (issue_id, kind) select id, 'new' from upserted where created`)
+	if err != nil {
+		return err
+	}
+	res.NewIssues = tag.RowsAffected()
+	return nil
+}
+
+func writeOutcomes(ctx context.Context, tx pgx.Tx, outcomes map[OutcomeKey]int64) error {
+	n := len(outcomes)
+	buckets, projects := make([]time.Time, 0, n), make([]int64, 0, n)
+	categories, reasons, quantities := make([]string, 0, n), make([]string, 0, n), make([]int64, 0, n)
+	for k, q := range outcomes {
+		buckets, projects = append(buckets, k.Bucket), append(projects, k.ProjectID)
+		categories, reasons, quantities = append(categories, k.Category), append(reasons, k.Reason), append(quantities, q)
+	}
+	_, err := tx.Exec(ctx, `
+		insert into client_outcomes (bucket, project_id, category, reason, quantity)
+		select * from unnest($1::timestamptz[], $2::bigint[], $3::text[], $4::text[], $5::bigint[])
+		on conflict (project_id, bucket, category, reason)
+		do update set quantity = client_outcomes.quantity + excluded.quantity`,
+		buckets, projects, categories, reasons, quantities)
+	return err
+}
+
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func nullableJSON(b json.RawMessage) any {
+	if b == nil {
+		return nil
+	}
+	return b
+}

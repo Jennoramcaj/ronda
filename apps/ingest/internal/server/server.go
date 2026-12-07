@@ -1,0 +1,441 @@
+// Package server is the ingest HTTP API: the Sentry envelope and store
+// endpoints, CORS preflight and the health check (docs/architecture.md,
+// "Ingestion: protocollo Sentry").
+package server
+
+import (
+	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"ronda/ingest/internal/batch"
+	"ronda/ingest/internal/config"
+	"ronda/ingest/internal/projects"
+	"ronda/ingest/internal/ratelimit"
+	"ronda/ingest/internal/store"
+	"ronda/telemetry/envelope"
+	"ronda/telemetry/event"
+)
+
+type Server struct {
+	cfg      config.Config
+	keys     *projects.Cache
+	buf      *batch.Buffer
+	ipLimit  *ratelimit.Limiter
+	keyLimit *ratelimit.Limiter
+	ready    atomic.Bool
+	now      func() time.Time
+
+	// Items accepted and discarded, by type, for the periodic log. The set of
+	// names is fixed, so SDKs cannot grow it.
+	discarded map[string]*atomic.Int64
+}
+
+// discardedTypes are accepted with 200 and not stored in phase 1.
+var discardedTypes = []string{"transaction", "span", "session", "sessions", "check_in", "log", "attachment",
+	"profile", "profile_chunk", "replay_event", "replay_recording", "replay_video", "statsd", "metric_meta",
+	"user_report", "feedback", "trace_metric", "otel_log", "other"}
+
+func New(cfg config.Config, keys *projects.Cache, buf *batch.Buffer) *Server {
+	s := &Server{
+		cfg: cfg, keys: keys, buf: buf,
+		ipLimit:   ratelimit.New(cfg.RateLimitKeys),
+		keyLimit:  ratelimit.New(cfg.RateLimitKeys),
+		now:       time.Now,
+		discarded: map[string]*atomic.Int64{},
+	}
+	for _, t := range discardedTypes {
+		s.discarded[t] = new(atomic.Int64)
+	}
+	return s
+}
+
+// SetReady opens the API once the schema is verified and the keys are loaded.
+func (s *Server) SetReady() { s.ready.Store(true) }
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/{project_id}/envelope/", func(w http.ResponseWriter, r *http.Request) { s.ingest(w, r, true) })
+	mux.HandleFunc("POST /api/{project_id}/store/", func(w http.ResponseWriter, r *http.Request) { s.ingest(w, r, false) })
+	mux.HandleFunc("OPTIONS /api/{project_id}/{endpoint}/", s.preflight)
+	mux.HandleFunc("GET /healthz", s.healthz)
+	return mux
+}
+
+func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
+	if !s.ready.Load() {
+		fail(w, http.StatusServiceUnavailable, "starting")
+		return
+	}
+	w.Write([]byte("ok\n"))
+}
+
+func fail(w http.ResponseWriter, status int, detail string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]string{"detail": detail})
+}
+
+func (s *Server) tooMany(w http.ResponseWriter, wait time.Duration) {
+	secs := max(1, int(wait.Seconds()+0.999))
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	w.Header().Set("X-Sentry-Rate-Limits", fmt.Sprintf("%d::key", secs))
+	fail(w, http.StatusTooManyRequests, "rate limited")
+}
+
+func (s *Server) preflight(w http.ResponseWriter, r *http.Request) {
+	if !s.ready.Load() {
+		fail(w, http.StatusServiceUnavailable, "starting")
+		return
+	}
+	if id, err := strconv.ParseInt(r.PathValue("project_id"), 10, 64); err == nil {
+		if p, ok := s.keys.Project(id); ok && s.cors(w, r, p) {
+			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "content-type, x-sentry-auth, sentry-trace, baggage")
+			w.Header().Set("Access-Control-Max-Age", "86400")
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// cors sets the CORS headers when the request's origin is one the project
+// allows. An empty list allows none.
+func (s *Server) cors(w http.ResponseWriter, r *http.Request, p store.Project) bool {
+	w.Header().Add("Vary", "Origin")
+	origin := r.Header.Get("Origin")
+	if origin == "" || !slices.Contains(p.AllowedOrigins, origin) {
+		return false
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	return true
+}
+
+func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool) {
+	if !s.ready.Load() {
+		fail(w, http.StatusServiceUnavailable, "starting")
+		return
+	}
+	if ok, wait := s.ipLimit.Allow(s.clientIP(r), s.cfg.IPPerMinute); !ok {
+		s.tooMany(w, wait)
+		return
+	}
+	projectID, err := strconv.ParseInt(r.PathValue("project_id"), 10, 64)
+	if err != nil || projectID <= 0 {
+		fail(w, http.StatusNotFound, "unknown project")
+		return
+	}
+
+	key := sentryKey(r)
+	if key == "" {
+		fail(w, http.StatusUnauthorized, "missing sentry_key")
+		return
+	}
+	// Unknown, revoked and other-project keys get the same answer.
+	project, ok := s.keys.Key(key)
+	if !ok || project.ID != projectID {
+		fail(w, http.StatusForbidden, "invalid key")
+		return
+	}
+	s.cors(w, r, project)
+	if ok, wait := s.keyLimit.Allow(key, project.EventsPerMinute); !ok {
+		s.tooMany(w, wait)
+		return
+	}
+
+	body, status, err := s.readBody(w, r)
+	if err != nil {
+		fail(w, status, err.Error())
+		return
+	}
+
+	received := s.now().UTC()
+	var items []envelope.Item
+	var headerEventID string
+	if isEnvelope {
+		env, err := envelope.Parse(body, envelope.Limits{MaxItems: s.cfg.MaxItems, MaxItemSize: s.cfg.MaxItemBytes})
+		if err != nil {
+			var perr *envelope.Error
+			if errors.As(err, &perr) && perr.Kind != envelope.Malformed {
+				fail(w, http.StatusRequestEntityTooLarge, err.Error())
+			} else {
+				fail(w, http.StatusBadRequest, err.Error())
+			}
+			return
+		}
+		items, headerEventID = env.Items, env.Header.EventID
+	} else {
+		if len(body) > s.cfg.MaxItemBytes {
+			fail(w, http.StatusRequestEntityTooLarge, "event too large")
+			return
+		}
+		items = []envelope.Item{{Type: "event", Payload: body}}
+	}
+
+	// Parse everything before buffering anything, so a bad item rejects the whole request.
+	var rows []store.Row
+	outcomes := map[store.OutcomeKey]int64{}
+	for _, it := range items {
+		switch it.Type {
+		case "event":
+			row, err := s.row(it.Payload, headerEventID, projectID, received)
+			if err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			rows = append(rows, row)
+		case "client_report":
+			if err := clientReport(it.Payload, projectID, received, outcomes); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		default:
+			s.countDiscarded(it.Type)
+		}
+	}
+
+	for _, row := range rows {
+		if err := s.buf.AddEvent(row); err != nil {
+			unavailable(w, err)
+			return
+		}
+	}
+	if len(outcomes) > 0 {
+		if err := s.buf.AddOutcomes(outcomes); err != nil {
+			unavailable(w, err)
+			return
+		}
+	}
+
+	id := ""
+	if len(rows) > 0 {
+		id = hex.EncodeToString(rows[0].EventID[:])
+	} else if b, err := hex.DecodeString(strings.ReplaceAll(headerEventID, "-", "")); err == nil && len(b) == 16 {
+		id = hex.EncodeToString(b)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"id": id})
+}
+
+func unavailable(w http.ResponseWriter, err error) {
+	w.Header().Set("Retry-After", "5")
+	fail(w, http.StatusServiceUnavailable, err.Error())
+}
+
+func (s *Server) countDiscarded(typ string) {
+	c, ok := s.discarded[typ]
+	if !ok {
+		c = s.discarded["other"]
+	}
+	c.Add(1)
+}
+
+// Discarded returns and resets the discarded item counters.
+func (s *Server) Discarded() map[string]int64 {
+	out := map[string]int64{}
+	for t, c := range s.discarded {
+		if n := c.Swap(0); n > 0 {
+			out[t] = n
+		}
+	}
+	return out
+}
+
+// readBody reads the body within the compressed limit and decompresses it
+// within the decompressed limit, so a gzip bomb stops at the limit.
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
+	tooLarge := errors.New("request body too large")
+	if r.ContentLength > s.cfg.MaxBodyBytes {
+		return nil, http.StatusRequestEntityTooLarge, tooLarge
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes))
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return nil, http.StatusRequestEntityTooLarge, tooLarge
+		}
+		return nil, http.StatusBadRequest, errors.New("reading the request body failed")
+	}
+
+	var dec io.Reader
+	switch enc := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))); enc {
+	case "", "identity":
+		return raw, 0, nil
+	case "gzip", "x-gzip":
+		zr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, http.StatusBadRequest, errors.New("invalid gzip body")
+		}
+		dec = zr
+	case "deflate":
+		// HTTP deflate is zlib-wrapped; some clients send raw deflate.
+		if zr, err := zlib.NewReader(bytes.NewReader(raw)); err == nil {
+			dec = zr
+		} else {
+			dec = flate.NewReader(bytes.NewReader(raw))
+		}
+	default:
+		return nil, http.StatusUnsupportedMediaType, fmt.Errorf("unsupported Content-Encoding %q", enc)
+	}
+	body, err := io.ReadAll(io.LimitReader(dec, s.cfg.MaxDecompressedBytes+1))
+	if err != nil {
+		return nil, http.StatusBadRequest, errors.New("invalid compressed body")
+	}
+	if int64(len(body)) > s.cfg.MaxDecompressedBytes {
+		return nil, http.StatusRequestEntityTooLarge, errors.New("decompressed body too large")
+	}
+	return body, 0, nil
+}
+
+func (s *Server) row(payload []byte, headerEventID string, projectID int64, received time.Time) (store.Row, error) {
+	e, err := event.Parse(payload, headerEventID, event.DefaultLimits)
+	if err != nil {
+		return store.Row{}, err
+	}
+	if e.ID == [16]byte{} {
+		rand.Read(e.ID[:])
+	}
+	return store.Row{
+		TS:               s.eventTime(e.Timestamp, received),
+		ReceivedAt:       received,
+		ProjectID:        projectID,
+		EventID:          e.ID,
+		Fingerprint:      e.Fingerprint,
+		FingerprintParts: e.FingerprintParts,
+		Level:            e.Level,
+		Platform:         e.Platform,
+		Environment:      e.Environment,
+		Release:          e.Release,
+		Title:            e.Title,
+		Culprit:          e.Culprit,
+		User:             e.User,
+		Tags:             e.Tags,
+		Payload:          e.Payload,
+	}, nil
+}
+
+// eventTime is the event's own timestamp unless it is missing, older than
+// the retention or more than a minute in the future.
+func (s *Server) eventTime(ts, received time.Time) time.Time {
+	if ts.IsZero() || ts.Before(received.Add(-s.cfg.EventsRetention)) || ts.After(received.Add(time.Minute)) {
+		return received
+	}
+	return ts
+}
+
+const maxOutcomesPerReport = 100
+
+// clientReport adds a client_report's discarded counts to outcomes, bucketed
+// by the minute the report arrived.
+func clientReport(payload []byte, projectID int64, received time.Time, outcomes map[store.OutcomeKey]int64) error {
+	var report struct {
+		Discarded []struct {
+			Reason, Category string
+			Quantity         int64
+		} `json:"discarded_events"`
+	}
+	if err := json.Unmarshal(payload, &report); err != nil {
+		return errors.New("invalid client_report")
+	}
+	if len(report.Discarded) > maxOutcomesPerReport {
+		return errors.New("client_report has too many entries")
+	}
+	bucket := received.Truncate(time.Minute)
+	for _, d := range report.Discarded {
+		if d.Quantity <= 0 || d.Quantity > 1e9 || !outcomeName(d.Reason) || !outcomeName(d.Category) {
+			continue
+		}
+		outcomes[store.OutcomeKey{Bucket: bucket, ProjectID: projectID, Category: d.Category, Reason: d.Reason}] += d.Quantity
+	}
+	return nil
+}
+
+// outcomeName accepts the short identifiers SDKs use, like sample_rate or before_send.
+func outcomeName(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// sentryKey reads the key from X-Sentry-Auth or the sentry_key parameter.
+func sentryKey(r *http.Request) string {
+	auth := strings.TrimSpace(r.Header.Get("X-Sentry-Auth"))
+	if len(auth) >= 7 && strings.EqualFold(auth[:7], "Sentry ") {
+		auth = auth[7:]
+	}
+	for part := range strings.SplitSeq(auth, ",") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok && strings.TrimSpace(k) == "sentry_key" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return r.URL.Query().Get("sentry_key")
+}
+
+// clientIP is the peer address, or the last address in X-Forwarded-For that
+// is not a trusted proxy when the peer is one.
+func (s *Server) clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	peer, err := netip.ParseAddr(host)
+	if err != nil || !s.trusted(peer) {
+		return host
+	}
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		addr, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			break
+		}
+		if !s.trusted(addr) {
+			return addr.String()
+		}
+	}
+	return host
+}
+
+func (s *Server) trusted(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, p := range s.cfg.TrustedProxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// LogStats logs what was discarded and written since the last call.
+func (s *Server) LogStats() {
+	slog.Info("ingest stats",
+		"written", s.buf.Written.Swap(0), "dropped", s.buf.Dropped.Swap(0),
+		"discarded_items", s.Discarded(),
+		"ip_buckets", s.ipLimit.Len(), "key_buckets", s.keyLimit.Len())
+}
+
+// Prune drops idle rate limit buckets.
+func (s *Server) Prune() {
+	s.ipLimit.Prune()
+	s.keyLimit.Prune()
+}
