@@ -33,7 +33,7 @@ func testConfig() config.Config {
 		MaxBodyBytes: 1 << 20, MaxDecompressedBytes: 10 << 20, MaxItemBytes: 1 << 20, MaxItems: 100,
 		KeyRefresh: time.Minute, EventsRetention: 30 * 24 * time.Hour,
 		FlushInterval: time.Hour, FlushRows: 1000, BufferRows: 10000, BufferBytes: 64 << 20, WriteRetries: 0,
-		IPPerMinute: 10000, RateLimitKeys: 1000,
+		IPPerMinute: 10000, RateLimitKeys: 1000, MaxConcurrent: 4,
 	}
 }
 
@@ -323,6 +323,20 @@ func TestBufferFullAndDatabaseDown(t *testing.T) {
 	}
 	if h.buf.Dropped.Load() != 3 {
 		t.Errorf("dropped %d events, want 3", h.buf.Dropped.Load())
+	}
+}
+
+func TestConcurrentRequestsAreBounded(t *testing.T) {
+	h := newHarness(t, testConfig(), &memWriter{}, testKeys)
+	for range cap(h.srv.slots) {
+		h.srv.slots <- struct{}{} // requests still decoding
+	}
+	if resp := h.do(t, request{key: keyA, body: eventEnvelope(simpleEvent)}); resp.StatusCode != 503 {
+		t.Errorf("status %d with every slot taken, want 503", resp.StatusCode)
+	}
+	<-h.srv.slots
+	if resp := h.do(t, request{key: keyA, body: eventEnvelope(simpleEvent)}); resp.StatusCode != 200 {
+		t.Errorf("status %d with a free slot, want 200", resp.StatusCode)
 	}
 }
 

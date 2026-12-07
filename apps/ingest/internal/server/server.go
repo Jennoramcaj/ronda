@@ -41,6 +41,9 @@ type Server struct {
 	keyLimit *ratelimit.Limiter
 	ready    atomic.Bool
 	now      func() time.Time
+	// slots bounds the requests reading and decoding a body at once: each may
+	// hold its decompressed body and decoded events in memory.
+	slots chan struct{}
 
 	// Items accepted and discarded, by type, for the periodic log. The set of
 	// names is fixed, so SDKs cannot grow it.
@@ -59,6 +62,7 @@ func New(cfg config.Config, keys *projects.Cache, buf *batch.Buffer) *Server {
 		keyLimit:  ratelimit.New(cfg.RateLimitKeys),
 		now:       time.Now,
 		discarded: map[string]*atomic.Int64{},
+		slots:     make(chan struct{}, max(1, cfg.MaxConcurrent)),
 	}
 	for _, t := range discardedTypes {
 		s.discarded[t] = new(atomic.Int64)
@@ -169,6 +173,13 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 	s.cors(w, r, project)
 	if ok, wait := s.keyLimit.Allow(key, project.EventsPerMinute); !ok {
 		s.tooMany(w, wait)
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		unavailable(w, errors.New("too many requests in progress"))
 		return
 	}
 

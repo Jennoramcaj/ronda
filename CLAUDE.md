@@ -6,14 +6,15 @@ dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react
 **`docs/architecture.md` è la fonte di tutte le decisioni.** Leggilo prima di lavorare su una nuova
 area; se il codice deve divergere, prima si aggiorna il documento.
 
-Stato: **fase 0** (fixture). Non anticipare il lavoro delle fasi successive.
+Stato: **fase 1A** (percorso dei dati: envelope → evento → issue, senza UI né auth). Poi 1B (account,
+organizzazioni, inviti, 2FA, UI) e 1C (alert, SMTP, deploy). Non anticipare il lavoro delle fasi successive.
 
 ## Layout
 
 ```
 apps/web/            Laravel Go (module `app`): dashboard Inertia + Vue e worker. Ha il suo CLAUDE.md/AGENTS.md
-apps/ingest/         Go puro (module `ronda/ingest`): ingestion; cmd/recorder è solo per sviluppo
-pkg/telemetry/       Go puro (module `ronda/telemetry`): envelope, normalizzazione SQL, fingerprint
+apps/ingest/         Go puro (module `ronda/ingest`): cmd/ingest e internal/ per dominio; cmd/recorder e cmd/fixtures solo sviluppo
+pkg/telemetry/       Go puro (module `ronda/telemetry`): envelope, event (parsing, scrubbing, fingerprint)
 fixtures/            envelope reali degli SDK (vedi fixtures/README.md)
 tools/sandbox/       app sandbox e runner di cattura delle fixture: codice di test, mai in build o immagini
 deploy/              compose e Dockerfile
@@ -38,8 +39,23 @@ docker compose -f deploy/compose.dev.yml up -d --wait
 cd apps/web && laravel migrate     # oppure go run . migrate
 cd apps/web && npm run types:check && npm run check && npm run build
 
-# pkg/telemetry: fuzzing del parser
+# Progetto e chiave DSN (finché non c'è la UI della 1B)
+cd apps/web && go run . ronda:project:create --org=Acme --project=Shop --platform=laravel [--origins=https://app.example.com]
+
+# Ingest (http://127.0.0.1:8090). ronda_ingest nasce NOLOGIN: in sviluppo, una volta,
+#   alter role ronda_ingest login password 'ronda_ingest';
+RONDA_DATABASE_URL=postgres://ronda_ingest:ronda_ingest@127.0.0.1:5433/ronda go run ./apps/ingest/cmd/ingest
+
+# Test d'integrazione di ingest: ricreano il db ronda_ingest_test, applicano le migrazioni di apps/web
+# con `go run . migrate` e si collegano con role=ronda_ingest. Senza la variabile vengono saltati.
+RONDA_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/ronda go test ronda/ingest/...
+
+# pkg/telemetry: fuzzing dei parser
 go test ./pkg/telemetry/envelope -run '^$' -fuzz FuzzParse -fuzztime 30s
+go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseEvent -fuzztime 30s
+
+# Sicurezza: govulncheck su ogni modulo
+(cd apps/ingest && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
 
 # Registratore di envelope (DSN: http://public@127.0.0.1:8099/1)
 go run ./apps/ingest/cmd/recorder
@@ -48,6 +64,8 @@ go run ./apps/ingest/cmd/recorder
 ## Regole non negoziabili
 
 - `apps/ingest` e `pkg/telemetry`: solo standard library più `pgx`. Nessun framework.
+- `ronda_ingest` ha solo i permessi elencati in `docs/architecture.md` ("Infrastruttura"): ogni nuova
+  colonna letta o scritta da ingest vuole il suo `GRANT` nella migrazione e in `TestIntegrationIngestGrants`.
 - Laravel Go solo in `apps/web`. Per le sue API usa la documentazione inclusa nel modulo alla versione
   fissata (`.claude/skills/writing-laravel-go-apps/scripts/docs-path.sh`), mai la memoria o Laravel PHP.
   Non cambiare la versione di `go.laravel.com` senza chiedere.

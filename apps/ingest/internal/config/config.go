@@ -28,6 +28,7 @@ type Config struct {
 	BufferBytes    int           // RONDA_BUFFER_BYTES: their payloads, in bytes
 	WriteRetries   int           // RONDA_WRITE_RETRIES before a batch is dropped
 	ShutdownWait   time.Duration // RONDA_SHUTDOWN_TIMEOUT: to drain requests and the buffer
+	MaxConcurrent  int           // RONDA_MAX_CONCURRENT: requests decoded at once, which bounds memory
 	IPPerMinute    int           // RONDA_IP_PER_MINUTE: requests per client IP
 	RateLimitKeys  int           // RONDA_RATE_LIMIT_KEYS: buckets kept in memory per limiter
 	TrustedProxies []netip.Prefix
@@ -51,6 +52,7 @@ func FromEnv() (Config, error) {
 		BufferBytes:          r.int("RONDA_BUFFER_BYTES", 64<<20),
 		WriteRetries:         r.int("RONDA_WRITE_RETRIES", 3),
 		ShutdownWait:         r.duration("RONDA_SHUTDOWN_TIMEOUT", 15*time.Second),
+		MaxConcurrent:        r.int("RONDA_MAX_CONCURRENT", 32),
 		IPPerMinute:          r.int("RONDA_IP_PER_MINUTE", 600),
 		RateLimitKeys:        r.int("RONDA_RATE_LIMIT_KEYS", 100000),
 	}

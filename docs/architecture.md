@@ -305,6 +305,8 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   per transaction.
 - Rate limit per chiave e per IP (token bucket in memoria) con risposta `429`; origini CORS consentite
   e filtri in ingresso per i progetti browser.
+- Richieste in decodifica contemporanee limitate (default 32, oltre → `503`): ogni richiesta può tenere
+  in memoria fino a 10 MB di body e gli eventi decodificati.
 
 ### Dashboard
 - Pensata per stare dietro una rete privata (nel deploy di riferimento, solo Tailscale), ma sicura

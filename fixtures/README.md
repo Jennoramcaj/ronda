@@ -37,6 +37,10 @@ go run ./apps/ingest/cmd/fixtures scan  # cerca dati personali in fixtures/_capt
 go run ./apps/ingest/cmd/fixtures promote
 ```
 
+Con `SANDBOX_DSN=<dsn>` i runner mandano gli scenari a quel DSN (per esempio un ingest locale; per
+Laravel l'host dev'essere raggiungibile dal container, come `host.docker.internal`) senza avviare il
+registratore e senza verificare niente.
+
 Ogni runner cancella le catture precedenti del proprio SDK, avvia il registratore, imposta lo scenario
 con `POST /_ronda/scenario`, lo esegue e interroga `GET /_ronda/captures?scenario=<nome>` finché
 arrivano gli item attesi (timeout `TIMEOUT=30` secondi). Alla fine stampa la tabella
