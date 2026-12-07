@@ -1,0 +1,90 @@
+# ingest
+
+Servizio di ingestion di Ronda: riceve gli envelope degli SDK Sentry, scrive eventi, issue e client
+report in Postgres. Go con la standard library, `pgx` e i decoder `brotli` e `zstd`. Le decisioni sono
+in [`docs/architecture.md`](../../docs/architecture.md) ("Ingestion", "Elaborazione nell'ingestion").
+
+```sh
+# dalla radice del repository
+RONDA_DATABASE_URL=postgres://ronda_ingest:<password>@127.0.0.1:5433/ronda go run ./apps/ingest/cmd/ingest
+
+# test d'integrazione (ricreano il db ronda_ingest_test e si collegano con role=ronda_ingest)
+RONDA_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/ronda go test ronda/ingest/...
+```
+
+## Endpoint
+
+| Endpoint | Uso |
+|---|---|
+| `POST /api/{project_id}/envelope/` | Envelope degli SDK moderni |
+| `POST /api/{project_id}/store/` | Evento singolo dei vecchi SDK |
+| `OPTIONS /api/{project_id}/{endpoint}/` | Preflight CORS: `403` se l'origine non è tra quelle del progetto |
+| `GET /healthz` | `200` quando schema e chiavi sono caricati, `503` prima |
+| `GET /metrics` | Contatori in formato Prometheus: eventi scritti, eventi e batch persi |
+
+Body in chiaro o compresso con `gzip`, `deflate`, `br` o `zstd`, con lo stesso limite sulla dimensione
+decompressa; altri encoding → `415`. `429` porta `Retry-After` e `X-Sentry-Rate-Limits`
+(`retry_after:categorie:key:reason`), `503` porta `Retry-After`.
+
+## Configurazione
+
+Variabili d'ambiente, con i default: `RONDA_INGEST_ADDR` (`127.0.0.1:8090`), `RONDA_DATABASE_URL`
+(obbligatoria, come `ronda_ingest`), `RONDA_MAX_BODY_BYTES` (1 MB), `RONDA_MAX_DECOMPRESSED_BYTES`
+(10 MB), `RONDA_MAX_ITEM_BYTES` (1 MB), `RONDA_MAX_ITEMS` (100), `RONDA_KEY_REFRESH` (`30s`),
+`RONDA_EVENTS_RETENTION` (`720h`), `RONDA_FLUSH_INTERVAL` (`500ms`), `RONDA_FLUSH_ROWS` (1000),
+`RONDA_BUFFER_ROWS` (10000), `RONDA_BUFFER_BYTES` (64 MB), `RONDA_WRITE_RETRIES` (3),
+`RONDA_SHUTDOWN_TIMEOUT` (`15s`), `RONDA_MAX_CONCURRENT` (32), `RONDA_IP_PER_MINUTE` (600),
+`RONDA_RATE_LIMIT_KEYS` (100000), `RONDA_TRUSTED_PROXIES` (CIDR separati da virgola; solo da questi si
+legge `X-Forwarded-For`).
+
+## Limiti noti
+
+- **Deduplica per `(project_id, event_id, ts)`.** TimescaleDB vuole la colonna di partizione in ogni
+  indice unico, quindi un retry dell'SDK è riconosciuto solo se ha lo stesso timestamp. Un evento senza
+  timestamp (o con un timestamp fuori finestra: più vecchio della retention o più di 1 minuto nel
+  futuro) prende l'orario di ricezione, e il suo retry viene salvato una seconda volta, contando due
+  volte nella issue.
+- **`events` e `client_outcomes` non hanno foreign key verso `projects`.** Cancellare un progetto non
+  cancella la sua telemetria: la cancellazione dovrà pulire esplicitamente `events`,
+  `client_outcomes` (e le future tabelle di telemetria) per `project_id`.
+- **Batch persi.** Se la scrittura fallisce dopo `RONDA_WRITE_RETRIES` tentativi, il batch si scarta: gli
+  SDK hanno già ricevuto `200`. La perdita si vede in `/metrics`
+  (`ronda_ingest_events_dropped_total`) e nei log.
+- **Item non gestiti** (transaction, span, session, check-in, log, profile, replay, tipi sconosciuti):
+  accettati e contati in `client_outcomes` con reason `unsupported_item`, non salvati.
+- **`/metrics` è pubblico** come il resto di ingest: espone solo contatori aggregati.
+
+## Permessi del ruolo `ronda_ingest`
+
+`ronda_ingest` nasce `NOLOGIN` da una migrazione di `apps/web`; password e `LOGIN` si impostano a mano al
+deploy. Sul database ha `CONNECT` e `TEMPORARY` (la tabella di staging di ogni batch è temporanea) e
+`USAGE` sullo schema `public`. Sulle tabelle ha esattamente questi permessi;
+`TestIntegrationIngestGrants` li confronta con `information_schema`.
+
+Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della chiave di
+`ON CONFLICT`, su quelle lette da `DO UPDATE` e da `WHERE`, e su quelle restituite da `RETURNING`.
+
+| Permesso | Motivo |
+|---|---|
+| `SELECT projects.(id, events_per_minute, allowed_origins)` | Cache delle chiavi: progetto, rate limit e origini CORS |
+| `SELECT project_keys.(project_id, public_key, revoked_at)` | Cache delle chiavi attive (`revoked_at is null`) |
+| `INSERT events` | Scrittura degli eventi dalla tabella di staging |
+| `SELECT events.(project_id, event_id, ts)` | Chiave di `ON CONFLICT DO NOTHING` e `RETURNING` delle righe inserite davvero |
+| `INSERT issues.(project_id, fingerprint, fingerprint_parts, title, culprit, level, platform, first_seen, last_seen, times_seen, first_release, last_release, created_at, updated_at)` | Creazione di una issue nuova nell'upsert |
+| `UPDATE issues.(times_seen, last_seen, last_release, updated_at)` | `DO UPDATE` dell'upsert per gli eventi inseriti |
+| `UPDATE issues.status` | Regressione: da `resolved` a `unresolved` |
+| `SELECT issues.(project_id, fingerprint)` | Chiave di `ON CONFLICT` e `WHERE` della regressione |
+| `SELECT issues.status` | `WHERE status = 'resolved'` della regressione |
+| `SELECT issues.(times_seen, last_seen, last_release)` | Letti da `DO UPDATE` (somma, `greatest`, `coalesce`) |
+| `SELECT issues.id` | `RETURNING id` per l'outbox |
+| `SELECT issues.created_at` | `RETURNING created_at = now()` riconosce le issue nuove (`xmax` richiederebbe `SELECT` su tutta la tabella) |
+| `USAGE issues_id_seq` | Default `bigserial` dell'id di una issue nuova |
+| `INSERT issue_activity.(issue_id, kind)` | Outbox delle issue nuove e delle regressioni |
+| `USAGE issue_activity_id_seq` | Default `bigserial` dell'id dell'outbox |
+| `INSERT client_outcomes` | Upsert dei conteggi dei client report e degli item non gestiti |
+| `SELECT client_outcomes.(bucket, project_id, category, reason)` | Chiave di `ON CONFLICT` dell'upsert |
+| `SELECT client_outcomes.quantity` | Letto da `DO UPDATE` (`quantity + excluded.quantity`) |
+| `UPDATE client_outcomes.quantity` | `DO UPDATE` dell'upsert |
+
+Non ha altri permessi: niente `DELETE`, niente `TRUNCATE`, niente accesso a utenti, sessioni o code.
+La separazione dei permessi di `web` e `worker` arriva nella fase 1C.

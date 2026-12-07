@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -328,30 +329,42 @@ func TestIntegrationIngestGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{
-		"INSERT client_outcomes",
-		"INSERT events",
-		"INSERT issue_activity.issue_id", "INSERT issue_activity.kind",
-		"INSERT issues.created_at", "INSERT issues.culprit", "INSERT issues.fingerprint", "INSERT issues.fingerprint_parts",
-		"INSERT issues.first_release", "INSERT issues.first_seen", "INSERT issues.last_release", "INSERT issues.last_seen",
-		"INSERT issues.level", "INSERT issues.platform", "INSERT issues.project_id", "INSERT issues.times_seen",
-		"INSERT issues.title", "INSERT issues.updated_at",
-		"SELECT client_outcomes.bucket", "SELECT client_outcomes.category", "SELECT client_outcomes.project_id",
-		"SELECT client_outcomes.quantity", "SELECT client_outcomes.reason",
-		"SELECT events.event_id", "SELECT events.project_id", "SELECT events.ts",
-		"SELECT issues.created_at", "SELECT issues.fingerprint", "SELECT issues.id", "SELECT issues.last_release",
-		"SELECT issues.last_seen", "SELECT issues.project_id", "SELECT issues.status", "SELECT issues.times_seen",
-		"SELECT project_keys.project_id", "SELECT project_keys.public_key", "SELECT project_keys.revoked_at",
-		"SELECT projects.allowed_origins", "SELECT projects.events_per_minute", "SELECT projects.id",
-		"UPDATE client_outcomes.quantity",
-		"UPDATE issues.last_release", "UPDATE issues.last_seen", "UPDATE issues.status", "UPDATE issues.times_seen",
-		"UPDATE issues.updated_at",
-		"USAGE issue_activity_id_seq", "USAGE issues_id_seq",
-	}
+	want := readmeGrants(t)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
-		t.Errorf("ronda_ingest grants differ.\n got: %s\nwant: %s", strings.Join(got, "\n      "), strings.Join(want, "\n      "))
+		t.Errorf("ronda_ingest grants differ from apps/ingest/README.md.\n got: %s\nwant: %s", strings.Join(got, "\n      "), strings.Join(want, "\n      "))
 	}
+
+	// Database and schema privileges, as the README describes them.
+	if !query[bool](t, admin, `select has_database_privilege('ronda_ingest', current_database(), 'CONNECT, TEMPORARY')
+		and not has_database_privilege('ronda_ingest', current_database(), 'CREATE')
+		and has_schema_privilege('ronda_ingest', 'public', 'USAGE')
+		and not has_schema_privilege('ronda_ingest', 'public', 'CREATE')`) {
+		t.Error("ronda_ingest database or schema privileges differ from the README")
+	}
+}
+
+// readmeGrants reads the permission table of apps/ingest/README.md, where
+// "SELECT issues.(id, status)" stands for one grant per column.
+func readmeGrants(t *testing.T) []string {
+	t.Helper()
+	data := readFile(t, filepath.Join("..", "..", "README.md"))
+	row := regexp.MustCompile("(?m)^\\| `([A-Z]+) ([a-z_]+)(?:\\.\\(([a-z_, ]+)\\)|\\.([a-z_]+))?` \\|")
+	var grants []string
+	for _, m := range row.FindAllStringSubmatch(string(data), -1) {
+		priv, table, cols := m[1], m[2], m[3]+m[4]
+		if cols == "" {
+			grants = append(grants, priv+" "+table)
+			continue
+		}
+		for c := range strings.SplitSeq(cols, ",") {
+			grants = append(grants, priv+" "+table+"."+strings.TrimSpace(c))
+		}
+	}
+	if len(grants) < 10 {
+		t.Fatalf("found only %d grants in the README table", len(grants))
+	}
+	return grants
 }
 
 func TestIntegrationFreshSchemaHasHypertablesAndPolicies(t *testing.T) {

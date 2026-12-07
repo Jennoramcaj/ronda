@@ -33,14 +33,8 @@ RONDA_DATABASE_URL=postgres://ronda_ingest:ronda_ingest@127.0.0.1:5433/ronda go 
 go run ./apps/ingest/cmd/recorder
 ```
 
-Configurazione di ingest (variabili d'ambiente, con i default): `RONDA_INGEST_ADDR` (`127.0.0.1:8090`),
-`RONDA_DATABASE_URL` (obbligatoria, come `ronda_ingest`), `RONDA_MAX_BODY_BYTES` (1 MB),
-`RONDA_MAX_DECOMPRESSED_BYTES` (10 MB), `RONDA_MAX_ITEM_BYTES` (1 MB), `RONDA_MAX_ITEMS` (100),
-`RONDA_KEY_REFRESH` (`30s`), `RONDA_EVENTS_RETENTION` (`720h`), `RONDA_FLUSH_INTERVAL` (`500ms`),
-`RONDA_FLUSH_ROWS` (1000), `RONDA_BUFFER_ROWS` (10000), `RONDA_BUFFER_BYTES` (64 MB),
-`RONDA_WRITE_RETRIES` (3), `RONDA_SHUTDOWN_TIMEOUT` (`15s`), `RONDA_MAX_CONCURRENT` (32),
-`RONDA_IP_PER_MINUTE` (600), `RONDA_RATE_LIMIT_KEYS` (100000), `RONDA_TRUSTED_PROXIES` (CIDR separati da
-virgola; solo da questi si legge `X-Forwarded-For`).
+Configurazione, endpoint, limiti noti e permessi del ruolo `ronda_ingest`:
+[`apps/ingest/README.md`](apps/ingest/README.md).
 
 Come catturare le fixture: [`fixtures/README.md`](fixtures/README.md). I runner della sandbox accettano
 `SANDBOX_DSN` per mandare gli scenari a un ingest locale invece che al registratore.
