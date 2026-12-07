@@ -1,0 +1,63 @@
+{
+  "bytes": 2451,
+  "decoded": true,
+  "encoding": "",
+  "headers": {
+    "Accept": [
+      "*/*"
+    ],
+    "Accept-Encoding": [
+      "gzip, deflate, br, zstd"
+    ],
+    "Connection": [
+      "keep-alive"
+    ],
+    "Content-Length": [
+      "2451"
+    ],
+    "Content-Type": [
+      "text/plain;charset=UTF-8"
+    ],
+    "Origin": [
+      "http://127.0.0.1:4173"
+    ],
+    "Referer": [
+      "http://127.0.0.1:4173/"
+    ],
+    "Sec-Ch-Ua": [
+      "\"HeadlessChrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\""
+    ],
+    "Sec-Ch-Ua-Mobile": [
+      "?0"
+    ],
+    "Sec-Ch-Ua-Platform": [
+      "\"macOS\""
+    ],
+    "Sec-Fetch-Dest": [
+      "empty"
+    ],
+    "Sec-Fetch-Mode": [
+      "cors"
+    ],
+    "Sec-Fetch-Site": [
+      "same-site"
+    ],
+    "User-Agent": [
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36"
+    ]
+  },
+  "method": "POST",
+  "path": "/api/1/envelope/",
+  "query": {
+    "sentry_client": [
+      "sentry.javascript.vue/11.23.0"
+    ],
+    "sentry_key": [
+      "REDACTED"
+    ],
+    "sentry_version": [
+      "7"
+    ]
+  },
+  "receivedAt": "2026-12-07T16:39:26.970682Z"
+}

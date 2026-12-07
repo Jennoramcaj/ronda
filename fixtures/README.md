@@ -191,6 +191,6 @@ Aggiorna questa tabella quando le fixture entrano nel repo.
 
 | SDK | Versione | Scenari coperti | Note |
 |---|---|---|---|
-| sentry-laravel | — | — | |
-| sentry-javascript (vue) | — | — | |
-| sentry-react-native | — | — | |
+| sentry-laravel | 4.31.0 (sentry-php 4.39.0, PHP 8.6) | tutti i 14 della tabella | catturate nel container; manca il `client_report` per `sample_rate` (limite dell'SDK) |
+| sentry-javascript (vue) | 11.23.0 | tutti i 7 della tabella | `span` v2 anche in `static`: span INP `ui.interaction.click` |
+| sentry-react-native | — | — | sandbox pronta, non ancora catturata |

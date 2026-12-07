@@ -1,0 +1,32 @@
+{
+  "bytes": 1591,
+  "decoded": true,
+  "encoding": "gzip",
+  "headers": {
+    "Accept": [
+      "*/*"
+    ],
+    "Accept-Encoding": [
+      "deflate, gzip, br, zstd"
+    ],
+    "Content-Encoding": [
+      "gzip"
+    ],
+    "Content-Length": [
+      "550"
+    ],
+    "Content-Type": [
+      "application/x-sentry-envelope"
+    ],
+    "User-Agent": [
+      "sentry.php.laravel/4.31.0"
+    ],
+    "X-Sentry-Auth": [
+      "Sentry sentry_version=7, sentry_client=sentry.php.laravel/4.31.0, sentry_key=REDACTED"
+    ]
+  },
+  "method": "POST",
+  "path": "/api/1/envelope/",
+  "query": {},
+  "receivedAt": "2026-12-07T16:38:59.329687Z"
+}
