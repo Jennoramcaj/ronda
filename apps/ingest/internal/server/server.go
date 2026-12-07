@@ -66,8 +66,8 @@ var itemCategories = map[string]string{
 func New(cfg config.Config, keys *projects.Cache, buf *batch.Buffer) *Server {
 	s := &Server{
 		cfg: cfg, keys: keys, buf: buf,
-		ipLimit:   ratelimit.New(cfg.RateLimitKeys),
-		keyLimit:  ratelimit.New(cfg.RateLimitKeys),
+		ipLimit:  ratelimit.New(cfg.RateLimitKeys),
+		keyLimit: ratelimit.New(cfg.RateLimitKeys),
 		now:      time.Now,
 		slots:    make(chan struct{}, max(1, cfg.MaxConcurrent)),
 	}
@@ -97,7 +97,25 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/{project_id}/store/", func(w http.ResponseWriter, r *http.Request) { s.ingest(w, r, false) })
 	mux.HandleFunc("OPTIONS /api/{project_id}/{endpoint}/", s.preflight)
 	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /metrics", s.metrics)
 	return mux
+}
+
+// metrics exposes the totals in the Prometheus text format. Losses live here
+// and not in /healthz: its status drives restarts, and restarting would lose
+// the buffer too.
+func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	for _, m := range []struct {
+		name, help string
+		value      int64
+	}{
+		{"ronda_ingest_events_written_total", "Events written to the database.", s.buf.Written.Load()},
+		{"ronda_ingest_events_dropped_total", "Events lost in batches dropped after every write attempt failed.", s.buf.Dropped.Load()},
+		{"ronda_ingest_batches_dropped_total", "Batches dropped after every write attempt failed.", s.buf.DroppedBatches.Load()},
+	} {
+		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s counter\n%s %d\n", m.name, m.help, m.name, m.name, m.value)
+	}
 }
 
 func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
@@ -482,10 +500,10 @@ func (s *Server) trusted(addr netip.Addr) bool {
 	return false
 }
 
-// LogStats logs what was written and dropped since the last call.
+// LogStats logs the totals since the process started.
 func (s *Server) LogStats() {
 	slog.Info("ingest stats",
-		"written", s.buf.Written.Swap(0), "dropped", s.buf.Dropped.Swap(0),
+		"events_written", s.buf.Written.Load(), "events_dropped", s.buf.Dropped.Load(),
 		"ip_buckets", s.ipLimit.Len(), "key_buckets", s.keyLimit.Len())
 }
 

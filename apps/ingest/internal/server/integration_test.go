@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -577,5 +578,32 @@ func TestIntegrationUnsupportedItemsAndReportsAreCounted(t *testing.T) {
 	}
 	if n := query[int64](t, admin, `select count(*) from events`); n != 0 {
 		t.Errorf("%d events stored from unsupported items", n)
+	}
+}
+
+func TestIntegrationDroppedBatchesShowInMetrics(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	if _, err := admin.Exec(context.Background(), `revoke insert on events from ronda_ingest`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { admin.Exec(context.Background(), `grant insert on events to ronda_ingest`) })
+
+	for _, id := range []string{"44444444444444444444444444444441", "44444444444444444444444444444442"} {
+		if got := h.do(t, request{key: keyA, body: eventEnvelope(`{"event_id":"` + id + `","message":"lost"}`)}).StatusCode; got != 200 {
+			t.Fatal(got)
+		}
+	}
+	h.buf.Flush(context.Background())
+
+	resp, err := http.Get(h.url + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	for _, line := range []string{"ronda_ingest_events_dropped_total 2", "ronda_ingest_batches_dropped_total 1", "ronda_ingest_events_written_total 0"} {
+		if !strings.Contains(string(body), line+"\n") {
+			t.Errorf("/metrics lacks %q:\n%s", line, body)
+		}
 	}
 }

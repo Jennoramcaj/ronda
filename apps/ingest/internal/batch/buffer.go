@@ -42,7 +42,8 @@ type Buffer struct {
 	down atomic.Bool   // the last write failed: refuse new data until the database answers
 	kick chan struct{} // FlushRows reached
 
-	Written, Dropped atomic.Int64 // events, for the periodic log
+	// Totals since the process started, for the log and /metrics.
+	Written, Dropped, DroppedBatches atomic.Int64
 }
 
 func New(w Writer, opt Options) *Buffer {
@@ -171,5 +172,6 @@ func (b *Buffer) write(ctx context.Context, rows []store.Row, outcomes map[store
 		}
 	}
 	b.Dropped.Add(int64(len(rows)))
+	b.DroppedBatches.Add(1)
 	slog.Error("dropping batch after retries", "events", len(rows), "outcome_keys", len(outcomes), "error", err)
 }
