@@ -23,29 +23,32 @@ e app mobile, e vogliono monitorarle da un'unica istanza propria, senza costi a 
 
 ## Architettura
 
-Tre servizi separati, costruiti dalla stessa immagine, attorno a un solo database.
-Solo `ingest` è esposto su internet; dashboard e database restano privati.
+Tre servizi separati, costruiti dalla stessa immagine, attorno a un solo database esterno (una
+risorsa database gestita da Coolify). Solo `ingest` è esposto su internet; dashboard e database
+restano privati.
 
 ```
 App Laravel (sentry-laravel)             ─┐
 Frontend Vue o React (sentry-javascript) ─┼─► ingest ──────────────► Postgres + TimescaleDB
 App mobile (sentry-react-native)         ─┘   Go puro, pubblico        hypertable eventi e span
-                                              limiti, rate limit,      aggregati a 1 minuto
-                                              parsing, COPY a batch    retention e compressione
+                                              limiti, rate limit,      issue e outbox
+                                              parsing, fingerprint,    aggregati a 1 minuto
+                                              COPY a batch + issue     retention e compressione
                                                                           ▲            ▲
-Browser (rete Tailscale) ──────────────► web ─────────────────────────────┘            │ issue e alert
+Browser (rete Tailscale) ──────────────► web ─────────────────────────────┘            │ outbox
                                          Laravel Go + Inertia + Vue                     ▼
                                          dashboard e impostazioni,               worker
                                          solo via Tailscale                      Laravel Go: code, scheduler,
-                                                                                 raggruppa le issue,
-                                                                                 alert email e webhook
+                                                                                 alert email e webhook,
+                                                                                 manutenzione
 ```
 
-Gli SDK inviano gli envelope a `ingest`, che li valida e li scrive a batch; `worker` trasforma gli
-eventi in issue e invia gli alert; `web` legge aggregati e dettagli per la dashboard.
+Gli SDK inviano gli envelope a `ingest`, che li valida, calcola il fingerprint e scrive a batch gli
+eventi e le issue che li raggruppano; `worker` consuma l'outbox delle issue nuove o tornate aperte per
+gli alert e fa la manutenzione; `web` legge aggregati e dettagli per la dashboard.
 
 - **ingest** si scala e si riavvia da solo: un deploy della dashboard non fa perdere eventi.
-- **worker** isola il lavoro pesante (raggruppamento, alert, manutenzione) dal percorso di scrittura.
+- **worker** isola il lavoro lento (alert, manutenzione) dal percorso di scrittura.
 - **web** non scrive mai sulla telemetria: legge aggregati e dettagli e gestisce i metadati.
 
 ## Stack tecnologico
@@ -59,7 +62,7 @@ solo la velocità (ingestion). Un solo database: Postgres con TimescaleDB.
 | Dashboard (frontend)| Inertia v3 + Vue 3 + TypeScript + Tailwind CSS | Inertia è integrato in Laravel Go; nessuna API REST separata per la UI |
 | Grafici             | Apache ECharts (`vue-echarts`)              | Serie temporali, istogrammi di latenza, waterfall degli span |
 | Ingestion           | Go standard library (`net/http`) + `pgx`    | Nessun framework: parsing envelope, validazione, scrittura a batch con `COPY` |
-| Worker              | Laravel Go (code e scheduler)               | Raggruppamento issue, alert, manutenzione; coda su Postgres, niente Redis |
+| Worker              | Laravel Go (code e scheduler)               | Outbox delle issue, alert, manutenzione; coda su Postgres, niente Redis |
 | Database            | PostgreSQL 17 + TimescaleDB                 | Hypertable per eventi e span, continuous aggregates, retention e compressione native |
 | Test                | `go test` + fixture di envelope reali       | Fixture catturate da sentry-laravel, sentry-javascript, sentry-react-native |
 | Container           | Dockerfile multi-stage, immagine finale distroless | Una sola immagine, tre comandi di avvio (`ingest`, `worker`, `web`) |
@@ -133,18 +136,61 @@ aggregati, mai nell'ingestion.
 
 ### Elaborazione nell'ingestion
 
-L'ingestion fa solo lavoro veloce e senza stato, che rende ogni item pronto per le query:
+L'ingestion fa lavoro veloce, che rende ogni item pronto per le query, e raggruppa gli eventi in issue
+nella stessa transazione in cui li scrive:
 
 1. Verifica chiave e limiti, decomprime con un tetto sui byte, analizza l'envelope.
-2. Normalizza l'SQL (letterali → `?`, liste `IN` compattate) e calcola il fingerprint delle eccezioni:
-   tipo + primi 5 frame dell'app (modulo e funzione, mai il numero di riga), oppure il `fingerprint`
-   passato dall'SDK.
-3. Legge il `sample_rate` dal trace context e lo salva, così i conteggi si estrapolano anche con
-   campionamento attivo.
-4. Accoda in un buffer in memoria di dimensione fissa e scrive a batch con `COPY` (ogni 500 ms o
-   1.000 righe). Buffer pieno o DB irraggiungibile → `503`, mai una coda illimitata.
+2. Per ogni `event`: parsing limitato, scrubbing dei dati sensibili, fingerprint, titolo e culprit
+   (vedi [Fingerprint](#fingerprint)). Per le transaction (fase 2): normalizza l'SQL (letterali → `?`,
+   liste `IN` compattate) e salva il `sample_rate`, letto dalla DSC nell'header dell'envelope
+   (`trace.sample_rate`), così i conteggi si estrapolano anche con campionamento attivo.
+3. Accoda in un buffer in memoria di dimensione fissa e scrive a batch (ogni 500 ms o 1.000 righe).
+   Buffer pieno o DB irraggiungibile → `503`, mai una coda illimitata.
+4. Scrive ogni batch in una sola transazione:
+   - `COPY` in una tabella di staging temporanea (`ON COMMIT DROP`);
+   - `INSERT … SELECT … ON CONFLICT DO NOTHING` negli `events` sulla chiave unica
+     `(project_id, event_id, ts)`, così i retry degli SDK non duplicano;
+   - upsert di `issues` per `(project_id, fingerprint)`, contando solo le righe inserite davvero
+     (`times_seen`, `last_seen`, `last_release`); un evento su una issue `resolved` la riporta a
+     `unresolved`;
+   - una riga in `issue_activity` (outbox, tabella normale) per ogni issue nuova (`new`) e regressione
+     (`regressed`, da resolved a unresolved);
+   - upsert dei conteggi dei `client_report` in `client_outcomes`.
+   Se la transazione fallisce si ritenta un numero limitato di volte, poi il batch si scarta con un log
+   chiaro: mai blocchi infiniti.
 
-Raggruppamento in issue, aggiornamento dei contatori e alert sono compito del worker.
+Il worker consuma `issue_activity` con `SELECT … FOR UPDATE SKIP LOCKED` (alert dalla fase 1C) e fa
+la manutenzione.
+
+**Timestamp.** `ts` è il timestamp dell'evento. Se è più vecchio della retention o più di 1 minuto nel
+futuro, si usa l'orario di ricezione. `received_at` si salva sempre.
+
+**Chiavi DSN.** L'ingestion tiene le chiavi in una cache in memoria ricaricata ogni 30 secondi
+(configurabile): una chiave revocata smette di funzionare entro quell'intervallo.
+
+### Fingerprint
+
+Il fingerprint di un evento è lo sha256 delle sue parti separate da `\x00`, troncato a 32 caratteri
+hex. Le parti si salvano in `issues.fingerprint_parts`, per capire perché eventi diversi sono stati
+uniti. Le regole, in ordine:
+
+1. **Fingerprint dell'SDK:** si usa così com'è; `{{ default }}` (anche `{{default}}`) si espande nelle
+   parti di default calcolate con le regole seguenti.
+2. **Eccezione:** tipo dell'eccezione principale (l'ultima di `exception.values`) più fino a 5 frame
+   `in_app` più interni (tutti i frame se nessuno è `in_app`). Per ogni frame: `module` se c'è,
+   altrimenti il file relativo (`filename` senza origine URL, query e hash del bundle), più la funzione
+   normalizzata. Mai numeri di riga. Normalizzazione delle funzioni: le `{closure:...}` annidate di
+   PHP 8.4 diventano `{closure}`, `class@anonymous...` diventa `class@anonymous`.
+3. **Stack minificato** (JavaScript con file di bundle con hash, come `index-Dxyt304R.js`, senza nomi di
+   funzione significativi): tipo + messaggio normalizzato, perché i frame non sono stabili tra un build e
+   l'altro.
+4. **Messaggio senza eccezione:** il template di `logentry` se c'è, altrimenti il messaggio normalizzato.
+
+Normalizzazione dei messaggi: UUID, esadecimali di 8 o più caratteri, numeri, email e query string
+diventano segnaposto.
+
+**Title e culprit.** Il titolo è `Tipo: valore` (prima riga, al massimo 200 caratteri) oppure il
+messaggio; il culprit è il frame `in_app` più interno (`file in funzione`).
 
 ## Modello dati e storage
 
@@ -154,16 +200,21 @@ L'interfaccia è l'unico punto da riscrivere se un giorno servirà un adapter Cl
 
 ### Metadati (ORM)
 
-`users`, `organizations`, `organization_user` (ruolo), `projects` (piattaforma, retention, rate limit),
-`project_keys` (chiavi DSN, revocabili), `issues` (fingerprint univoco per progetto, stato,
-first/last seen, conteggio, assegnatario), `alert_rules`, `alert_channels`, `releases`,
-`cron_monitors`, più le tabelle di code e sessioni del framework.
+`users`, `organizations`, `organization_user` (ruolo), `projects` (piattaforma, rate limit, origini
+CORS), `project_keys` (chiavi DSN, revocabili), `issues` (fingerprint univoco per progetto con le sue
+parti, stato, first/last seen, conteggio, release, assegnatario), `issue_activity` (outbox delle issue
+nuove e delle regressioni), `alert_rules`, `alert_channels`, `releases`, `cron_monitors`, più le
+tabelle di code e sessioni del framework.
+
+`issues` e `issue_activity` sono tabelle normali ma le scrive l'ingestion, con un upsert in SQL a mano;
+`web` le legge e cambia stato e assegnatario.
 
 ### Telemetria (hypertable, chunk giornalieri)
 
 | Tabella        | Colonne principali |
 |----------------|--------------------|
-| `events`       | ts, project_id, event_id, fingerprint, level, eccezione e stack trace (`jsonb`), tag, utente, release, environment |
+| `events`       | ts, received_at, project_id, event_id, fingerprint, level, platform, environment, release, title, culprit, utente e tag (`jsonb`), evento ripulito (`jsonb`); unico `(project_id, event_id, ts)` |
+| `client_outcomes` | bucket al minuto, project_id, category, reason, quantity (upsert per chiave) |
 | `transactions` | ts, project_id, trace_id, segment_id, nome, op, status HTTP, durata, sample_rate, utente, release |
 | `spans`        | ts, project_id, trace_id, segment_id, parent, op, descrizione normalizzata + hash, durata |
 | `check_ins`    | ts, project_id, monitor, stato, durata |
@@ -176,7 +227,10 @@ Le viste della dashboard non leggono mai le tabelle grezze per i grafici, ma con
 aggregati orari per i periodi lunghi. I percentili (p50, p95, p99) usano `uddsketch` di
 `timescaledb_toolkit`, quindi l'immagine di riferimento è `timescale/timescaledb-ha`, che include il toolkit.
 
-### Retention (valori di default, configurabili per progetto)
+### Retention (valori di default)
+
+In fase 1 vale solo la policy globale di TimescaleDB (eventi: 30 giorni). La retention per progetto,
+più corta di quella globale, arriva in fase 4.
 
 | Dato                              | Conservazione |
 |-----------------------------------|---------------|
@@ -217,10 +271,9 @@ quando il criterio del gate è soddisfatto.
 - *Gate:* fixture salvate per tutti gli item usati nelle fasi 1 e 2.
 
 **Fase 1 · Errori**
-- Ingestion di `event` e `client_report`, issue con stack trace e stato.
-- Organizzazioni, progetti, chiavi DSN, ruoli, inviti e 2FA.
-- Alert email e webhook su nuove issue e regressioni.
-- Deploy su Coolify: da qui sostituisce GlitchTip.
+- 1A: ingestion di `event` e `client_report`, fingerprint, issue e outbox; progetti e chiavi da console.
+- 1B: account, organizzazioni, ruoli, inviti, 2FA e UI delle issue.
+- 1C: alert email (SMTP) e webhook su nuove issue e regressioni; deploy su Coolify: da qui sostituisce GlitchTip.
 - *Gate:* due settimane in produzione sulle proprie app senza eventi persi.
 
 **Fase 2 · Performance**
@@ -271,24 +324,31 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   tutto, va ristretto in modo esplicito (utente, cookie, header, body, query string).
 
 ### Infrastruttura
-- Utenti database separati: l'ingestion può solo inserire nelle tabelle di telemetria e leggere le
-  chiavi; il servizio web non scrive sulla telemetria.
+- Utenti database separati. `ronda_ingest` lo crea una migrazione come `NOLOGIN` se non esiste;
+  password e `LOGIN` si impostano a mano al deploy. I `GRANT` stanno nella stessa migrazione che crea
+  ogni tabella: `SELECT` su `projects` e `project_keys`; `INSERT` su `events`, `client_outcomes` e
+  `issue_activity`; `INSERT` e `UPDATE` solo sulle colonne di `issues` che l'upsert tocca (grant per
+  colonna); quanto serve alla tabella di staging temporanea. La separazione dei permessi di `web` e
+  `worker` (che non deve scrivere sulla telemetria) arriva in fase 1C.
 - Postgres mai esposto su internet; segreti solo nelle variabili d'ambiente di Coolify.
 - Immagine distroless con utente non root; `govulncheck` e `npm audit` in CI.
 
 ## Deploy su Coolify
 
-Il progetto si rilascia come un'unica risorsa Docker Compose su Coolify, con quattro servizi:
-`ingest`, `worker`, `web` e `db` (`timescale/timescaledb-ha`).
+Il database è una risorsa esterna gestita da Coolify (`timescale/timescaledb-ha`), con backup
+separati. Il progetto si rilascia come una risorsa Docker Compose con tre servizi: `ingest`, `worker`
+e `web`.
 
 - `ingest` ha un dominio pubblico in HTTPS tramite il proxy di Coolify (es. `ingest.<dominio>`);
-  `web` è raggiungibile solo dalla rete Tailscale; `db` non espone porte.
-- Le migrazioni le lancia solo `web` all'avvio, con un advisory lock Postgres per evitare esecuzioni
-  concorrenti; `ingest` e `worker` aspettano che lo schema sia alla versione attesa.
+  `web` è raggiungibile solo dalla rete Tailscale; il database non espone porte.
+- `web` e `worker` eseguono `migrate --force` all'avvio: Laravel Go tiene un lock sul database
+  durante `migrate`, quindi ogni migrazione gira una volta sola. `ingest` all'avvio verifica che
+  esistano le tabelle e le colonne che usa, riprova con backoff, e `/healthz` non è pronto finché la
+  verifica non passa.
 - Ogni servizio espone `/healthz` per gli healthcheck di Coolify.
-- Backup: `pg_dump` programmato verso S3. Con TimescaleDB il ripristino richiede
-  `timescaledb_pre_restore()` e `timescaledb_post_restore()`: da documentare e provare prima di
-  andare in produzione.
+- Da verificare prima del deploy (fase 1C): il percorso dei dati dell'immagine `timescaledb-ha`
+  (`/home/postgres/pgdata`) rispetto al volume della risorsa Coolify, e un ripristino di prova con
+  `timescaledb_pre_restore()` e `timescaledb_post_restore()`.
 - Stima delle risorse da verificare: servizi Go nell'ordine delle decine di MB ciascuno; Postgres
   configurato per 512 MB–1 GB.
 
@@ -352,8 +412,7 @@ percorso critico (ingestion) è Go puro.
 
 - ~~Nome del progetto~~ → **Ronda**.
 - Licenza definitiva: FSL-1.1-ALv2 o AGPL-3.0.
-- Database: TimescaleDB come risorsa database gestita da Coolify (backup integrati) o servizio dentro
-  il compose con `pg_dump` programmato.
-- Alert email: verificare se il mailer di Laravel Go supporta SMTP generico o solo provider come
-  Resend e SES.
-- 2FA: verificare se Laravel Go la offre o va implementata.
+- ~~Database~~ → risorsa esterna gestita da Coolify, con backup separati.
+- ~~Alert email~~ → il mailer di Laravel Go 0.2 offre solo Resend, SES e `log`: per SMTP serve un
+  transport nostro (fase 1C). Vedi `docs/notes/laravel-go-fase1.md`.
+- ~~2FA~~ → Laravel Go non la offre: va implementata (fase 1B) sopra `crypt.Encrypted` e `rate`.
