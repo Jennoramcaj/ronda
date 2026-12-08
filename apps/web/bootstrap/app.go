@@ -32,6 +32,12 @@ func Options() laravel.Options {
 			Health:   "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+			headers := middleware.SecurityHeaders{}
+			if cfg.App.Env == config.Local {
+				headers.ViteDevServer = "http://localhost:5173"
+			}
+			m.Global.Append(headers, middleware.SameOriginReferer{})
+
 			m.Web.Append(auth.Session[models.User]{})
 
 			m.Web.Append(inertia.Middleware{

@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 
 @source '../js';
+@source '../views/app.html';
 
 @source not '../../storage';
