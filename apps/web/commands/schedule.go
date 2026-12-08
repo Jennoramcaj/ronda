@@ -6,6 +6,4 @@ import (
 	"go.laravel.com/schedule"
 )
 
-func Schedule(ctx context.Context, s *schedule.Schedule) {
-	s.Command("inspire").Hourly()
-}
+func Schedule(ctx context.Context, s *schedule.Schedule) {}
