@@ -26,10 +26,9 @@ const id = useId();
         <Label :for="id" class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ label }}</Label>
         <input
             :id="id"
-            v-model="model"
             :name="name"
             :type="type ?? 'text'"
-            :value="model === undefined ? defaultValue : undefined"
+            :value="model ?? defaultValue"
             :autocomplete="autocomplete"
             :required="required"
             :readonly="readonly"
@@ -40,6 +39,7 @@ const id = useId();
             :aria-describedby="error || hint ? `${id}-note` : undefined"
             class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900 shadow-xs focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 read-only:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:read-only:bg-gray-800"
             :class="{ 'border-red-500 dark:border-red-500': error }"
+            @input="model = ($event.target as HTMLInputElement).value"
         />
         <p v-if="error" :id="`${id}-note`" class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>
         <p v-else-if="hint" :id="`${id}-note`" class="text-sm text-gray-500 dark:text-gray-400">{{ hint }}</p>

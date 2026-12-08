@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Form, Head, router, usePage } from '@inertiajs/vue3';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 
 import Badge from '@/components/Badge.vue';
 import Button from '@/components/Button.vue';
@@ -28,7 +28,7 @@ const page = usePage();
 const org = page.props.organization!;
 const base = `/orgs/${org.slug}/projects/${props.project.slug}`;
 const origins = ref([...props.project.allowed_origins, '']);
-const activeKey = props.keys.find((k) => !k.revoked_at);
+const activeKey = computed(() => props.keys.find((k) => !k.revoked_at));
 
 function revoke(key: Key) {
     if (window.confirm(`Revoke "${key.label}"? SDKs using it stop sending events within a minute.`)) {

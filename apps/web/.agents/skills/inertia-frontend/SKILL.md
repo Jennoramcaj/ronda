@@ -18,6 +18,15 @@ Consult `<docs>/inertia.md` (via `.agents/skills/writing-laravel-go-apps/scripts
 
 Put reusable components in `resources/js/components/`, layouts in `resources/js/layouts/`, composables in `resources/js/composables/`, and shared types in `resources/js/types/`. Keep types used by only one page in the page file.
 
+## Ronda Conventions
+
+- **Persistent layouts:** `createInertiaApp({ layout })` in `resources/js/app.ts` picks the layout from the page name: `auth/*` and `invitations/*` get `layouts/GuestLayout.vue`, `Error` none, everything else `layouts/AppLayout.vue`. Pages don't declare a layout; add a new prefix there if a group of pages needs another one.
+- **Shared props** are typed once in `resources/js/types/inertia.d.ts` (`InertiaConfig.sharedPageProps` and `flashDataType`): `auth.user`, `auth.passwordConfirmedUntil`, `organizations`, and on `/orgs/{organization}` routes `organization` (with the user's `role`) and `projects`. Read them with `usePage().props`; never add secrets there.
+- **Components** live in `resources/js/components/`, built on `reka-ui` and Tailwind: `Button` (`href` renders an Inertia `Link`), `TextField` and `SelectField` (label, error, hint; work uncontrolled inside `<Form>` or with `v-model`), `Card`, `Dialog`, `Dropdown` + `DropdownItem`, `Badge`, `DataTable`, `StatusMessage`. Reuse them before writing markup.
+- **Sensitive actions** (routes behind `middleware.RequirePassword`) go through `ConfirmsPassword`: `<ConfirmsPassword v-slot="{ confirm }">` and call `confirm(action)`; it asks for the password only when the last confirmation is older than 15 minutes.
+- Styling: system font stack, light/dark follows `prefers-color-scheme` through Tailwind's `dark:` variant; every color utility has its `dark:` pair.
+- UI text is in English.
+
 ## Backend-to-Frontend Conventions
 
 - Render pages from `web` routes using `inertia.Render("Resource/Page", inertia.Props{...})`. Inertia routes must run `inertia.Middleware` (registered on the `web` middleware group in `bootstrap/app.go`).

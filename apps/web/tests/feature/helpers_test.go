@@ -59,11 +59,16 @@ func member(t *testing.T, client *laraveltest.Client, org *models.Organization, 
 	if role == models.Owner || role == models.Admin {
 		withTwoFactor(t, client, &user)
 	}
+	addMember(t, client, org, &user, role)
+	return reload(t, client, user.ID)
+}
+
+func addMember(t *testing.T, client *laraveltest.Client, org *models.Organization, user *models.User, role models.Role) {
+	t.Helper()
 	if _, err := db.Exec(client.Context(), `insert into organization_user (organization_id, user_id, role, created_at, updated_at)
 		values (?, ?, ?, now(), now())`, org.ID, user.ID, role); err != nil {
 		t.Fatal(err)
 	}
-	return reload(t, client, user.ID)
 }
 
 func organization(t *testing.T, client *laraveltest.Client, name string) models.Organization {

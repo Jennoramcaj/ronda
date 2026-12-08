@@ -1,8 +1,12 @@
+<script setup lang="ts">
+import { Head } from '@inertiajs/vue3';
+
+import Card from '@/components/Card.vue';
+</script>
+
 <template>
-    <div class="flex min-h-screen items-center justify-center bg-white px-6 text-[#1b1b18]">
-        <main class="text-center">
-            <h1 class="text-3xl font-semibold">Ronda</h1>
-            <p class="mt-2 text-sm text-[#706f6c]">In sviluppo — fase 0</p>
-        </main>
-    </div>
+    <Head title="Welcome" />
+    <Card title="You're not in an organization yet">
+        <p class="text-sm text-gray-600 dark:text-gray-400">Ask an owner or admin of an organization to invite you.</p>
+    </Card>
 </template>
