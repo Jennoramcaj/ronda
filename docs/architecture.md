@@ -255,15 +255,83 @@ organizzazioni e più progetti, ognuno con le proprie chiavi e impostazioni.
 
 - **Gerarchia:** istanza → organizzazioni → progetti → chiavi DSN. Ogni query sulla telemetria filtra
   per `project_id`, e ogni progetto appartiene a una sola organizzazione.
-- **Ruoli per organizzazione:** owner (tutto, incluse eliminazione e membri), admin (progetti, chiavi,
-  alert), member (lettura, gestione delle issue).
-- **Registrazione:** il primo utente che si registra diventa amministratore dell'istanza; dopo, la
-  registrazione si chiude e si entra solo su invito via email.
-- **Accesso:** email e password con l'auth di Laravel Go, più 2FA TOTP obbligatoria per owner e admin.
 - **Impostazioni per progetto:** piattaforma (Laravel, JavaScript, React Native, altro), environment,
   retention, rate limit di ingestion, origini CORS consentite, mascheramento dei dati personali.
 - **Viste:** le sezioni specifiche di Laravel (query, job, scheduler) compaiono quando il progetto
   riceve quei dati, non in base alla piattaforma dichiarata.
+
+### Registrazione e admin dell'istanza
+
+- La registrazione è aperta solo finché non esiste nessun utente. Il primo utente diventa admin
+  dell'istanza (`users.is_admin`). La creazione prende un advisory lock di transazione e ricontrolla che
+  `users` sia vuota, così due registrazioni simultanee non creano due admin: la seconda trova la
+  registrazione chiusa.
+- Solo l'admin dell'istanza crea organizzazioni; chi crea un'organizzazione ne diventa owner.
+- Tutti gli altri entrano solo su invito.
+
+### Ruoli per organizzazione
+
+| Ruolo  | Può |
+|--------|-----|
+| owner  | Tutto: rinomina l'organizzazione, gestisce owner, admin e member, progetti e chiavi |
+| admin  | Progetti, chiavi e impostazioni dei progetti; invita e rimuove i member (non owner né admin) |
+| member | Legge organizzazione, progetti e DSN; le azioni sulle issue arrivano nella 1B-2 |
+
+Un'organizzazione ha sempre almeno un owner: l'ultimo owner non può uscire, essere rimosso o
+retrocesso. Il controllo blocca le righe degli owner (`FOR UPDATE`), così due operazioni concorrenti non
+lasciano l'organizzazione senza owner.
+
+### Inviti
+
+- Token casuale di 32 byte (`crypto/rand`), salvato come sha256 in `invitations.token_hash` (unico):
+  il database non contiene mai un link valido. Scadenza 72 ore, uso singolo, revocabile.
+- Il link si mostra una sola volta in UI, a chi crea l'invito, e parte via mail in coda (mailer `log`
+  fino alla 1C). Nessun URL firmato: il token è già il segreto.
+- Chi ha già un account accetta solo da loggato con la stessa email dell'invito. Chi non ce l'ha crea
+  l'account dal link, con l'email dell'invito, che risulta verificata.
+- Un invito scaduto, revocato, già usato o inesistente mostra la stessa pagina d'errore generica.
+- Owner invita con qualsiasi ruolo; admin solo member.
+
+### Cancellazione di un progetto
+
+Cancellare un progetto revoca subito tutte le sue chiavi e imposta `projects.deletion_requested_at`:
+da quel momento il progetto è nascosto in UI e ingest rifiuta le sue chiavi entro il ricaricamento della
+cache. Un job in coda (`jobs.DeleteProject`) cancella `events`, `client_outcomes`, `issues` (con
+`issue_activity` in cascata) e infine il progetto. Il job è idempotente: se fallisce a metà, il retry
+riparte da dove era arrivato.
+
+### Account e accesso
+
+- **Sessioni:** nessun "ricordami"; scadono dopo 7 giorni di inattività (`SESSION_LIFETIME=10080`).
+  La sessione si rigenera dopo login, logout e cambio password.
+- **Conferma della password:** le azioni sensibili richiedono la password confermata negli ultimi
+  15 minuti (timestamp in sessione): disattivare la 2FA, rigenerare i codici di recupero, revocare una
+  chiave, rimuovere un membro o cambiarne il ruolo, cancellare un progetto.
+- **Password:** minimo 12 caratteri, massimo 72 **byte** (limite di bcrypt, che oltre troncherebbe
+  senza avviso).
+- **2FA:**
+  - TOTP RFC 6238 (SHA1, 6 cifre, passo di 30 s, tolleranza ±1 passo), scritto con la standard library;
+  - segreto cifrato (`crypt.Encrypted`); si salva l'ultimo contatore usato e si rifiuta un codice con
+    contatore uguale o precedente, quindi lo stesso codice non vale due volte;
+  - 10 codici di recupero mostrati una volta e salvati come sha256 (`jsonb`), a uso singolo;
+  - QR in PNG generato lato server con `rsc.io/qr`, più il segreto in chiaro per l'inserimento manuale;
+  - obbligatoria per chi è owner o admin di almeno un'organizzazione: finché non la configura, un
+    middleware gli permette solo la configurazione della 2FA e il logout. Vale anche per chi viene
+    promosso, dalla sua richiesta successiva. Chi è owner o admin non può disattivarla.
+- **Login:** `auth.Validate` sulla password; con la 2FA attiva l'id dell'utente va in sessione per
+  5 minuti, poi `auth.Login` dopo il codice. Stesso messaggio d'errore per email inesistente e password
+  sbagliata.
+- **Rate limit** (`rate.Check`/`Hit`/`Clear`, contano solo i fallimenti): login per email+IP, sfida 2FA
+  per utente+IP, reset della password e accettazione degli inviti per IP.
+- **Mail:** reset della password e inviti passano dal mailer `log` in coda; l'SMTP arriva nella 1C.
+  Il cambio email è rimandato alla 1C, perché serve l'SMTP per verificare il nuovo indirizzo.
+
+### Interfaccia
+
+Testi in inglese; componenti `reka-ui` + Tailwind in `resources/js/components/`; font di sistema; tema
+chiaro/scuro che segue il sistema (`prefers-color-scheme`). Layout persistente con selettore
+dell'organizzazione, elenco dei progetti e menu utente; `/` porta all'ultima organizzazione e
+all'ultimo progetto visitati (in sessione) oppure all'onboarding.
 
 ## Funzionalità per fasi
 
@@ -278,7 +346,8 @@ quando il criterio del gate è soddisfatto.
 
 **Fase 1 · Errori**
 - 1A: ingestion di `event` e `client_report`, fingerprint, issue e outbox; progetti e chiavi da console.
-- 1B: account, organizzazioni, ruoli, inviti, 2FA e UI delle issue.
+- 1B-1: account, 2FA, organizzazioni, membri, inviti, progetti e chiavi, layout della dashboard.
+- 1B-2: UI delle issue.
 - 1C: alert email (SMTP) e webhook su nuove issue e regressioni; deploy su Coolify: da qui sostituisce GlitchTip.
 - *Gate:* due settimane in produzione sulle proprie app senza eventi persi.
 
@@ -321,6 +390,17 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   sintassi solo su contenuto già escapato.
 - Ogni route verifica l'appartenenza all'organizzazione e al progetto; test dedicati contro l'accesso
   ai progetti di altri (IDOR).
+- Le policy rispondono `404` (`auth.DenyAsNotFound`) a chi non è membro dell'organizzazione e `403` a
+  un membro senza il ruolo richiesto. I figli si cercano sempre attraverso il padre (progetto attraverso
+  l'organizzazione, chiave attraverso il progetto), mai per id globale.
+- Header su ogni risposta: CSP con nonce per richiesta (`script-src 'nonce-…' 'strict-dynamic'`,
+  `img-src 'self' data:` per il QR, `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`,
+  `form-action 'self'`), `Referrer-Policy: same-origin`, `Permissions-Policy` che nega camera,
+  microfono, geolocalizzazione, pagamenti e simili, HSTS solo sulle richieste HTTPS.
+- Cookie di sessione: `SESSION_SECURE_COOKIE`, `SESSION_SAME_SITE=lax` e `SESSION_LIFETIME`
+  configurati e documentati in `.env.example`; history di Inertia cifrata e cancellata al logout.
+- Nessun redirect verso URL presi dall'input; nessun segreto (segreto TOTP, hash dei codici, token,
+  password) nelle props di Inertia.
 - `EventStore`: solo query parametrizzate; colonne di ordinamento e filtri da una whitelist, mai interpolati.
 
 ### Dati personali
@@ -423,4 +503,5 @@ percorso critico (ingestion) è Go puro.
 - ~~Database~~ → risorsa esterna gestita da Coolify, con backup separati.
 - ~~Alert email~~ → il mailer di Laravel Go 0.2 offre solo Resend, SES e `log`: per SMTP serve un
   transport nostro (fase 1C). Vedi `docs/notes/laravel-go-fase1.md`.
-- ~~2FA~~ → Laravel Go non la offre: va implementata (fase 1B) sopra `crypt.Encrypted` e `rate`.
+- ~~2FA~~ → Laravel Go non la offre: TOTP scritto con la standard library sopra `crypt.Encrypted` e
+  `rate`, QR con `rsc.io/qr` (fase 1B-1, vedi [Account e accesso](#account-e-accesso)).
