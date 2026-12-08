@@ -157,8 +157,14 @@ nella stessa transazione in cui li scrive:
    - `INSERT … SELECT … ON CONFLICT DO NOTHING` negli `events` sulla chiave unica
      `(project_id, event_id, ts)`, così i retry degli SDK non duplicano;
    - upsert di `issues` per `(project_id, fingerprint)`, contando solo le righe inserite davvero
-     (`times_seen`, `last_seen`, `last_release`); un evento su una issue `resolved` la riporta a
-     `unresolved`;
+     (`times_seen`, `last_seen`, `last_release`), che restituisce `id` e `fingerprint` di ogni issue;
+   - regressione: una issue `resolved` torna `unresolved` solo se il batch ha un suo evento con `ts`
+     successivo a `issues.resolved_at` (impostato da `web` quando la risolve); un evento più vecchio,
+     arrivato in ritardo, la lascia risolta. La regressione azzera `resolved_at` e imposta
+     `regressed_at`;
+   - upsert di `issue_environments` per `(issue_id, environment)`, sulle sole righe inserite davvero:
+     `first_seen`, `last_seen`, `times_seen` per environment. Environment assente = stringa vuota,
+     mostrata come "(none)";
    - una riga in `issue_activity` (outbox, tabella normale) per ogni issue nuova (`new`) e regressione
      (`regressed`, da resolved a unresolved);
    - upsert dei conteggi dei `client_report` in `client_outcomes`.
@@ -208,12 +214,19 @@ L'interfaccia è l'unico punto da riscrivere se un giorno servirà un adapter Cl
 
 `users`, `organizations`, `organization_user` (ruolo), `projects` (piattaforma, rate limit, origini
 CORS), `project_keys` (chiavi DSN, revocabili), `issues` (fingerprint univoco per progetto con le sue
-parti, stato, first/last seen, conteggio, release, assegnatario), `issue_activity` (outbox delle issue
-nuove e delle regressioni), `alert_rules`, `alert_channels`, `releases`, `cron_monitors`, più le
-tabelle di code e sessioni del framework.
+parti, stato, first/last seen, conteggio, release, assegnatario, `resolved_at`, `regressed_at`),
+`issue_environments` (per issue ed environment: first/last seen e conteggio), `issue_activity` (outbox
+delle issue nuove e delle regressioni), `issue_history` (le azioni degli utenti su una issue),
+`alert_rules`, `alert_channels`, `releases`, `cron_monitors`, più le tabelle di code e sessioni del
+framework.
 
-`issues` e `issue_activity` sono tabelle normali ma le scrive l'ingestion, con un upsert in SQL a mano;
-`web` le legge e cambia stato e assegnatario.
+`issues`, `issue_environments` e `issue_activity` sono tabelle normali ma le scrive l'ingestion, con
+un upsert in SQL a mano; `web` le legge e cambia stato, `resolved_at` e assegnatario.
+
+`issue_history` (issue_id, user_id, action, data `jsonb`, created_at) registra solo le azioni degli
+utenti: risolta, ignorata, riaperta, assegnata (`data` porta l'assegnatario, `null` se tolto). Non va
+confusa con `issue_activity`, l'outbox degli alert che il worker consuma. La cronologia di una issue
+in UI unisce `issue_history` con `first_seen` e `regressed_at` della issue.
 
 ### Telemetria (hypertable, chunk giornalieri)
 
@@ -275,7 +288,7 @@ organizzazioni e più progetti, ognuno con le proprie chiavi e impostazioni.
 |--------|-----|
 | owner  | Tutto: rinomina l'organizzazione, gestisce owner, admin e member, progetti e chiavi |
 | admin  | Progetti, chiavi e impostazioni dei progetti; invita e rimuove i member (non owner né admin) |
-| member | Legge organizzazione, progetti e DSN; le azioni sulle issue arrivano nella 1B-2 |
+| member | Legge organizzazione, progetti e DSN; cambia stato e assegnatario delle issue |
 
 Un'organizzazione ha sempre almeno un owner: l'ultimo owner non può uscire, essere rimosso o
 retrocesso. Il controllo blocca le righe degli owner (`FOR UPDATE`), così due operazioni concorrenti non
@@ -297,7 +310,7 @@ lasciano l'organizzazione senza owner.
 Cancellare un progetto revoca subito tutte le sue chiavi e imposta `projects.deletion_requested_at`:
 da quel momento il progetto è nascosto in UI e ingest rifiuta le sue chiavi entro il ricaricamento della
 cache. Un job in coda (`jobs.DeleteProject`) cancella `events`, `client_outcomes`, `issues` (con
-`issue_activity` in cascata) e infine il progetto. Il job è idempotente: se fallisce a metà, il retry
+`issue_activity`, `issue_environments` e `issue_history` in cascata) e infine il progetto. Il job è idempotente: se fallisce a metà, il retry
 riparte da dove era arrivato.
 
 ### Account e accesso
@@ -332,6 +345,32 @@ Testi in inglese; componenti `reka-ui` + Tailwind in `resources/js/components/`;
 chiaro/scuro che segue il sistema (`prefers-color-scheme`). Layout persistente con selettore
 dell'organizzazione, elenco dei progetti e menu utente; `/` porta all'ultima organizzazione e
 all'ultimo progetto visitati (in sessione) oppure all'onboarding.
+
+### Viste delle issue (1B-2)
+
+- **Lettura della telemetria in `web`:** il package `apps/web/telemetry` è l'`EventStore` di lettura.
+  SQL scritto a mano, parametri sempre legati, ordinamenti e filtri da whitelist (un valore fuori
+  whitelist torna al default, non dà errore). Ogni funzione riceve `project_id`. `web` non scrive
+  mai sulla telemetria: le uniche scritture sono su `issues` (stato, `resolved_at`, assegnatario) e
+  `issue_history`.
+- **Lista delle issue:** filtri per stato (`unresolved` di default), environment (attraverso
+  `issue_environments`), periodo su `last_seen` e ricerca su title e culprit (`ILIKE`, con `%`, `_` e
+  `\` escapati). Ordinamento per `last_seen` (default), `first_seen` o `times_seen`, con paginazione
+  keyset su `(colonna, id)`: il cursore è quello di `go.laravel.com/pagination`, costruito a mano.
+  La lista si aggiorna con un polling ogni 15 secondi, fermo quando la scheda non è visibile.
+- **Azioni sulle issue:** risolvi, ignora, riapri e assegna, anche su più issue in una richiesta, che
+  tocca solo le issue del progetto dell'URL. Le fa anche un member. L'assegnatario deve essere membro
+  dell'organizzazione. Ogni azione scrive `issue_history`; risolvere imposta `resolved_at`, riaprire o
+  ignorare lo azzera.
+- **Vista dell'evento normalizzata nel backend:** il payload è input ostile anche dopo lo scrubbing.
+  Un normalizzatore Go (`telemetry.EventView`) lo porta in una struttura fissa e limitata in
+  dimensione (stringhe, frame, breadcrumb, header, tag troncati), che accetta qualsiasi forma senza
+  panic. Il frontend mostra solo quella, sempre come testo; il JSON grezzo solo come testo formattato,
+  anch'esso troncato. Nessun evidenziatore di sintassi.
+- **Sparkline, grafici e utenti colpiti:** query raggruppate sugli `events` (`time_bucket`), passate
+  come deferred props. Dalla fase 2 passeranno agli aggregati (`issue_counts_1m`).
+- **Eventi di una issue:** ultimo, primo, precedente e successivo in keyset su `(ts, event_id)`; un
+  `event_id` nell'URL deve appartenere a quella issue, altrimenti `404`.
 
 ## Funzionalità per fasi
 
@@ -415,8 +454,9 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
 - Utenti database separati. `ronda_ingest` lo crea una migrazione come `NOLOGIN` se non esiste;
   password e `LOGIN` si impostano a mano al deploy. I `GRANT` stanno nella stessa migrazione che crea
   ogni tabella: `SELECT` su `projects` e `project_keys`; `INSERT` su `events`, `client_outcomes` e
-  `issue_activity`; `INSERT` e `UPDATE` solo sulle colonne di `issues` che l'upsert tocca (grant per
-  colonna); quanto serve alla tabella di staging temporanea. La separazione dei permessi di `web` e
+  `issue_activity`; `INSERT` e `UPDATE` solo sulle colonne di `issues` e `issue_environments` che
+  l'upsert tocca (grant per colonna); quanto serve alla tabella di staging temporanea. Nessun
+  permesso su `issue_history`. La separazione dei permessi di `web` e
   `worker` (che non deve scrivere sulla telemetria) arriva in fase 1C.
 - Postgres mai esposto su internet; segreti solo nelle variabili d'ambiente di Coolify.
 - Immagine distroless con utente non root; `govulncheck` e `npm audit` in CI.
