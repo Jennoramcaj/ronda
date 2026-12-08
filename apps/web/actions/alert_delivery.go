@@ -1,0 +1,404 @@
+package actions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/mail"
+	"go.laravel.com/model"
+	"go.laravel.com/urls"
+
+	"app/mails"
+	"app/models"
+	"app/services"
+	"app/support/webhook"
+)
+
+// DeliveryBackoff is the wait before each retry of a delivery: after the
+// last one, it fails.
+var DeliveryBackoff = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour, 6 * time.Hour}
+
+// ClaimDeliverySQL takes one due delivery that no other worker holds. The
+// lock lasts while it is sent, so no two workers send it.
+const ClaimDeliverySQL = `
+	select * from alert_deliveries
+	where status = 'pending' and next_attempt_at <= ?
+	order by next_attempt_at, id
+	limit 1
+	for update skip locked`
+
+const maxLastError = 500
+
+// permanent is a failure that a retry would repeat.
+type permanent struct{ msg string }
+
+func (p permanent) Error() string { return p.msg }
+
+// DeliverDue sends up to max due deliveries, one transaction each, and
+// stops early when none is left or ctx ends. It returns how many it handled.
+func DeliverDue(ctx context.Context, max int) (int, error) {
+	for n := 0; n < max; n++ {
+		if ctx.Err() != nil {
+			return n, nil
+		}
+		done, err := db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
+			rows, err := db.Select[models.AlertDelivery](ctx, ClaimDeliverySQL, date.Now(ctx))
+			if err != nil || len(rows) == 0 {
+				return false, err
+			}
+			return true, attempt(ctx, &rows[0])
+		})
+		if err != nil || !done {
+			return n, err
+		}
+	}
+	return max, nil
+}
+
+// DeliverNow sends one pending delivery at once, such as a test notification,
+// and returns it as it ended.
+func DeliverNow(ctx context.Context, id int64) (models.AlertDelivery, error) {
+	return db.TransactionValue(ctx, func(ctx context.Context) (models.AlertDelivery, error) {
+		rows, err := db.Select[models.AlertDelivery](ctx,
+			`select * from alert_deliveries where id = ? and status = 'pending' for update skip locked`, id)
+		if err != nil || len(rows) == 0 {
+			return models.AlertDelivery{}, err
+		}
+		d := rows[0]
+		return d, attempt(ctx, &d)
+	})
+}
+
+// attempt sends a delivery and records the outcome: sent, retried after the
+// backoff, or failed.
+func attempt(ctx context.Context, d *models.AlertDelivery) error {
+	sendErr := send(ctx, d)
+	now := date.Now(ctx)
+	d.Attempts++
+	d.LastError = nil
+	switch {
+	case sendErr == nil:
+		d.Status, d.SentAt = models.DeliverySent, &now
+	case errors.As(sendErr, new(permanent)) || d.Attempts > len(DeliveryBackoff) || d.Test:
+		d.Status = models.DeliveryFailed
+	default:
+		d.NextAttemptAt = now.Add(DeliveryBackoff[d.Attempts-1])
+	}
+	if sendErr != nil {
+		msg := lastError(sendErr)
+		d.LastError = &msg
+	}
+	_, err := db.Exec(ctx, `
+		update alert_deliveries
+		set status = ?, attempts = ?, next_attempt_at = ?, last_error = ?, sent_at = ?, updated_at = ?
+		where id = ?`, d.Status, d.Attempts, d.NextAttemptAt, d.LastError, d.SentAt, now, d.ID)
+	return err
+}
+
+func lastError(err error) string {
+	msg := err.Error()
+	if len(msg) > maxLastError {
+		cut := maxLastError
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut] + "…"
+	}
+	return msg
+}
+
+func send(ctx context.Context, d *models.AlertDelivery) error {
+	if d.ChannelID == nil {
+		return permanent{"the channel was deleted"}
+	}
+	channel, err := model.Find[models.AlertChannel](ctx, *d.ChannelID)
+	if db.IsNotFound(err) {
+		return permanent{"the channel was deleted"}
+	}
+	if err != nil {
+		return err
+	}
+	message, err := buildMessage(ctx, &channel, d)
+	if err != nil {
+		return err
+	}
+	if channel.Type == models.EmailChannel {
+		return sendEmail(ctx, &channel, message)
+	}
+	return sendWebhook(ctx, channel.Settings(), message)
+}
+
+// alertMessage is a delivery's content with its links, before any format.
+type alertMessage struct {
+	Test         bool
+	Channel      string
+	Organization string
+	Project      string
+	ProjectURL   string
+	Headline     string
+	New          int
+	Regressed    int
+	Issues       []alertLine
+}
+
+type alertLine struct {
+	models.AlertIssue
+	URL string
+}
+
+// SummaryOver is the number of issues above which a message is a summary.
+const SummaryOver = 3
+
+func buildMessage(ctx context.Context, channel *models.AlertChannel, d *models.AlertDelivery) (alertMessage, error) {
+	p := d.Payload.V
+	m := alertMessage{
+		Test: d.Test, Channel: channel.Name, Organization: p.Organization.Name,
+		Headline: mails.AlertHeadline(p.New, p.Regressed), New: p.New, Regressed: p.Regressed,
+	}
+	if d.Test || p.Project == nil {
+		org, err := model.Find[models.Organization](ctx, channel.OrganizationID)
+		if err != nil {
+			return m, err
+		}
+		m.Organization, m.Headline = org.Name, "Test notification"
+		return m, nil
+	}
+	m.Project = p.Project.Name
+	var err error
+	m.ProjectURL, err = urls.Route(ctx, "projects.show", "organization", p.Organization.Slug, "project", p.Project.Slug)
+	if err != nil {
+		return m, err
+	}
+	for _, issue := range p.Issues {
+		link, err := urls.Route(ctx, "issues.show", "organization", p.Organization.Slug, "project", p.Project.Slug, "issue", issue.ID)
+		if err != nil {
+			return m, err
+		}
+		m.Issues = append(m.Issues, alertLine{AlertIssue: issue, URL: link})
+	}
+	return m, nil
+}
+
+func (m alertMessage) summary() bool { return m.New+m.Regressed > SummaryOver }
+
+func (m alertMessage) more() int { return max(m.New+m.Regressed-len(m.Issues), 0) }
+
+// subject names only the project and counts: titles come from SDKs and
+// never enter a header.
+func (m alertMessage) subject() string {
+	if m.Test {
+		return "[Ronda] Test notification"
+	}
+	return fmt.Sprintf("[Ronda] %s in %s", m.Headline, oneLine(m.Project))
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// sendEmail mails each member with the channel's roles who hasn't muted the
+// organization, resolved now rather than when the alert was queued.
+func sendEmail(ctx context.Context, channel *models.AlertChannel, m alertMessage) error {
+	roles := channel.Settings().Roles
+	if len(roles) == 0 {
+		return permanent{"the channel has no roles"}
+	}
+	recipients, err := db.Select[models.User](ctx, `
+		select u.* from users u join organization_user ou on ou.user_id = u.id
+		where ou.organization_id = ? and ou.role in (?) and not ou.alerts_muted
+		order by u.id`, channel.OrganizationID, db.In(roles))
+	if err != nil {
+		return err
+	}
+	if len(recipients) == 0 {
+		return permanent{"no recipients: nobody with these roles, or everyone muted the organization"}
+	}
+	mailable := mails.Alert{
+		Test: m.Test, Channel: m.Channel, Organization: m.Organization, Project: m.Project,
+		ProjectURL: m.ProjectURL, Headline: m.Headline, Summary: m.summary(), More: m.more(), Subject: m.subject(),
+	}
+	for _, l := range m.Issues {
+		mailable.Issues = append(mailable.Issues, mails.AlertLine{
+			Kind: l.Kind, Title: l.Title, Culprit: l.Culprit, Level: l.Level, TimesSeen: l.TimesSeen,
+			Environments: environmentsText(l.Environments), URL: l.URL,
+		})
+	}
+	for _, user := range recipients {
+		if err := mail.To(user).Send(ctx, mailable); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func environmentsText(envs []string) string {
+	out := make([]string, len(envs))
+	for i, e := range envs {
+		out[i] = e
+		if e == "" {
+			out[i] = "(none)"
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// sendWebhook posts the message in the channel's format. 2xx is sent; 408,
+// 429 and 5xx are retried; any other status, a URL that is no longer valid
+// or a forbidden address fail at once.
+func sendWebhook(ctx context.Context, cfg models.ChannelConfig, m alertMessage) error {
+	body, err := webhookBody(cfg.Format, m)
+	if err != nil {
+		return err
+	}
+	header := http.Header{"Content-Type": {"application/json"}, "User-Agent": {"Ronda-Webhook/1"}}
+	if cfg.Format == models.GenericFormat {
+		header.Set("X-Ronda-Signature", webhook.Sign(cfg.Secret, date.Now(ctx).Unix(), body))
+	}
+	status, err := services.From(ctx).Webhooks.Post(ctx, cfg.URL, body, header)
+	switch {
+	case errors.Is(err, webhook.ErrBadURL), errors.Is(err, webhook.ErrForbiddenAddress):
+		return permanent{redact(err.Error(), cfg.URL)}
+	case err != nil:
+		return errors.New(redact(err.Error(), cfg.URL))
+	case status >= 200 && status < 300:
+		return nil
+	case status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500:
+		return fmt.Errorf("the webhook answered %d", status)
+	case status >= 300 && status < 400:
+		return permanent{fmt.Sprintf("the webhook answered %d: redirects are not followed", status)}
+	}
+	return permanent{fmt.Sprintf("the webhook answered %d", status)}
+}
+
+// redact replaces the webhook URL, which may hold its token, with its scheme and host.
+func redact(msg, raw string) string {
+	if raw == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, raw, MaskURL(raw))
+}
+
+// MaskURL is how a webhook URL shows outside its channel's form: scheme and
+// host, the path hidden.
+func MaskURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "(invalid URL)"
+	}
+	return u.Scheme + "://" + u.Host + "/…"
+}
+
+func webhookBody(format models.WebhookFormat, m alertMessage) ([]byte, error) {
+	switch format {
+	case models.SlackFormat:
+		return json.Marshal(map[string]any{"text": plainText(m, slackEscape), "mrkdwn": false})
+	case models.DiscordFormat:
+		return json.Marshal(map[string]any{
+			"content":          truncate(plainText(m, discordEscape), 2000),
+			"allowed_mentions": map[string]any{"parse": []string{}},
+			"flags":            4, // SUPPRESS_EMBEDS: no previews of links
+		})
+	}
+	issues := make([]map[string]any, 0, len(m.Issues))
+	for _, l := range m.Issues {
+		issues = append(issues, map[string]any{
+			"id": l.ID, "kind": l.Kind, "title": l.Title, "culprit": l.Culprit, "level": l.Level,
+			"times_seen": l.TimesSeen, "environments": l.Environments, "url": l.URL,
+		})
+	}
+	event := "alert"
+	if m.Test {
+		event = "test"
+	}
+	return json.Marshal(map[string]any{
+		"event": event, "organization": m.Organization, "project": m.Project, "url": m.ProjectURL,
+		"new": m.New, "regressed": m.Regressed, "issues": issues,
+	})
+}
+
+// plainText is the message as lines of text, every value from an SDK passed
+// through escape.
+func plainText(m alertMessage, escape func(string) string) string {
+	if m.Test {
+		return escape(fmt.Sprintf("Test notification from Ronda for the %q channel of %s.", m.Channel, m.Organization))
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s in %s / %s\n", escape(m.Headline), escape(m.Organization), escape(m.Project))
+	for _, l := range m.Issues {
+		kind := "New"
+		if l.Kind == models.TriggerRegressed {
+			kind = "Regression"
+		}
+		fmt.Fprintf(&b, "• %s: %s", kind, escape(truncate(l.Title, 200)))
+		if l.Culprit != "" {
+			fmt.Fprintf(&b, " (%s)", escape(truncate(l.Culprit, 200)))
+		}
+		fmt.Fprintf(&b, ". %d events", l.TimesSeen)
+		if len(l.Environments) > 0 {
+			fmt.Fprintf(&b, " in %s", escape(environmentsText(l.Environments)))
+		}
+		fmt.Fprintf(&b, ". %s\n", l.URL)
+	}
+	if more := m.more(); more > 0 {
+		fmt.Fprintf(&b, "And %d more: %s\n", more, m.ProjectURL)
+	}
+	return b.String()
+}
+
+// slackEscape neutralizes Slack's control sequences (<!here>, <@U1>, links)
+// by escaping &, < and >, and breaks @channel and @everyone with a zero-width
+// space. The message also turns markdown off.
+func slackEscape(s string) string {
+	s = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+	return strings.ReplaceAll(s, "@", "@​")
+}
+
+var discordMarkdown = strings.NewReplacer(
+	`\`, `\\`, "*", `\*`, "_", `\_`, "~", `\~`, "`", "\\`", "|", `\|`, ">", `\>`, "#", `\#`,
+	"-", `\-`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`, "<", `\<`, ":", `\:`,
+)
+
+// discordEscape escapes Discord's markdown with backslashes and breaks
+// mentions; allowed_mentions turns them off as well.
+func discordEscape(s string) string {
+	return strings.ReplaceAll(discordMarkdown.Replace(s), "@", "@​")
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
+
+// SendTestNotification sends a test message to a channel at once, without
+// the outbox. A failed test isn't retried.
+func SendTestNotification(ctx context.Context, channel *models.AlertChannel) (models.AlertDelivery, error) {
+	d := models.AlertDelivery{
+		ChannelID:     &channel.ID,
+		Test:          true,
+		Payload:       db.JSON[models.AlertPayload]{V: models.AlertPayload{Issues: []models.AlertIssue{}}},
+		Status:        models.DeliveryPending,
+		NextAttemptAt: date.Now(ctx),
+	}
+	if err := model.Create(ctx, &d); err != nil {
+		return d, err
+	}
+	return DeliverNow(ctx, d.ID)
+}
+
+// PruneDeliveries deletes the deliveries older than 30 days.
+func PruneDeliveries(ctx context.Context) error {
+	_, err := db.Exec(ctx, `delete from alert_deliveries where created_at < ?`, date.Now(ctx).Add(-30*24*time.Hour))
+	return err
+}
