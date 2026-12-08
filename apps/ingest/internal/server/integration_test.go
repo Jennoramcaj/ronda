@@ -695,8 +695,21 @@ func TestIntegrationRegressionRespectsResolvedAt(t *testing.T) {
 	if s := query[string](t, admin, `select status || ' ' || times_seen || ' ' || (resolved_at is null) || ' ' || (regressed_at is not null) from issues`); s != "unresolved 3 true true" {
 		t.Errorf("issue after a newer event: %s, want unresolved 3 true true", s)
 	}
-	if kinds := query[string](t, admin, `select string_agg(kind, ',' order by id) from issue_activity`); kinds != "new,regressed" {
-		t.Errorf("outbox: %s, want new,regressed", kinds)
+	if kinds := query[string](t, admin, `select string_agg(kind || ' ' || environments::text, ',' order by id) from issue_activity`); kinds != `new {sandbox},regressed {sandbox}` {
+		t.Errorf("outbox: %s, want new and regressed in sandbox", kinds)
+	}
+}
+
+func TestIntegrationOutboxCarriesTheEnvironments(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	for _, b := range [][]byte{laravelEvent(t, "c8", `"production"`), laravelEvent(t, "c9", `"staging"`), laravelEvent(t, "ca", "null")} {
+		if got := h.do(t, request{key: keyA, body: b}).StatusCode; got != 200 {
+			t.Fatal(got)
+		}
+	}
+	h.buf.Flush(context.Background())
+	if got := query[string](t, admin, `select kind || ' ' || environments::text from issue_activity`); got != `new {"",production,staging}` {
+		t.Errorf("outbox: %s", got)
 	}
 }
 

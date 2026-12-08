@@ -81,7 +81,7 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `UPDATE issue_environments.(first_seen, last_seen, times_seen)` | `DO UPDATE` dell'upsert per environment |
 | `SELECT issue_environments.(issue_id, environment)` | Chiave di `ON CONFLICT` dell'upsert per environment |
 | `SELECT issue_environments.(first_seen, last_seen, times_seen)` | Letti da `DO UPDATE` (`least`, `greatest`, somma) |
-| `INSERT issue_activity.(issue_id, kind)` | Outbox delle issue nuove e delle regressioni |
+| `INSERT issue_activity.(issue_id, kind, environments)` | Outbox delle issue nuove e delle regressioni, con gli environment degli eventi che le hanno prodotte |
 | `USAGE issue_activity_id_seq` | Default `bigserial` dell'id dell'outbox |
 | `INSERT client_outcomes` | Upsert dei conteggi dei client report e degli item non gestiti |
 | `SELECT client_outcomes.(bucket, project_id, category, reason)` | Chiave di `ON CONFLICT` dell'upsert |

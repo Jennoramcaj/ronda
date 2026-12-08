@@ -28,7 +28,7 @@ type Project struct {
 	Slug                string     `json:"slug"`
 	Platform            Platform   `json:"platform"`
 	EventsPerMinute     int64      `json:"events_per_minute" db:",default"`
-	AllowedOrigins      Origins    `json:"allowed_origins" db:",default"`
+	AllowedOrigins      TextArray  `json:"allowed_origins" db:",default"`
 	DeletionRequestedAt *time.Time `json:"-"`
 	CreatedAt           time.Time  `json:"-"`
 	UpdatedAt           time.Time  `json:"-"`
@@ -61,21 +61,22 @@ func ProjectsOf(ctx context.Context, organizationID int64) ([]ProjectSummary, er
 		where organization_id = ? and deletion_requested_at is null order by name, id`, organizationID)
 }
 
-// Origins is the text[] of origins a browser may send a project's events from.
-type Origins []string
+// TextArray is a Postgres text[], such as a project's allowed origins or an
+// alert rule's triggers and environments.
+type TextArray []string
 
 var types = pgtype.NewMap()
 
-func (o *Origins) Scan(src any) error {
+func (o *TextArray) Scan(src any) error {
 	var s []string
 	if err := types.SQLScanner(&s).Scan(src); err != nil {
-		return fmt.Errorf("allowed_origins: %w", err)
+		return fmt.Errorf("text[]: %w", err)
 	}
 	*o = s
 	return nil
 }
 
-func (o Origins) Value() (driver.Value, error) {
+func (o TextArray) Value() (driver.Value, error) {
 	codec := pgtype.FlatArray[string](o)
 	if o == nil {
 		codec = pgtype.FlatArray[string]{}

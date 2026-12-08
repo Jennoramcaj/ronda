@@ -28,7 +28,10 @@ func CreateProject(ctx context.Context, org *models.Organization, name string, p
 		if err != nil {
 			return project, err
 		}
-		return project, model.Create(ctx, &project)
+		if err := model.Create(ctx, &project); err != nil {
+			return project, err
+		}
+		return project, CreateDefaultRule(ctx, &project)
 	})
 }
 
@@ -43,7 +46,7 @@ func UpdateProjectSettings(ctx context.Context, project *models.Project, setting
 	origins := slices.Clone(settings.AllowedOrigins)
 	slices.Sort(origins)
 	return model.Update(ctx, project, db.Values{
-		"allowed_origins":   models.Origins(slices.Compact(origins)),
+		"allowed_origins":   models.TextArray(slices.Compact(origins)),
 		"events_per_minute": settings.EventsPerMinute,
 	})
 }

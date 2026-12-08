@@ -44,7 +44,7 @@ var columns = map[string][]string{
 	"events":             {"ts", "received_at", "project_id", "event_id", "fingerprint", "level", "platform", "environment", "release", "title", "culprit", "user", "tags", "payload"},
 	"issues":             {"id", "project_id", "fingerprint", "fingerprint_parts", "title", "culprit", "level", "platform", "status", "first_seen", "last_seen", "times_seen", "first_release", "last_release", "resolved_at", "regressed_at", "created_at", "updated_at"},
 	"issue_environments": {"issue_id", "environment", "first_seen", "last_seen", "times_seen"},
-	"issue_activity":     {"issue_id", "kind"},
+	"issue_activity":     {"issue_id", "kind", "environments"},
 	"client_outcomes":    {"bucket", "project_id", "category", "reason", "quantity"},
 }
 
@@ -238,9 +238,10 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 			from (select project_id, fingerprint, max(ts) as ts from staging where inserted group by project_id, fingerprint) g
 			where i.project_id = g.project_id and i.fingerprint = g.fingerprint and i.status = 'resolved'
 			  and (i.resolved_at is null or g.ts > i.resolved_at)
-			returning i.id
+			returning i.id, i.project_id, i.fingerprint
 		)
-		insert into issue_activity (issue_id, kind) select id, 'regressed' from regressed`)
+		insert into issue_activity (issue_id, kind, environments)
+		select r.id, 'regressed', `+batchEnvironments+` from regressed r`)
 	if err != nil {
 		return err
 	}
@@ -287,12 +288,18 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 				times_seen = issue_environments.times_seen + excluded.times_seen
 		),
 		activity as (
-			insert into issue_activity (issue_id, kind) select id, 'new' from upserted where created
+			insert into issue_activity (issue_id, kind, environments)
+			select r.id, 'new', `+batchEnvironments+` from upserted r where created
 			returning 1
 		)
 		select count(*) from activity`).Scan(&res.NewIssues)
 	return err
 }
+
+// batchEnvironments are the environments of the batch's inserted events of
+// the issue r, for the outbox: alert rules filter on them.
+const batchEnvironments = `(select array_agg(distinct coalesce(s.environment, '') order by coalesce(s.environment, ''))
+	from staging s where s.inserted and s.project_id = r.project_id and s.fingerprint = r.fingerprint)`
 
 func writeOutcomes(ctx context.Context, tx pgx.Tx, outcomes map[OutcomeKey]int64) error {
 	n := len(outcomes)

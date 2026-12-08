@@ -47,3 +47,16 @@ func CreateOrganization() auth.Ability[User] {
 		return auth.Allow(user.IsAdmin)
 	}
 }
+
+// EmailChange is a pending change of a user's email address, confirmed by
+// a single-use link sent to the new address.
+type EmailChange struct {
+	ID        int64      `json:"-"`
+	UserID    int64      `json:"-"`
+	Email     string     `json:"email"`
+	TokenHash string     `json:"-"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	UsedAt    *time.Time `json:"-"`
+	CreatedAt time.Time  `json:"-"`
+	UpdatedAt time.Time  `json:"-"`
+}

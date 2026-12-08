@@ -27,6 +27,9 @@ func CreateOrganization(ctx context.Context, owner *models.User, name string) (m
 		_, err = db.Exec(ctx, `
 			insert into organization_user (organization_id, user_id, role, created_at, updated_at)
 			values (?, ?, 'owner', now(), now())`, org.ID, owner.ID)
+		if err == nil {
+			_, err = CreateDefaultChannel(ctx, &org)
+		}
 		return org, err
 	})
 }
