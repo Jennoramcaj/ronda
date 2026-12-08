@@ -4,11 +4,11 @@ Error tracking e performance monitoring self-hosted, con viste in stile Laravel 
 i dati dagli SDK Sentry ufficiali. Un servizio di ingestion in Go puro, una dashboard Laravel Go +
 Inertia + Vue, un database Postgres con TimescaleDB.
 
-**Stato: in sviluppo — fase 1B-2.** L'ingestion riceve eventi e client report dagli SDK Sentry e li
+**Stato: in sviluppo — fase 1C-1.** L'ingestion riceve eventi e client report dagli SDK Sentry e li
 raggruppa in issue. La dashboard ha account con 2FA facoltativa, organizzazioni, membri, inviti,
-progetti e chiavi DSN, la lista delle issue con filtri e azioni di gruppo e il dettaglio con stack
-trace, contesti, breadcrumb e cronologia. Alert, SMTP e deploy arrivano nella 1C. Non ancora
-utilizzabile in produzione.
+progetti e chiavi DSN, la lista e il dettaglio delle issue, e gli alert su nuove issue e regressioni via
+email (SMTP) e webhook (generic firmato, Slack, Discord), inviati da un worker. Immagini Docker e deploy
+arrivano nella 1C-2. Non ancora utilizzabile in produzione.
 
 L'architettura e le fasi sono descritte in [`docs/architecture.md`](docs/architecture.md).
 
@@ -27,8 +27,10 @@ npm ci
 laravel migrate
 laravel dev          # http://localhost:8000: il primo account registrato è l'admin dell'istanza
 
-# Le mail (reset della password, inviti) passano dal mailer `log` e partono dalla coda:
-# `laravel dev` avvia anche il worker. Il link d'invito si vede anche nella UI, una volta.
+# Le mail (reset, inviti, cambio email, alert) passano dal mailer `log` finché non imposti
+# MAIL_MAILER=smtp: con Mailpit (nel compose di sviluppo) MAIL_HOST=127.0.0.1, MAIL_PORT=1025,
+# MAIL_ENCRYPTION=none, e la posta si legge su http://127.0.0.1:8025. `laravel dev` avvia anche il
+# worker, che invia mail in coda e alert. Il link d'invito si vede anche nella UI, una volta.
 
 # In alternativa alla UI, progetto e DSN da console (da apps/web; --owner per un'organizzazione nuova)
 go run . ronda:project:create --org=Acme --owner=tu@example.com --project=Shop --platform=laravel

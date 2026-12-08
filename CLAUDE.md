@@ -6,9 +6,9 @@ dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react
 **`docs/architecture.md` è la fonte di tutte le decisioni.** Leggilo prima di lavorare su una nuova
 area; se il codice deve divergere, prima si aggiorna il documento.
 
-Stato: **fase 1B-2** (lista e dettaglio delle issue, sopra account, 2FA facoltativa, organizzazioni,
-membri, inviti, progetti e chiavi della 1B-1). Poi 1C (alert, SMTP, deploy) e fase 2 (transaction e
-trace). Non anticipare il lavoro delle fasi successive.
+Stato: **fase 1C-1** (alert email e webhook, SMTP, worker, cambio email, sopra issue, account,
+organizzazioni, progetti e chiavi delle fasi 1B). Poi 1C-2 (Docker e deploy su Coolify) e fase 2
+(transaction e trace). Non anticipare il lavoro delle fasi successive.
 
 ## Layout
 
@@ -33,15 +33,23 @@ go build app/... ronda/...
 go vet app/... ronda/...
 go test app/... ronda/...          # i test di apps/web richiedono il DB di sviluppo
 
-# Database di sviluppo (TimescaleDB, 127.0.0.1:5433, db `ronda`)
+# Database di sviluppo (TimescaleDB, 127.0.0.1:5433, db `ronda`) e Mailpit (SMTP 127.0.0.1:1025,
+# posta su http://127.0.0.1:8025)
 docker compose -f deploy/compose.dev.yml up -d --wait
 
 # apps/web
 cd apps/web && laravel migrate     # oppure go run . migrate
 cd apps/web && npm run types:check && npm run check && npm run build
 
-# Dashboard: http://localhost:8000 (il primo account registrato è l'admin dell'istanza)
+# Dashboard: http://localhost:8000 (il primo account registrato è l'admin dell'istanza).
+# `laravel dev` avvia anche il worker (`queue:work`), dove girano i tick degli alert.
+# Per mandare le mail a Mailpit: MAIL_MAILER=smtp MAIL_HOST=127.0.0.1 MAIL_PORT=1025 MAIL_ENCRYPTION=none
 cd apps/web && laravel dev
+
+# Worker da solo (job in coda + tick alerts.outbox, alerts.deliver, alerts.prune)
+cd apps/web && go run . queue:work
+# Un giro di outbox e consegne, subito (debug)
+cd apps/web && go run . ronda:alerts:run
 
 # Progetto e chiave DSN da console (stesso codice della UI; --owner serve per un'organizzazione nuova)
 cd apps/web && go run . ronda:project:create --org=Acme --owner=tu@example.com --project=Shop --platform=laravel [--origins=https://app.example.com]
@@ -55,6 +63,7 @@ cd apps/web && go test ./telemetry -run '^$' -fuzz FuzzEventView -fuzztime 30s
 
 # Test d'integrazione di ingest: ricreano il db ronda_ingest_test, applicano le migrazioni di apps/web
 # con `go run . migrate` e si collegano con role=ronda_ingest. Senza la variabile vengono saltati.
+# Il test end-to-end degli alert usa Mailpit, ed è saltato se Mailpit non risponde.
 RONDA_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/ronda go test ronda/ingest/...
 
 # pkg/telemetry: fuzzing dei parser
@@ -113,6 +122,14 @@ go run ./apps/ingest/cmd/recorder
   le dimensioni vanno su un contenitore, perché lo stile di `vue-echarts` vince sulle utility Tailwind.
 - I test che hanno bisogno di eventi li inseriscono dalle fixture vere con `storeEvent`
   (`tests/feature/telemetry_helpers_test.go`), che passa da `ronda/telemetry/event`.
+- Il lavoro periodico è un tick in `commands/alerts.go` con `When: host.IsWorker()`: mai in `web`.
+  Le righe condivise tra worker si prendono con `FOR UPDATE SKIP LOCKED`.
+- Le richieste HTTP verso URL scelti dagli utenti passano solo da `services.From(ctx).Webhooks`
+  (`support/webhook`): IP risolto controllato alla connessione, niente redirect, niente proxy. Gli errori
+  e `last_error` non contengono mai l'URL di un webhook (`actions.MaskURL`).
+- Testo che arriva dagli SDK (titoli, culprit) non entra mai in un header di mail; Slack e Discord lo
+  ricevono neutralizzato (`slackEscape`, `discordEscape`).
+- Nuove mail: mailable in `mails/`, vista in `resources/views/mails/` sopra `mails.base`.
 - Token e segreti da `crypto/rand`; nel database solo hash (sha256) o valori cifrati (`crypt.Encrypted`).
 - Mai `web.Redirect` verso URL presi dall'input; `web.Back` usa il Referer, che `middleware.SameOriginReferer`
   accetta solo dallo stesso host.
