@@ -17,11 +17,11 @@ import (
 // IssueFilter is what the issue list shows. Normalize turns any value outside
 // the whitelists into its default.
 type IssueFilter struct {
-	Status      string  `json:"status"`
-	Environment *string `json:"environment"` // nil: any; "": events without an environment
-	Period      string  `json:"period"`
-	Query       string  `json:"query"`
-	Sort        string  `json:"sort"`
+	Status      string `json:"status"`
+	Environment string `json:"environment"` // empty: any; NoEnvironment: events without one
+	Period      string `json:"period"`
+	Query       string `json:"query"`
+	Sort        string `json:"sort"`
 }
 
 var (
@@ -31,6 +31,12 @@ var (
 )
 
 const maxQuery = 200
+
+// NoEnvironment filters the events sent without an environment, stored as
+// "". The query string turns an empty value into a missing one, so the
+// filter needs a name for it; an environment really called "(none)" reads
+// as none too.
+const NoEnvironment = "(none)"
 
 func (f IssueFilter) Normalize() IssueFilter {
 	if !slices.Contains(Statuses, f.Status) {
@@ -43,8 +49,8 @@ func (f IssueFilter) Normalize() IssueFilter {
 		f.Sort = "last_seen"
 	}
 	f.Query = strings.TrimSpace(cut(f.Query, maxQuery))
-	if f.Environment != nil && len(*f.Environment) > 200 {
-		f.Environment = nil
+	if len(f.Environment) > 200 {
+		f.Environment = ""
 	}
 	return f
 }
@@ -86,9 +92,13 @@ func Issues(ctx context.Context, projectID int64, f IssueFilter, now time.Time, 
 		sql.WriteString(` and i.status = ?`)
 		args = append(args, f.Status)
 	}
-	if f.Environment != nil {
+	if f.Environment != "" {
+		env := f.Environment
+		if env == NoEnvironment {
+			env = ""
+		}
 		sql.WriteString(` and exists (select 1 from issue_environments e where e.issue_id = i.id and e.environment = ?)`)
-		args = append(args, *f.Environment)
+		args = append(args, env)
 	}
 	if d := Periods[f.Period]; d > 0 {
 		sql.WriteString(` and i.last_seen >= ?`)

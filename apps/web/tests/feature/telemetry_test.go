@@ -62,15 +62,14 @@ func TestIssueListQueries(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, got, want)
 		}
 	}
-	none, production := "", "production"
 
 	expect("default", telemetry.IssueFilter{}, unhandledTitle, messageTitle, vueTitle)
 	expect("outside the whitelists", telemetry.IssueFilter{Status: "deleted", Sort: "title; drop table issues", Period: "1y"}, unhandledTitle, messageTitle, vueTitle)
 	expect("resolved", telemetry.IssueFilter{Status: "resolved"}, capturedTitle)
 	expect("all", telemetry.IssueFilter{Status: "all"}, unhandledTitle, messageTitle, capturedTitle, vueTitle)
 	expect("24h", telemetry.IssueFilter{Period: "24h"}, unhandledTitle, messageTitle)
-	expect("production", telemetry.IssueFilter{Environment: &production}, unhandledTitle, messageTitle)
-	expect("no environment", telemetry.IssueFilter{Environment: &none}, vueTitle)
+	expect("production", telemetry.IssueFilter{Environment: "production"}, unhandledTitle, messageTitle)
+	expect("no environment", telemetry.IssueFilter{Environment: telemetry.NoEnvironment}, vueTitle)
 	// Ties go to the newest id.
 	expect("by times seen", telemetry.IssueFilter{Sort: "times_seen", Status: "all"}, unhandledTitle, vueTitle, messageTitle, capturedTitle)
 	expect("by first seen", telemetry.IssueFilter{Sort: "first_seen"}, unhandledTitle, messageTitle, vueTitle)

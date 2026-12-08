@@ -1,18 +1,109 @@
 <script setup lang="ts">
-import { Head, Link, usePage } from '@inertiajs/vue3';
+import { Head, Link, router, usePage, usePoll } from '@inertiajs/vue3';
+import { computed, defineAsyncComponent, ref, watch } from 'vue';
 
 import Badge from '@/components/Badge.vue';
+import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
+import DataTable from '@/components/DataTable.vue';
+import RelativeTime from '@/components/RelativeTime.vue';
+import SelectField from '@/components/SelectField.vue';
 import SetupSnippet from '@/components/SetupSnippet.vue';
+import TextField from '@/components/TextField.vue';
+import {
+    type CursorPage,
+    environmentLabel,
+    type IssueFilters,
+    type IssueRow,
+    type IssueStatus,
+    levelTones,
+    type Point,
+} from '@/types/issues';
 
-defineProps<{
+// ECharts is large: it loads with the deferred sparklines, after the list.
+const Sparkline = defineAsyncComponent(() => import('@/components/Sparkline.vue'));
+
+const props = defineProps<{
     project: { name: string; slug: string; platform: string };
-    receivedEvents: boolean;
+    started: boolean;
     dsn?: string;
+    filters?: IssueFilters;
+    issues?: CursorPage<IssueRow>;
+    environments?: string[];
+    sparklines?: Record<number, Point[]>;
 }>();
 
 const page = usePage();
 const org = page.props.organization!;
+const base = computed(() => `/orgs/${org.slug}/projects/${props.project.slug}`);
+
+const filters = ref<IssueFilters>({
+    ...(props.filters ?? { status: 'unresolved', environment: '', period: 'all', query: '', sort: 'last_seen' }),
+});
+const search = ref(filters.value.query);
+
+function apply() {
+    const params = Object.fromEntries(
+        Object.entries({ ...filters.value, query: search.value }).filter(([, v]) => v !== ''),
+    );
+    router.get(base.value, params, { preserveState: true, preserveScroll: true, replace: true });
+}
+watch(() => [filters.value.status, filters.value.environment, filters.value.period, filters.value.sort], apply);
+
+if (props.started) {
+    usePoll(15000, { only: ['issues'] }, { background: 'pause' });
+}
+
+const selected = ref<Set<number>>(new Set());
+const rows = computed(() => props.issues?.data ?? []);
+watch(rows, (now) => {
+    const ids = new Set(now.map((r) => r.id));
+    selected.value = new Set([...selected.value].filter((id) => ids.has(id)));
+});
+const allSelected = computed(() => rows.value.length > 0 && selected.value.size === rows.value.length);
+
+function toggle(id: number) {
+    const next = new Set(selected.value);
+    if (!next.delete(id)) {
+        next.add(id);
+    }
+    selected.value = next;
+}
+
+function toggleAll() {
+    selected.value = allSelected.value ? new Set() : new Set(rows.value.map((r) => r.id));
+}
+
+function setStatus(status: IssueStatus) {
+    router.put(
+        `${base.value}/issues`,
+        { ids: [...selected.value], status },
+        { preserveScroll: true, onSuccess: () => (selected.value = new Set()) },
+    );
+}
+
+const statusOptions = [
+    { value: 'unresolved', label: 'Unresolved' },
+    { value: 'resolved', label: 'Resolved' },
+    { value: 'ignored', label: 'Ignored' },
+    { value: 'all', label: 'All' },
+];
+const periodOptions = [
+    { value: '24h', label: 'Last 24 hours' },
+    { value: '7d', label: 'Last 7 days' },
+    { value: '14d', label: 'Last 14 days' },
+    { value: '30d', label: 'Last 30 days' },
+    { value: 'all', label: 'Any time' },
+];
+const sortOptions = [
+    { value: 'last_seen', label: 'Last seen' },
+    { value: 'first_seen', label: 'First seen' },
+    { value: 'times_seen', label: 'Events' },
+];
+const environmentOptions = computed(() => [
+    { value: '', label: 'All environments' },
+    ...(props.environments ?? []).map((e) => ({ value: e === '' ? '(none)' : e, label: environmentLabel(e) })),
+]);
 </script>
 
 <template>
@@ -21,21 +112,105 @@ const org = page.props.organization!;
         <h1 class="flex items-center gap-2 text-xl font-semibold">
             {{ project.name }} <Badge>{{ project.platform }}</Badge>
         </h1>
-        <Link :href="`/orgs/${org.slug}/projects/${project.slug}/settings`" class="text-sm underline">Settings</Link>
+        <Link :href="`${base}/settings`" class="text-sm underline">Settings</Link>
     </div>
 
-    <Card title="Issues arrive in the next phase">
-        <p class="text-sm text-gray-600 dark:text-gray-400">
-            {{
-                receivedEvents
-                    ? 'Events are arriving. The issue list comes with the next release.'
-                    : 'No events yet. Set up the SDK with this DSN, then trigger an error.'
-            }}
-        </p>
-    </Card>
+    <template v-if="!started">
+        <Card title="No events yet">
+            <p class="text-sm text-gray-600 dark:text-gray-400">
+                Set up the SDK with this project's DSN, then trigger an error. Issues show up here as events arrive.
+            </p>
+        </Card>
+        <Card v-if="dsn" title="Send your first event">
+            <p class="mb-4 font-mono text-sm break-all select-all">{{ dsn }}</p>
+            <SetupSnippet :platform="project.platform" :dsn="dsn" />
+        </Card>
+    </template>
 
-    <Card v-if="!receivedEvents && dsn" title="Send your first event">
-        <p class="mb-4 font-mono text-sm break-all select-all">{{ dsn }}</p>
-        <SetupSnippet :platform="project.platform" :dsn="dsn" />
-    </Card>
+    <template v-else>
+        <form class="flex flex-wrap items-end gap-3" @submit.prevent="apply">
+            <SelectField v-model="filters.status" label="Status" name="status" :options="statusOptions" />
+            <SelectField
+                v-model="filters.environment"
+                label="Environment"
+                name="environment"
+                :options="environmentOptions"
+            />
+            <SelectField v-model="filters.period" label="Last seen" name="period" :options="periodOptions" />
+            <SelectField v-model="filters.sort" label="Sort by" name="sort" :options="sortOptions" />
+            <div class="min-w-48 flex-1">
+                <TextField v-model="search" label="Search" name="query" type="search" placeholder="Title or culprit" />
+            </div>
+            <Button type="submit" variant="secondary">Search</Button>
+        </form>
+
+        <div v-if="selected.size" class="flex items-center gap-2 text-sm" role="toolbar" aria-label="Selected issues">
+            <span class="text-gray-600 dark:text-gray-400">{{ selected.size }} selected</span>
+            <Button variant="secondary" @click="setStatus('resolved')">Resolve</Button>
+            <Button variant="secondary" @click="setStatus('ignored')">Ignore</Button>
+            <Button variant="secondary" @click="setStatus('unresolved')">Reopen</Button>
+        </div>
+
+        <DataTable v-if="rows.length" :columns="['', 'Issue', 'Last 24h', 'Events', 'Seen', 'Assignee']">
+            <tr v-for="issue in rows" :key="issue.id" class="align-top">
+                <td class="w-8 px-4 py-3">
+                    <input
+                        type="checkbox"
+                        :checked="selected.has(issue.id)"
+                        :aria-label="`Select ${issue.title}`"
+                        class="rounded border-gray-300 dark:border-gray-700"
+                        @change="toggle(issue.id)"
+                    />
+                </td>
+                <td class="max-w-xl px-4 py-3">
+                    <div class="flex items-center gap-2">
+                        <Badge :tone="levelTones[issue.level] ?? 'gray'">{{ issue.level }}</Badge>
+                        <Badge v-if="issue.status !== 'unresolved'">{{ issue.status }}</Badge>
+                        <Link :href="`${base}/issues/${issue.id}`" class="truncate font-medium hover:underline">{{
+                            issue.title
+                        }}</Link>
+                    </div>
+                    <p class="mt-1 truncate font-mono text-xs text-gray-600 dark:text-gray-400">{{ issue.culprit }}</p>
+                    <div v-if="issue.environments.length" class="mt-1 flex flex-wrap gap-1">
+                        <Badge v-for="env in issue.environments.slice(0, 3)" :key="env" tone="indigo">{{
+                            environmentLabel(env)
+                        }}</Badge>
+                        <span v-if="issue.environments.length > 3" class="text-xs text-gray-500"
+                            >+{{ issue.environments.length - 3 }}</span
+                        >
+                    </div>
+                </td>
+                <td class="px-4 py-3">
+                    <Sparkline v-if="sparklines?.[issue.id]" :points="sparklines[issue.id]" />
+                    <span v-else class="block h-6 w-24 animate-pulse rounded bg-gray-100 dark:bg-gray-800" />
+                </td>
+                <td class="px-4 py-3 tabular-nums">{{ issue.times_seen.toLocaleString('en') }}</td>
+                <td class="px-4 py-3 text-xs whitespace-nowrap text-gray-600 dark:text-gray-400">
+                    <RelativeTime :at="issue.last_seen" /><br />
+                    first <RelativeTime :at="issue.first_seen" />
+                </td>
+                <td class="px-4 py-3 text-sm">{{ issue.assignee_name ?? '—' }}</td>
+            </tr>
+        </DataTable>
+        <Card v-else title="No issues match">
+            <p class="text-sm text-gray-600 dark:text-gray-400">Try another status, environment or period.</p>
+        </Card>
+
+        <div class="flex items-center justify-between">
+            <label v-if="rows.length" class="flex items-center gap-2 text-sm">
+                <input
+                    type="checkbox"
+                    :checked="allSelected"
+                    class="rounded border-gray-300 dark:border-gray-700"
+                    @change="toggleAll"
+                />
+                Select all on this page
+            </label>
+            <span v-else />
+            <nav class="flex gap-2" aria-label="Pages">
+                <Button v-if="issues?.prev_page_url" variant="secondary" :href="issues.prev_page_url">Previous</Button>
+                <Button v-if="issues?.next_page_url" variant="secondary" :href="issues.next_page_url">Next</Button>
+            </nav>
+        </div>
+    </template>
 </template>

@@ -6,9 +6,11 @@ import (
 	"slices"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
+	"go.laravel.com/pagination"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -17,6 +19,7 @@ import (
 	"app/middleware"
 	"app/models"
 	"app/services"
+	"app/telemetry"
 )
 
 func Index(r *web.Request) *web.Response {
@@ -28,6 +31,13 @@ func Index(r *web.Request) *web.Response {
 	return inertia.Render("projects/Index", inertia.Props{
 		"projectList": projects,
 		"canManage":   role.AtLeast(models.Admin),
+		"stats": inertia.Defer(func(ctx context.Context) ([]telemetry.ProjectStats, error) {
+			ids := make([]int64, len(projects))
+			for i, p := range projects {
+				ids[i] = p.ID
+			}
+			return telemetry.ProjectsStats(ctx, ids, date.Now(ctx))
+		}),
 	})
 }
 
@@ -74,8 +84,8 @@ func Store(r *web.Request) *web.Response {
 	return web.RedirectRoute("projects.show", "organization", org, "project", &project)
 }
 
-// Show is the project's page: issues arrive in phase 1B-2, so until then it
-// shows how to send events, and the DSN while none has arrived.
+// Show is the project's page: its issues, or how to send the first event
+// while none has arrived.
 func Show(r *web.Request) *web.Response {
 	org, _ := middleware.CurrentOrganization(r)
 	project, err := Find(r, org)
@@ -84,12 +94,12 @@ func Show(r *web.Request) *web.Response {
 	}
 	r.Session().Put(middleware.LastProjectKey, project.Slug)
 
-	received, err := db.SelectOne[bool](r, `select exists(select 1 from events where project_id = ?)`, project.ID)
+	started, err := db.SelectOne[bool](r, `select exists(select 1 from issues where project_id = ?)`, project.ID)
 	if err != nil {
 		return web.Fail(err)
 	}
-	props := inertia.Props{"project": project, "receivedEvents": received}
-	if !received {
+	props := inertia.Props{"project": project, "started": started}
+	if !started {
 		keys, err := keysOf(r, &project)
 		if err != nil {
 			return web.Fail(err)
@@ -97,7 +107,48 @@ func Show(r *web.Request) *web.Response {
 		if i := slices.IndexFunc(keys, func(k Key) bool { return k.RevokedAt == nil }); i >= 0 {
 			props["dsn"] = keys[i].DSN
 		}
+		return inertia.Render("projects/Show", props)
 	}
+
+	filter, err := r.Query[telemetry.IssueFilter]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	filter = filter.Normalize()
+	now, page := date.Now(r), r.Page(25)
+	var list *pagination.CursorPaginator[telemetry.IssueRow]
+	issues := func(ctx context.Context) (*pagination.CursorPaginator[telemetry.IssueRow], error) {
+		var err error
+		if list == nil {
+			list, err = telemetry.Issues(ctx, project.ID, filter, now, page)
+		}
+		return list, err
+	}
+
+	props["filters"] = filter
+	props["issues"] = inertia.Lazy(issues)
+	props["environments"] = inertia.Lazy(func(ctx context.Context) ([]string, error) {
+		return telemetry.ProjectEnvironments(ctx, project.ID)
+	})
+	props["sparklines"] = inertia.Defer(func(ctx context.Context) (map[int64][]telemetry.Point, error) {
+		rows, err := issues(ctx)
+		if err != nil {
+			return nil, err
+		}
+		fingerprints := make([]string, 0, len(rows.Items()))
+		for _, row := range rows.Items() {
+			fingerprints = append(fingerprints, row.Fingerprint)
+		}
+		series, err := telemetry.Sparklines(ctx, project.ID, fingerprints, now)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[int64][]telemetry.Point, len(rows.Items()))
+		for _, row := range rows.Items() {
+			out[row.ID] = series[row.Fingerprint]
+		}
+		return out, nil
+	})
 	return inertia.Render("projects/Show", props)
 }
 

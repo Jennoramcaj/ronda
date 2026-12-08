@@ -36,6 +36,9 @@ func RemoveMember(ctx context.Context, org *models.Organization, userID int64) e
 			return err
 		}
 		_, err = db.Exec(ctx, `delete from organization_user where organization_id = ? and user_id = ?`, org.ID, userID)
+		if err == nil {
+			err = unassign(ctx, org, userID)
+		}
 		if err == nil && current == models.Owner {
 			err = ensureOwner(ctx, org)
 		}
@@ -69,5 +72,13 @@ func ensureOwner(ctx context.Context, org *models.Organization) error {
 	if err == nil && owners == 0 {
 		err = ErrLastOwner
 	}
+	return err
+}
+
+// unassign gives back the issues of the organization's projects assigned to
+// someone who is leaving it.
+func unassign(ctx context.Context, org *models.Organization, userID int64) error {
+	_, err := db.Exec(ctx, `update issues set assignee_id = null, updated_at = now()
+		where assignee_id = ? and project_id in (select id from projects where organization_id = ?)`, userID, org.ID)
 	return err
 }

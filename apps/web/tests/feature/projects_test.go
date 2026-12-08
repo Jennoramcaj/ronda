@@ -26,7 +26,7 @@ func TestAdminsCreateProjectsWithAKeyAndSeeTheDSN(t *testing.T) {
 
 	client.ActingAs(&admin).Post("/orgs/acme/projects", form("name", "Shop", "platform", "laravel")).
 		AssertRedirect("/orgs/acme/projects/shop")
-	page := client.ActingAs(&user).Get("/orgs/acme/projects/shop").AssertOK().AssertProp("receivedEvents", false)
+	page := client.ActingAs(&user).Get("/orgs/acme/projects/shop").AssertOK().AssertProp("started", false)
 	dsn := page.Prop[string]("dsn")
 	if !strings.HasPrefix(dsn, "http://") || !strings.Contains(dsn, "@127.0.0.1:8090/") {
 		t.Errorf("dsn = %q, want it on RONDA_INGEST_URL", dsn)
