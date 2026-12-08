@@ -64,7 +64,7 @@ func SetIssueStatus(ctx context.Context, project *models.Project, ids []int64, s
 // AssignIssue gives an issue to a member of the organization, or to nobody
 // when assigneeID is nil.
 func AssignIssue(ctx context.Context, org *models.Organization, issue *models.Issue, assigneeID *int64, userID int64) error {
-	data := map[string]any{"assignee_id": nil, "assignee_name": nil}
+	var data models.AssigneeChange
 	if assigneeID != nil {
 		name, err := db.SelectOne[string](ctx, `
 			select u.name from users u join organization_user ou on ou.user_id = u.id
@@ -75,7 +75,7 @@ func AssignIssue(ctx context.Context, org *models.Organization, issue *models.Is
 		if err != nil {
 			return err
 		}
-		data["assignee_id"], data["assignee_name"] = *assigneeID, name
+		data = models.AssigneeChange{AssigneeID: assigneeID, AssigneeName: &name}
 	}
 	if equal(issue.AssigneeID, assigneeID) {
 		return nil
@@ -100,7 +100,7 @@ func AssignIssue(ctx context.Context, org *models.Organization, issue *models.Is
 // IssueHistory is what users did to an issue, oldest first.
 func IssueHistory(ctx context.Context, issue *models.Issue) ([]models.IssueHistory, error) {
 	return db.Select[models.IssueHistory](ctx, `
-		select h.id, h.issue_id, h.user_id, u.name as user_name, h.action, h.data::text as data, h.created_at
+		select h.id, h.issue_id, h.user_id, u.name as user_name, h.action, h.data, h.created_at
 		from issue_history h join issues i on i.id = h.issue_id left join users u on u.id = h.user_id
 		where i.project_id = ? and h.issue_id = ?
 		order by h.created_at, h.id limit 200`, issue.ProjectID, issue.ID)

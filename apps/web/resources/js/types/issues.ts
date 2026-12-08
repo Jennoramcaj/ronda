@@ -46,3 +46,87 @@ export const levelTones: Record<string, 'gray' | 'indigo' | 'amber' | 'red'> = {
 export function environmentLabel(environment: string): string {
     return environment === '' ? '(none)' : environment;
 }
+
+export interface Pair {
+    key: string;
+    value: string;
+}
+
+export interface Frame {
+    file: string;
+    function: string;
+    line: number;
+    column: number;
+    in_app: boolean;
+    pre_context: string[];
+    context_line: string | null;
+    post_context: string[];
+}
+
+export interface Exception {
+    type: string;
+    value: string;
+    handled: boolean | null;
+    mechanism: string;
+    frames: Frame[];
+    frames_omitted: number;
+}
+
+export interface Breadcrumb {
+    timestamp: string | null;
+    type: string;
+    category: string;
+    level: string;
+    message: string;
+    data: string;
+}
+
+export interface EventView {
+    event_id: string;
+    ts: string;
+    received_at: string;
+    level: string;
+    platform: string;
+    environment: string;
+    release: string;
+    sdk: string;
+    exceptions: Exception[];
+    minified: boolean;
+    message: { formatted: string; template: string; params: string[] } | null;
+    request: { method: string; url: string; headers: Pair[]; query: Pair[]; data: string } | null;
+    user: Pair[];
+    tags: Pair[];
+    contexts: { name: string; pairs: Pair[] }[];
+    breadcrumbs: Breadcrumb[];
+    trace_id: string;
+    fingerprint_parts: string[];
+    raw: string;
+    raw_truncated: boolean;
+}
+
+export interface Issue {
+    id: number;
+    title: string;
+    culprit: string;
+    level: string;
+    platform: string;
+    status: IssueStatus;
+    first_seen: string;
+    last_seen: string;
+    times_seen: number;
+    first_release: string | null;
+    last_release: string | null;
+    assignee_id: number | null;
+    resolved_at: string | null;
+    regressed_at: string | null;
+    fingerprint_parts: string[];
+}
+
+export interface HistoryEntry {
+    id: number;
+    user_id: number | null;
+    user_name: string | null;
+    action: 'resolved' | 'ignored' | 'reopened' | 'assigned';
+    data: { assignee_id: number | null; assignee_name: string | null } | null;
+    created_at: string;
+}

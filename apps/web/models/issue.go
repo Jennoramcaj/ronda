@@ -1,7 +1,6 @@
 package models
 
 import (
-	"encoding/json"
 	"time"
 
 	"go.laravel.com/auth"
@@ -44,13 +43,20 @@ var IssueStatuses = []IssueStatus{Unresolved, Resolved, Ignored}
 
 // IssueHistory is something a user did to an issue.
 type IssueHistory struct {
-	ID        int64           `json:"id"`
-	IssueID   int64           `json:"-"`
-	UserID    *int64          `json:"user_id"`
-	UserName  *string         `json:"user_name" db:"user_name"`
-	Action    string          `json:"action"`
-	Data      json.RawMessage `json:"data"`
-	CreatedAt time.Time       `json:"created_at"`
+	ID        int64                    `json:"id"`
+	IssueID   int64                    `json:"-"`
+	UserID    *int64                   `json:"user_id"`
+	UserName  *string                  `json:"user_name" db:"user_name"`
+	Action    string                   `json:"action"`
+	Data      *db.JSON[AssigneeChange] `json:"data"`
+	CreatedAt time.Time                `json:"created_at"`
+}
+
+// AssigneeChange is the data of an "assigned" line of the history: who got
+// the issue, or nobody.
+type AssigneeChange struct {
+	AssigneeID   *int64  `json:"assignee_id"`
+	AssigneeName *string `json:"assignee_name"`
 }
 
 // TriageIssues lets every member resolve, ignore, reopen and assign issues.
