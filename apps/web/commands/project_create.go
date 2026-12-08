@@ -1,28 +1,28 @@
 package commands
 
 import (
+	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
-	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
 	"go.laravel.com/console"
 	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"app/actions"
+	"app/models"
+	"app/services"
 )
 
 // CreateProject creates an organization (if missing), a project (if missing)
-// and a new DSN key, and prints the DSN. It stands in for the UI until phase 1B.
+// and a new DSN key, and prints the DSN, with the same code as the dashboard.
 type CreateProject struct {
-	org, project, platform, ingestURL, origins string
+	org, owner, project, platform, ingestURL, origins string
 }
-
-var platforms = []string{"laravel", "javascript", "react-native", "other"}
 
 func (*CreateProject) Name() string { return "ronda:project:create" }
 func (*CreateProject) Description() string {
@@ -31,88 +31,97 @@ func (*CreateProject) Description() string {
 
 func (p *CreateProject) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&p.org, "org", "", "Organization `name`, created if missing")
+	flags.StringVar(&p.owner, "owner", "", "`Email` of the existing user who owns the organization, when it is created")
 	flags.StringVar(&p.project, "project", "", "Project `name`, created in the organization if missing")
-	flags.StringVar(&p.platform, "platform", "other", "Project `platform`: "+strings.Join(platforms, ", "))
+	flags.StringVar(&p.platform, "platform", "other", "Project `platform`: "+platformList())
 	flags.StringVar(&p.origins, "origins", "", "Comma-separated `origins` allowed to send events from a browser (CORS)")
-	flags.StringVar(&p.ingestURL, "ingest-url", "http://127.0.0.1:8090", "Public `URL` of the ingest service, used in the DSN")
+	flags.StringVar(&p.ingestURL, "ingest-url", "", "Public `URL` of the ingest service (default RONDA_INGEST_URL)")
 }
 
 func (p *CreateProject) Run(ctx context.Context, c *console.Console) error {
-	orgSlug, projectSlug := slug(p.org), slug(p.project)
-	if orgSlug == "" || projectSlug == "" {
+	if strings.TrimSpace(p.org) == "" || strings.TrimSpace(p.project) == "" {
 		return errors.New("--org and --project are required")
 	}
-	if !slices.Contains(platforms, p.platform) {
-		return fmt.Errorf("--platform must be one of %s", strings.Join(platforms, ", "))
+	platform := models.Platform(p.platform)
+	if !slices.Contains(models.Platforms, platform) {
+		return fmt.Errorf("--platform must be one of %s", platformList())
 	}
-	base, err := url.Parse(p.ingestURL)
-	if err != nil || base.Host == "" {
-		return fmt.Errorf("--ingest-url: not a URL: %q", p.ingestURL)
-	}
-
 	origins := []string{}
 	for o := range strings.SplitSeq(p.origins, ",") {
 		if o = strings.TrimSpace(o); o != "" {
-			u, err := url.Parse(o)
-			if err != nil || u.Scheme == "" || u.Host == "" || u.Path != "" {
-				return fmt.Errorf("--origins: %q is not an origin like https://app.example.com", o)
+			origin, err := actions.Origin(o)
+			if err != nil {
+				return fmt.Errorf("--origins: %w", err)
 			}
-			origins = append(origins, o)
+			origins = append(origins, origin)
 		}
 	}
+	ingestURL := cmp.Or(p.ingestURL, services.From(ctx).IngestURL)
 
-	key, err := newPublicKey()
-	if err != nil {
-		return err
-	}
-
+	var dsn string
 	var projectID int64
-	err = db.Transaction(ctx, func(ctx context.Context) error {
-		orgID, err := db.SelectOne[int64](ctx, `
-			insert into organizations (name, slug, created_at, updated_at) values (?, ?, now(), now())
-			on conflict (slug) do update set updated_at = organizations.updated_at
-			returning id`, p.org, orgSlug)
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		org, err := p.organization(ctx)
 		if err != nil {
 			return err
 		}
-		projectID, err = db.SelectOne[int64](ctx, `
-			insert into projects (organization_id, name, slug, platform, allowed_origins, created_at, updated_at)
-			values (?, ?, ?, ?, ?, now(), now())
-			on conflict (organization_id, slug) do update set
-				allowed_origins = array(select distinct unnest(projects.allowed_origins || excluded.allowed_origins)),
-				updated_at = projects.updated_at
-			returning id`, orgID, p.project, projectSlug, p.platform, origins)
+		project, err := model.Query[models.Project]().
+			WhereEq("organization_id", org.ID).
+			WhereEq("slug", actions.Slug(p.project)).
+			WhereNull("deletion_requested_at").
+			First(ctx)
+		if db.IsNotFound(err) {
+			project, err = actions.CreateProject(ctx, &org, p.project, platform)
+		}
 		if err != nil {
 			return err
 		}
-		_, err = db.Exec(ctx, `
-			insert into project_keys (project_id, public_key, label, created_at, updated_at)
-			values (?, ?, ?, now(), now())`, projectID, key, "Created by ronda:project:create")
+		settings := actions.ProjectSettings{
+			AllowedOrigins:  append(slices.Clone(project.AllowedOrigins), origins...),
+			EventsPerMinute: project.EventsPerMinute,
+		}
+		if err := actions.UpdateProjectSettings(ctx, &project, settings); err != nil {
+			return err
+		}
+		key, err := actions.CreateKey(ctx, &project, "Created by ronda:project:create")
+		if err != nil {
+			return err
+		}
+		projectID = project.ID
+		dsn, err = actions.DSN(ingestURL, &key, project.ID)
 		return err
 	})
 	if err != nil {
 		return err
 	}
 
-	dsn := *base
-	dsn.User = url.User(key)
-	dsn.Path = fmt.Sprintf("/%d", projectID)
 	c.Successf("Project %d ready.", projectID)
-	c.Line(dsn.String())
+	c.Line(dsn)
 	return nil
 }
 
-var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
-
-func slug(name string) string {
-	return strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(name), "-"), "-")
+func (p *CreateProject) organization(ctx context.Context) (models.Organization, error) {
+	org, err := model.Query[models.Organization]().WhereEq("slug", actions.Slug(p.org)).First(ctx)
+	if !db.IsNotFound(err) {
+		return org, err
+	}
+	if p.owner == "" {
+		return org, errors.New("--owner is required to create a new organization")
+	}
+	owner, err := model.Query[models.User]().WhereEq("email", strings.ToLower(p.owner)).First(ctx)
+	if db.IsNotFound(err) {
+		return org, fmt.Errorf("--owner: no user with email %q", p.owner)
+	}
+	if err != nil {
+		return org, err
+	}
+	return actions.CreateOrganization(ctx, &owner, p.org)
 }
 
-// newPublicKey returns 32 random hex characters.
-func newPublicKey() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
+func platformList() string {
+	names := make([]string, len(models.Platforms))
+	for i, p := range models.Platforms {
+		names[i] = string(p)
 	}
-	return hex.EncodeToString(b), nil
+	return strings.Join(names, ", ")
 }

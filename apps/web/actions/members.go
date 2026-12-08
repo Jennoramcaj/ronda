@@ -1,0 +1,73 @@
+package actions
+
+import (
+	"context"
+	"errors"
+
+	"go.laravel.com/db"
+
+	"app/models"
+)
+
+// ErrLastOwner is returned when a change would leave an organization without owners.
+var ErrLastOwner = errors.New("an organization needs at least one owner")
+
+// ChangeRole gives a member a new role, keeping at least one owner.
+func ChangeRole(ctx context.Context, org *models.Organization, userID int64, role models.Role) error {
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		current, err := lockMember(ctx, org, userID)
+		if err != nil {
+			return err
+		}
+		_, err = db.Exec(ctx, `update organization_user set role = ?, updated_at = now()
+			where organization_id = ? and user_id = ?`, role, org.ID, userID)
+		if err == nil && current == models.Owner && role != models.Owner {
+			err = ensureOwner(ctx, org)
+		}
+		return err
+	})
+}
+
+// RemoveMember removes a user from the organization, keeping at least one owner.
+func RemoveMember(ctx context.Context, org *models.Organization, userID int64) error {
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		current, err := lockMember(ctx, org, userID)
+		if err != nil {
+			return err
+		}
+		_, err = db.Exec(ctx, `delete from organization_user where organization_id = ? and user_id = ?`, org.ID, userID)
+		if err == nil && current == models.Owner {
+			err = ensureOwner(ctx, org)
+		}
+		return err
+	})
+}
+
+// lockMember locks the organization's member rows, so concurrent changes
+// can't each remove a different last owner, and returns the user's role.
+func lockMember(ctx context.Context, org *models.Organization, userID int64) (models.Role, error) {
+	type row struct {
+		UserID int64       `db:"user_id"`
+		Role   models.Role `db:"role"`
+	}
+	rows, err := db.Select[row](ctx,
+		`select user_id, role from organization_user where organization_id = ? order by user_id for update`, org.ID)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range rows {
+		if r.UserID == userID {
+			return r.Role, nil
+		}
+	}
+	return "", &db.NotFoundError{Table: "organization_user"}
+}
+
+func ensureOwner(ctx context.Context, org *models.Organization) error {
+	owners, err := db.SelectOne[int](ctx,
+		`select count(*) from organization_user where organization_id = ? and role = 'owner'`, org.ID)
+	if err == nil && owners == 0 {
+		err = ErrLastOwner
+	}
+	return err
+}

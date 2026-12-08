@@ -263,9 +263,9 @@ organizzazioni e più progetti, ognuno con le proprie chiavi e impostazioni.
 ### Registrazione e admin dell'istanza
 
 - La registrazione è aperta solo finché non esiste nessun utente. Il primo utente diventa admin
-  dell'istanza (`users.is_admin`). La creazione prende un advisory lock di transazione e ricontrolla che
-  `users` sia vuota, così due registrazioni simultanee non creano due admin: la seconda trova la
-  registrazione chiusa.
+  dell'istanza (`users.is_admin`). Un indice unico parziale (`on users ((true)) where is_admin`)
+  ammette un solo admin: se due registrazioni simultanee vedono entrambe `users` vuota, il secondo
+  insert fallisce e quella registrazione risulta chiusa.
 - Solo l'admin dell'istanza crea organizzazioni; chi crea un'organizzazione ne diventa owner.
 - Tutti gli altri entrano solo su invito.
 
