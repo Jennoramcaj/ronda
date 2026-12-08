@@ -1,0 +1,119 @@
+package feature_test
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+
+	"ronda/telemetry/envelope"
+	"ronda/telemetry/event"
+)
+
+// Event fixtures by short name: sdk directory and file prefix.
+var eventFixtures = map[string][2]string{
+	"php/unhandled":   {"sentry.php.laravel/4.31.0", "unhandled-exception"},
+	"php/captured":    {"sentry.php.laravel/4.31.0", "capture-exception"},
+	"php/fingerprint": {"sentry.php.laravel/4.31.0", "custom-fingerprint"},
+	"php/user":        {"sentry.php.laravel/4.31.0", "user-context"},
+	"php/message":     {"sentry.php.laravel/4.31.0", "capture-message"},
+	"vue/component":   {"sentry.javascript.vue/11.23.0", "error-component"},
+	"vue/handler":     {"sentry.javascript.vue/11.23.0", "error-handler"},
+}
+
+type storedEvent struct {
+	IssueID     int64
+	EventID     string
+	Fingerprint string
+}
+
+// storeEvent writes a fixture event the way ingest does: parsed and scrubbed
+// by ronda/telemetry/event, inserted into events, and counted in its issue
+// and environment. ts and env replace the fixture's; env "" is none.
+func storeEvent(t *testing.T, client *laraveltest.Client, projectID int64, fixture string, ts time.Time, env string) storedEvent {
+	t.Helper()
+	f, ok := eventFixtures[fixture]
+	if !ok {
+		t.Fatalf("no fixture %q", fixture)
+	}
+	e := parseFixture(t, f[0], f[1])
+	id := make([]byte, 16)
+	rand.Read(id)
+	eventID := hex.EncodeToString(id)
+	ctx := client.Context()
+
+	if _, err := db.Exec(ctx, `
+		insert into events (ts, received_at, project_id, event_id, fingerprint, level, platform, environment, release,
+		                    title, culprit, "user", tags, payload)
+		values (?, ?, ?, ?::uuid, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?, ?::jsonb, '{}', ?::jsonb)`,
+		ts, ts, projectID, eventID, e.Fingerprint, e.Level, e.Platform, env, e.Release, e.Title, e.Culprit,
+		nullableJSON(e.User), string(e.Payload)); err != nil {
+		t.Fatal(err)
+	}
+	parts, _ := json.Marshal(e.FingerprintParts)
+	issueID, err := db.SelectOne[int64](ctx, `
+		insert into issues (project_id, fingerprint, fingerprint_parts, title, culprit, level, platform,
+		                    first_seen, last_seen, times_seen, first_release, last_release, created_at, updated_at)
+		values (?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, 1, nullif(?, ''), nullif(?, ''), now(), now())
+		on conflict (project_id, fingerprint) do update set
+			times_seen = issues.times_seen + 1,
+			first_seen = least(issues.first_seen, excluded.first_seen),
+			last_seen = greatest(issues.last_seen, excluded.last_seen)
+		returning id`,
+		projectID, e.Fingerprint, string(parts), e.Title, e.Culprit, e.Level, e.Platform, ts, ts, e.Release, e.Release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `
+		insert into issue_environments (issue_id, environment, first_seen, last_seen, times_seen)
+		values (?, ?, ?, ?, 1)
+		on conflict (issue_id, environment) do update set
+			times_seen = issue_environments.times_seen + 1,
+			first_seen = least(issue_environments.first_seen, excluded.first_seen),
+			last_seen = greatest(issue_environments.last_seen, excluded.last_seen)`,
+		issueID, env, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	return storedEvent{IssueID: issueID, EventID: uuidText(eventID), Fingerprint: e.Fingerprint}
+}
+
+func parseFixture(t *testing.T, sdk, name string) *event.Event {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", sdk, name+"-event.envelope"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := envelope.Parse(data, envelope.Limits{MaxItems: 100, MaxItemSize: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range env.Items {
+		if item.Type == "event" {
+			e, err := event.Parse(item.Payload, env.Header.EventID, event.DefaultLimits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return e
+		}
+	}
+	t.Fatalf("%s/%s has no event item", sdk, name)
+	return nil
+}
+
+func nullableJSON(b []byte) any {
+	if b == nil {
+		return nil
+	}
+	return string(b)
+}
+
+// uuidText writes 32 hex characters as Postgres writes a uuid.
+func uuidText(h string) string {
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}
