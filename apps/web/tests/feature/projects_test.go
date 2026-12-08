@@ -129,6 +129,15 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 			values (?, 'f', '[]', 't', 'c', 'error', 'php', now(), now(), 1)`, p.ID); err != nil {
 			t.Fatal(err)
 		}
+		for _, sql := range []string{
+			`insert into issue_environments (issue_id, environment, first_seen, last_seen, times_seen)
+			 select id, '', now(), now(), 1 from issues where project_id = ?`,
+			`insert into issue_history (issue_id, action) select id, 'resolved' from issues where project_id = ?`,
+		} {
+			if _, err := db.Exec(ctx, sql, p.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 
 	// Not requested: nothing happens.
@@ -144,6 +153,9 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 		client.AssertDatabaseMissing(table, db.Values{"project_id": doomed.ID})
 		client.AssertDatabaseHas(table, db.Values{"project_id": kept.ID})
 	}
+	// Children of issues go with them, through their foreign keys.
+	client.AssertDatabaseCount("issue_environments", 1)
+	client.AssertDatabaseCount("issue_history", 1)
 	client.AssertDatabaseMissing("projects", db.Values{"id": doomed.ID})
 	client.Attempt(jobs.DeleteProject{ProjectID: doomed.ID}).AssertSucceeded()
 }

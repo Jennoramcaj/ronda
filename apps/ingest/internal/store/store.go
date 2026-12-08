@@ -39,12 +39,13 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 // columns are what this package reads and writes, by table.
 var columns = map[string][]string{
-	"projects":        {"id", "events_per_minute", "allowed_origins"},
-	"project_keys":    {"project_id", "public_key", "revoked_at"},
-	"events":          {"ts", "received_at", "project_id", "event_id", "fingerprint", "level", "platform", "environment", "release", "title", "culprit", "user", "tags", "payload"},
-	"issues":          {"id", "project_id", "fingerprint", "fingerprint_parts", "title", "culprit", "level", "platform", "status", "first_seen", "last_seen", "times_seen", "first_release", "last_release", "created_at", "updated_at"},
-	"issue_activity":  {"issue_id", "kind"},
-	"client_outcomes": {"bucket", "project_id", "category", "reason", "quantity"},
+	"projects":           {"id", "events_per_minute", "allowed_origins"},
+	"project_keys":       {"project_id", "public_key", "revoked_at"},
+	"events":             {"ts", "received_at", "project_id", "event_id", "fingerprint", "level", "platform", "environment", "release", "title", "culprit", "user", "tags", "payload"},
+	"issues":             {"id", "project_id", "fingerprint", "fingerprint_parts", "title", "culprit", "level", "platform", "status", "first_seen", "last_seen", "times_seen", "first_release", "last_release", "resolved_at", "regressed_at", "created_at", "updated_at"},
+	"issue_environments": {"issue_id", "environment", "first_seen", "last_seen", "times_seen"},
+	"issue_activity":     {"issue_id", "kind"},
+	"client_outcomes":    {"bucket", "project_id", "category", "reason", "quantity"},
 }
 
 // CheckSchema verifies that every table and column this service uses exists
@@ -229,12 +230,14 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		return nil
 	}
 
-	// Regressions first: the upsert below must not see them as resolved.
+	// Regressions first: the upsert below must not see them as resolved. An
+	// event older than the resolution, arriving late, leaves the issue resolved.
 	tag, err = tx.Exec(ctx, `
 		with regressed as (
-			update issues i set status = 'unresolved', updated_at = now()
-			from (select distinct project_id, fingerprint from staging where inserted) g
+			update issues i set status = 'unresolved', resolved_at = null, regressed_at = now(), updated_at = now()
+			from (select project_id, fingerprint, max(ts) as ts from staging where inserted group by project_id, fingerprint) g
 			where i.project_id = g.project_id and i.fingerprint = g.fingerprint and i.status = 'resolved'
+			  and (i.resolved_at is null or g.ts > i.resolved_at)
 			returning i.id
 		)
 		insert into issue_activity (issue_id, kind) select id, 'regressed' from regressed`)
@@ -245,7 +248,9 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 
 	// created_at = now() holds only for rows inserted by this transaction:
 	// now() is the transaction's start time and the update leaves created_at alone.
-	tag, err = tx.Exec(ctx, `
+	// The upsert returns each issue's id and fingerprint, which the per-environment
+	// counts and the outbox take from it.
+	err = tx.QueryRow(ctx, `
 		with upserted as (
 			insert into issues (project_id, fingerprint, fingerprint_parts, title, culprit, level, platform,
 			                    first_seen, last_seen, times_seen, first_release, last_release, created_at, updated_at)
@@ -267,14 +272,26 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 				last_seen = greatest(issues.last_seen, excluded.last_seen),
 				last_release = coalesce(excluded.last_release, issues.last_release),
 				updated_at = now()
-			returning id, created_at = now() as created
+			returning id, project_id, fingerprint, created_at = now() as created
+		),
+		environments as (
+			insert into issue_environments (issue_id, environment, first_seen, last_seen, times_seen)
+			select u.id, coalesce(s.environment, ''), min(s.ts), max(s.ts), count(*)
+			from staging s join upserted u on u.project_id = s.project_id and u.fingerprint = s.fingerprint
+			where s.inserted
+			group by u.id, coalesce(s.environment, '')
+			order by 1, 2
+			on conflict (issue_id, environment) do update set
+				first_seen = least(issue_environments.first_seen, excluded.first_seen),
+				last_seen = greatest(issue_environments.last_seen, excluded.last_seen),
+				times_seen = issue_environments.times_seen + excluded.times_seen
+		),
+		activity as (
+			insert into issue_activity (issue_id, kind) select id, 'new' from upserted where created
+			returning 1
 		)
-		insert into issue_activity (issue_id, kind) select id, 'new' from upserted where created`)
-	if err != nil {
-		return err
-	}
-	res.NewIssues = tag.RowsAffected()
-	return nil
+		select count(*) from activity`).Scan(&res.NewIssues)
+	return err
 }
 
 func writeOutcomes(ctx context.Context, tx pgx.Tx, outcomes map[OutcomeKey]int64) error {

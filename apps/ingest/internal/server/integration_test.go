@@ -620,3 +620,114 @@ func TestIntegrationDroppedBatchesShowInMetrics(t *testing.T) {
 		}
 	}
 }
+
+// laravelEvent is the unhandled exception fixture with its event id ending
+// in last and, when env is not empty, that JSON value as its environment.
+func laravelEvent(t *testing.T, last, env string) []byte {
+	t.Helper()
+	file := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "unhandled-exception-event.envelope")
+	body := bytes.Replace(readFile(t, file), []byte("eed64f439ef8442c94686461f5bff4c8"), []byte("eed64f439ef8442c94686461f5bff4"+last), 1)
+	if env != "" {
+		body = bytes.ReplaceAll(body, []byte(`"environment":"sandbox"`), []byte(`"environment":`+env))
+	}
+	return body
+}
+
+func sendBody(t *testing.T, h *harness, body []byte) {
+	t.Helper()
+	if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
+		t.Fatal(got)
+	}
+	h.buf.Flush(context.Background())
+}
+
+func environments(t *testing.T, admin *pgxpool.Pool) string {
+	t.Helper()
+	return query[string](t, admin, `select coalesce(string_agg(environment || '=' || times_seen
+		|| case when first_seen <= last_seen then '' else ' (first after last)' end, ',' order by environment), '')
+		from issue_environments`)
+}
+
+func TestIntegrationIssueEnvironments(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	sendBody(t, h, laravelEvent(t, "c8", ""))
+	sendBody(t, h, laravelEvent(t, "d1", `"production"`))
+	sendBody(t, h, laravelEvent(t, "d2", `"production"`))
+	sendBody(t, h, laravelEvent(t, "d3", "null"))
+
+	if n := query[int64](t, admin, `select count(*) from issues`); n != 1 {
+		t.Fatalf("issues: %d, want 1", n)
+	}
+	if got := environments(t, admin); got != "=1,production=2,sandbox=1" {
+		t.Errorf("issue_environments: %s, want =1,production=2,sandbox=1", got)
+	}
+	if n := query[int64](t, admin, `select times_seen from issues`); n != 4 {
+		t.Errorf("times_seen: %d, want the sum of the environments, 4", n)
+	}
+
+	// SDK retries of the same events change no count.
+	sendBody(t, h, laravelEvent(t, "d1", `"production"`))
+	sendBody(t, h, laravelEvent(t, "c8", ""))
+	if got := environments(t, admin); got != "=1,production=2,sandbox=1" {
+		t.Errorf("issue_environments after retries: %s", got)
+	}
+}
+
+func TestIntegrationRegressionRespectsResolvedAt(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	ctx := context.Background()
+	sendBody(t, h, laravelEvent(t, "c8", ""))
+
+	// Resolved after the events now arriving: a late event leaves it resolved.
+	if _, err := admin.Exec(ctx, `update issues set status = 'resolved', resolved_at = (select max(ts) from events) + interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	sendBody(t, h, laravelEvent(t, "e1", ""))
+	if s := query[string](t, admin, `select status || ' ' || times_seen || ' ' || (resolved_at is not null) || ' ' || (regressed_at is null) from issues`); s != "resolved 2 true true" {
+		t.Errorf("issue after an event older than its resolution: %s, want resolved 2 true true", s)
+	}
+
+	// Resolved before the next event: that one reopens it.
+	if _, err := admin.Exec(ctx, `update issues set resolved_at = (select min(ts) from events) - interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	sendBody(t, h, laravelEvent(t, "e2", ""))
+	if s := query[string](t, admin, `select status || ' ' || times_seen || ' ' || (resolved_at is null) || ' ' || (regressed_at is not null) from issues`); s != "unresolved 3 true true" {
+		t.Errorf("issue after a newer event: %s, want unresolved 3 true true", s)
+	}
+	if kinds := query[string](t, admin, `select string_agg(kind, ',' order by id) from issue_activity`); kinds != "new,regressed" {
+		t.Errorf("outbox: %s, want new,regressed", kinds)
+	}
+}
+
+// A failed batch leaves no per-environment counts behind.
+func TestIntegrationFailedBatchLeavesNoEnvironments(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	ctx := context.Background()
+	sendBody(t, h, laravelEvent(t, "c8", ""))
+
+	if _, err := admin.Exec(ctx, `revoke update (times_seen) on issue_environments from ronda_ingest`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		admin.Exec(context.Background(), `grant update (times_seen) on issue_environments to ronda_ingest`)
+	})
+
+	// A new environment and an existing one in the same batch: the upsert on the existing one fails.
+	for _, b := range [][]byte{laravelEvent(t, "f1", `"production"`), laravelEvent(t, "f2", "")} {
+		if got := h.do(t, request{key: keyA, body: b}).StatusCode; got != 200 {
+			t.Fatal(got)
+		}
+	}
+	h.buf.Flush(ctx)
+
+	if d := h.buf.Dropped.Load(); d != 2 {
+		t.Fatalf("dropped %d events, want the failed batch's 2", d)
+	}
+	if got := environments(t, admin); got != "sandbox=1" {
+		t.Errorf("issue_environments: %s, want sandbox=1", got)
+	}
+	if s := query[string](t, admin, `select count(*) || ' ' || (select times_seen from issues) from events`); s != "1 1" {
+		t.Errorf("events and times_seen: %s, want 1 1", s)
+	}
+}

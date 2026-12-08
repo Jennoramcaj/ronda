@@ -69,13 +69,18 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `SELECT events.(project_id, event_id, ts)` | Chiave di `ON CONFLICT DO NOTHING` e `RETURNING` delle righe inserite davvero |
 | `INSERT issues.(project_id, fingerprint, fingerprint_parts, title, culprit, level, platform, first_seen, last_seen, times_seen, first_release, last_release, created_at, updated_at)` | Creazione di una issue nuova nell'upsert |
 | `UPDATE issues.(times_seen, last_seen, last_release, updated_at)` | `DO UPDATE` dell'upsert per gli eventi inseriti |
-| `UPDATE issues.status` | Regressione: da `resolved` a `unresolved` |
-| `SELECT issues.(project_id, fingerprint)` | Chiave di `ON CONFLICT` e `WHERE` della regressione |
+| `UPDATE issues.(status, resolved_at, regressed_at)` | Regressione: da `resolved` a `unresolved`, azzera `resolved_at` e segna quando |
+| `SELECT issues.(project_id, fingerprint)` | Chiave di `ON CONFLICT`, `WHERE` della regressione e `RETURNING` per `issue_environments` |
 | `SELECT issues.status` | `WHERE status = 'resolved'` della regressione |
+| `SELECT issues.resolved_at` | La regressione vale solo per eventi con `ts` successivo a `resolved_at` |
 | `SELECT issues.(times_seen, last_seen, last_release)` | Letti da `DO UPDATE` (somma, `greatest`, `coalesce`) |
-| `SELECT issues.id` | `RETURNING id` per l'outbox |
+| `SELECT issues.id` | `RETURNING id` per l'outbox e per `issue_environments` |
 | `SELECT issues.created_at` | `RETURNING created_at = now()` riconosce le issue nuove (`xmax` richiederebbe `SELECT` su tutta la tabella) |
 | `USAGE issues_id_seq` | Default `bigserial` dell'id di una issue nuova |
+| `INSERT issue_environments.(issue_id, environment, first_seen, last_seen, times_seen)` | Conteggi per environment delle righe inserite davvero |
+| `UPDATE issue_environments.(first_seen, last_seen, times_seen)` | `DO UPDATE` dell'upsert per environment |
+| `SELECT issue_environments.(issue_id, environment)` | Chiave di `ON CONFLICT` dell'upsert per environment |
+| `SELECT issue_environments.(first_seen, last_seen, times_seen)` | Letti da `DO UPDATE` (`least`, `greatest`, somma) |
 | `INSERT issue_activity.(issue_id, kind)` | Outbox delle issue nuove e delle regressioni |
 | `USAGE issue_activity_id_seq` | Default `bigserial` dell'id dell'outbox |
 | `INSERT client_outcomes` | Upsert dei conteggi dei client report e degli item non gestiti |

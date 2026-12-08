@@ -11,7 +11,8 @@ import (
 // DeleteProject deletes a project whose deletion was requested, with its
 // telemetry and issues. Each step is idempotent, so a retry resumes where a
 // failed attempt stopped. events and client_outcomes have no foreign key to
-// projects, so they are deleted here explicitly.
+// projects, so they are deleted here explicitly; issue_activity,
+// issue_environments and issue_history go with their issues.
 type DeleteProject struct {
 	ProjectID int64
 }
