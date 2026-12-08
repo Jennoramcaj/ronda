@@ -1,0 +1,196 @@
+package feature_test
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+	"testing"
+
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/queuetest"
+	"go.laravel.com/webtest"
+
+	"app/actions"
+	"app/models"
+	"app/tests"
+)
+
+// world is what every row of the access matrix runs against: an
+// organization "acme" with a member to act on, a project with a key and a
+// pending invitation, and an outsider who owns "beta".
+type world struct {
+	actors       map[string]*models.User
+	victim       models.User
+	key          models.ProjectKey
+	invitationID int64
+	betaProject  models.Project
+}
+
+func newWorld(t *testing.T, client *laraveltest.Client) world {
+	t.Helper()
+	queuetest.New(client)
+	acme := organization(t, client, "Acme")
+	beta := organization(t, client, "Beta")
+	owner := member(t, client, &acme, models.Owner)
+	admin := member(t, client, &acme, models.Admin)
+	user := member(t, client, &acme, models.Member)
+	outsider := member(t, client, &beta, models.Owner)
+	w := world{
+		actors: map[string]*models.User{"owner": &owner, "admin": &admin, "member": &user, "outsider": &outsider},
+		victim: member(t, client, &acme, models.Member),
+	}
+	shop := project(t, client, &acme, "Shop")
+	w.betaProject = project(t, client, &beta, "Api")
+	var err error
+	if w.key, err = actions.CreateKey(client.Context(), &shop, "Default"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := actions.Invite(client.Context(), &acme, &owner, "invited@example.com", models.Member); err != nil {
+		t.Fatal(err)
+	}
+	invitations, err := actions.PendingInvitations(client.Context(), acme.ID)
+	if err != nil || len(invitations) != 1 {
+		t.Fatalf("invitations = %v, %v", invitations, err)
+	}
+	w.invitationID = invitations[0].ID
+	return w
+}
+
+// Outcomes: ok is any response that isn't an error or a trip to the login page.
+const (
+	ok        = "ok"
+	toLogin   = "login"
+	forbidden = "403"
+	notFound  = "404"
+)
+
+type route struct {
+	method, path string
+	form         url.Values
+	// want per actor: anonymous, outsider, member, admin, owner.
+	anonymous, outsider, member, admin, owner string
+}
+
+func (r route) want(actor string) string {
+	return map[string]string{
+		"anonymous": r.anonymous, "outsider": r.outsider, "member": r.member, "admin": r.admin, "owner": r.owner,
+	}[actor]
+}
+
+func routes(w world) []route {
+	victim := fmt.Sprintf("/orgs/acme/members/%d", w.victim.ID)
+	key := fmt.Sprintf("/orgs/acme/projects/shop/keys/%d", w.key.ID)
+	invitation := fmt.Sprintf("/orgs/acme/invitations/%d", w.invitationID)
+	everyone := func(method, path string, f url.Values) route {
+		return route{method, path, f, toLogin, notFound, ok, ok, ok}
+	}
+	admins := func(method, path string, f url.Values) route {
+		return route{method, path, f, toLogin, notFound, forbidden, ok, ok}
+	}
+	owners := func(method, path string, f url.Values) route {
+		return route{method, path, f, toLogin, notFound, forbidden, forbidden, ok}
+	}
+	settings := form("name", "Shop", "events_per_minute", "100")
+	return []route{
+		{"GET", "/", nil, toLogin, ok, ok, ok, ok},
+		{"GET", "/settings", nil, toLogin, ok, ok, ok, ok},
+		{"GET", "/settings/two-factor", nil, toLogin, ok, ok, ok, ok},
+		{"GET", "/confirm-password", nil, toLogin, ok, ok, ok, ok},
+		{"GET", "/organizations/create", nil, toLogin, forbidden, forbidden, forbidden, forbidden},
+		{"POST", "/organizations", form("name", "New"), toLogin, forbidden, forbidden, forbidden, forbidden},
+
+		everyone("GET", "/orgs/acme", nil),
+		everyone("GET", "/orgs/acme/settings", nil),
+		owners("PUT", "/orgs/acme", form("name", "Renamed")),
+		everyone("DELETE", "/orgs/acme/membership", nil),
+		everyone("GET", "/orgs/acme/members", nil),
+		owners("PUT", victim, form("role", "admin")),
+		admins("DELETE", victim, nil),
+		admins("POST", "/orgs/acme/invitations", form("email", "new@example.com", "role", "member")),
+		owners("POST", "/orgs/acme/invitations", form("email", "new@example.com", "role", "admin")),
+		admins("DELETE", invitation, nil),
+
+		everyone("GET", "/orgs/acme/projects", nil),
+		admins("GET", "/orgs/acme/projects/create", nil),
+		admins("POST", "/orgs/acme/projects", form("name", "Web", "platform", "javascript")),
+		everyone("GET", "/orgs/acme/projects/shop", nil),
+		everyone("GET", "/orgs/acme/projects/shop/settings", nil),
+		admins("PUT", "/orgs/acme/projects/shop", settings),
+		admins("DELETE", "/orgs/acme/projects/shop", nil),
+		admins("POST", "/orgs/acme/projects/shop/keys", form("label", "New")),
+		admins("DELETE", key, nil),
+	}
+}
+
+// TestAccessMatrix sends every dashboard route as each kind of user, each in
+// a fresh database: someone outside the organization gets a 404 everywhere
+// inside it, so its existence never leaks.
+func TestAccessMatrix(t *testing.T) {
+	labels := routes(world{})
+	for i, label := range labels {
+		for _, actor := range []string{"anonymous", "outsider", "member", "admin", "owner"} {
+			t.Run(fmt.Sprintf("%s %s as %s", label.method, label.path, actor), func(t *testing.T) {
+				client := tests.New(t)
+				w := newWorld(t, client)
+				r := routes(w)[i]
+				as := client
+				if user := w.actors[actor]; user != nil {
+					as = confirmed(client, user)
+				}
+				res := send(as.WithoutRedirects(), r)
+				if got := outcome(res); got != r.want(actor) {
+					t.Errorf("got %s (status %d, location %q), want %s", got, res.Status, res.Header.Get("Location"), r.want(actor))
+				}
+			})
+		}
+	}
+}
+
+// TestChildrenAreFoundThroughTheirParent tries acme's project, key, member
+// and invitation through beta, where the outsider is owner: all 404.
+func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
+	client := tests.New(t)
+	w := newWorld(t, client)
+	as := confirmed(client, w.actors["outsider"]).WithoutRedirects()
+
+	for _, r := range []route{
+		{method: "GET", path: "/orgs/beta/projects/shop"},
+		{method: "PUT", path: "/orgs/beta/projects/shop", form: form("name", "Mine", "events_per_minute", "1")},
+		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/projects/api/keys/%d", w.key.ID)},
+		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/members/%d", w.victim.ID)},
+		{method: "PUT", path: fmt.Sprintf("/orgs/beta/members/%d", w.victim.ID), form: form("role", "owner")},
+		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/invitations/%d", w.invitationID)},
+	} {
+		if got := outcome(send(as, r)); got != notFound {
+			t.Errorf("%s %s: got %s, want 404", r.method, r.path, got)
+		}
+	}
+	client.AssertDatabaseHas("project_keys", map[string]any{"id": w.key.ID, "revoked_at": nil})
+}
+
+func send(c *laraveltest.Client, r route) *webtest.Response {
+	switch r.method {
+	case "GET":
+		return c.Get(r.path)
+	case "POST":
+		return c.Post(r.path, r.form)
+	case "PUT":
+		return c.Put(r.path, r.form)
+	default:
+		return c.Delete(r.path)
+	}
+}
+
+func outcome(res *webtest.Response) string {
+	switch {
+	case res.Status == 403:
+		return forbidden
+	case res.Status == 404:
+		return notFound
+	case res.Status >= 300 && res.Status < 400 && strings.HasSuffix(res.Header.Get("Location"), "/login"):
+		return toLogin
+	case res.Status < 400:
+		return ok
+	}
+	return fmt.Sprint(res.Status)
+}

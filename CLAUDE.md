@@ -6,8 +6,9 @@ dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react
 **`docs/architecture.md` è la fonte di tutte le decisioni.** Leggilo prima di lavorare su una nuova
 area; se il codice deve divergere, prima si aggiorna il documento.
 
-Stato: **fase 1A** (percorso dei dati: envelope → evento → issue, senza UI né auth). Poi 1B (account,
-organizzazioni, inviti, 2FA, UI) e 1C (alert, SMTP, deploy). Non anticipare il lavoro delle fasi successive.
+Stato: **fase 1B-1** (account, 2FA, organizzazioni, membri, inviti, progetti e chiavi, layout della
+dashboard). Poi 1B-2 (UI delle issue) e 1C (alert, SMTP, deploy). Non anticipare il lavoro delle fasi
+successive.
 
 ## Layout
 
@@ -39,8 +40,11 @@ docker compose -f deploy/compose.dev.yml up -d --wait
 cd apps/web && laravel migrate     # oppure go run . migrate
 cd apps/web && npm run types:check && npm run check && npm run build
 
-# Progetto e chiave DSN (finché non c'è la UI della 1B)
-cd apps/web && go run . ronda:project:create --org=Acme --project=Shop --platform=laravel [--origins=https://app.example.com]
+# Dashboard: http://localhost:8000 (il primo account registrato è l'admin dell'istanza)
+cd apps/web && laravel dev
+
+# Progetto e chiave DSN da console (stesso codice della UI; --owner serve per un'organizzazione nuova)
+cd apps/web && go run . ronda:project:create --org=Acme --owner=tu@example.com --project=Shop --platform=laravel [--origins=https://app.example.com]
 
 # Ingest (http://127.0.0.1:8090). ronda_ingest nasce NOLOGIN: in sviluppo, una volta,
 #   alter role ronda_ingest login password 'ronda_ingest';
@@ -86,3 +90,17 @@ go run ./apps/ingest/cmd/recorder
 - Niente nuove dipendenze (Go o npm) senza chiedere.
 - Mai committare `.env` o catture non revisionate (`fixtures/_captured/`).
 - Commit in stile Conventional Commits.
+
+## Convenzioni della dashboard (`apps/web`)
+
+- Logica di dominio in `actions/` (usata da handler e comandi); handler sottili in `handlers/<risorsa>`.
+- Policy nel file del modello (`models/organization.go`): `404` (`auth.DenyAsNotFound`) a chi non è membro,
+  `403` a un membro senza ruolo. Le route `/orgs/{organization}` passano dal middleware
+  `middleware.Organization`, che applica `ViewOrganization`; ogni handler che modifica controlla anche la
+  sua ability. I figli si cercano sempre attraverso il padre (`projects.Find`, chiavi per `project_id`).
+- Le azioni sensibili stanno dietro `middleware.RequirePassword` sul server e `ConfirmsPassword` in UI.
+- Ogni nuova route va aggiunta alla matrice di `tests/feature/access_matrix_test.go`.
+- Ogni nuova tabella di telemetria va cancellata anche da `jobs.DeleteProject`.
+- Token e segreti da `crypto/rand`; nel database solo hash (sha256) o valori cifrati (`crypt.Encrypted`).
+- Mai `web.Redirect` verso URL presi dall'input; `web.Back` usa il Referer, che `middleware.SameOriginReferer`
+  accetta solo dallo stesso host.

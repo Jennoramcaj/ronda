@@ -1,9 +1,14 @@
 package feature_test
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"go.laravel.com/config"
 	"go.laravel.com/db"
 
 	"app/database/factories"
@@ -148,9 +153,11 @@ func TestOwnersWithoutTwoFactorCanOnlySetItUpOrLogOut(t *testing.T) {
 	}
 	as := login(client, owner.Email)
 
-	for _, path := range []string{"/", "/settings"} {
+	for _, path := range []string{"/", "/settings", "/orgs/acme/projects", "/orgs/acme/members", "/organizations/create"} {
 		as.Get(path).AssertRedirect("/settings/two-factor")
 	}
+	as.Post("/orgs/acme/projects", form("name", "Shop", "platform", "laravel")).AssertRedirect("/settings/two-factor")
+	client.AssertDatabaseCount("projects", 0)
 	as.Put("/settings/profile", form("name", "New")).AssertRedirect("/settings/two-factor")
 	as.Get("/settings/two-factor").AssertOK().AssertProp("required", true)
 	as.Post("/settings/two-factor", nil).AssertRedirect("/settings/two-factor")
@@ -204,6 +211,26 @@ func TestPasswordResetSaysTheSameForUnknownEmails(t *testing.T) {
 		AssertFlash("status", "If that email has an account, we've sent it a reset link.")
 }
 
+func TestPasswordResetIsThrottledPerIP(t *testing.T) {
+	client := tests.New(t)
+
+	for range 5 {
+		client.Post("/forgot-password", form("email", "someone@example.com")).AssertValid()
+	}
+	client.Post("/forgot-password", form("email", "someone@example.com")).AssertInvalid("email")
+	client.WithIP("203.0.113.9").Post("/forgot-password", form("email", "someone@example.com")).AssertValid()
+
+	for range 5 {
+		client.Post("/reset-password", form("token", "guess", "email", "someone@example.com",
+			"password", strongPassword, "password_confirmation", strongPassword)).AssertInvalid("email")
+	}
+	throttled := client.Post("/reset-password", form("token", "guess", "email", "someone@example.com",
+		"password", strongPassword, "password_confirmation", strongPassword)).Prop[string]("errors.email")
+	if !strings.HasPrefix(throttled, "Too many attempts.") {
+		t.Errorf("sixth reset attempt: %q", throttled)
+	}
+}
+
 func TestChangingThePasswordKeepsThisSessionOnly(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User)
@@ -215,4 +242,55 @@ func TestChangingThePasswordKeepsThisSessionOnly(t *testing.T) {
 	)).AssertRedirect("/settings")
 	laptop.Get("/settings").AssertOK()
 	phone.Get("/settings").AssertRedirect("/login")
+}
+
+// Two registrations in flight at once, on connections of their own: both
+// saw no users, and the unique index on is_admin rejects the second admin as
+// soon as the first commits. RegisterFirstUser turns that violation into
+// ErrRegistrationClosed.
+func TestConcurrentFirstRegistrationsCreateOneAdmin(t *testing.T) {
+	client := tests.New(t)
+	ctx := t.Context()
+	url := config.From(client.Context()).Database.URL
+	first, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// Committed rows outlive the test's transaction: remove them.
+		if _, err := first.Exec(context.Background(), `delete from users where email like 'race-%@example.com'`); err != nil {
+			t.Error(err)
+		}
+		first.Close(context.Background())
+		second.Close(context.Background())
+	})
+
+	register := `insert into users (name, email, password, is_admin) values ('Racer', $1, 'x', true)`
+	tx1, err := first.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx1.Exec(ctx, register, "race-1@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error)
+	go func() {
+		_, err := second.Exec(ctx, register, "race-2@example.com")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("the second insert didn't wait for the first: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := tx1.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !strings.Contains(fmt.Sprint(err), "users_single_admin_unique") {
+		t.Fatalf("second insert: %v, want a violation of users_single_admin_unique", err)
+	}
 }

@@ -4,8 +4,10 @@ Error tracking e performance monitoring self-hosted, con viste in stile Laravel 
 i dati dagli SDK Sentry ufficiali. Un servizio di ingestion in Go puro, una dashboard Laravel Go +
 Inertia + Vue, un database Postgres con TimescaleDB.
 
-**Stato: in sviluppo — fase 1A.** L'ingestion riceve eventi e client report dagli SDK Sentry e li
-raggruppa in issue; non c'è ancora una UI. Non ancora utilizzabile in produzione.
+**Stato: in sviluppo — fase 1B-1.** L'ingestion riceve eventi e client report dagli SDK Sentry e li
+raggruppa in issue. La dashboard ha account con 2FA, organizzazioni, membri, inviti, progetti e chiavi
+DSN; la lista delle issue arriva nella 1B-2, alert ed SMTP nella 1C. Non ancora utilizzabile in
+produzione.
 
 L'architettura e le fasi sono descritte in [`docs/architecture.md`](docs/architecture.md).
 
@@ -22,10 +24,15 @@ cd apps/web
 cp .env.example .env && laravel key:generate
 npm ci
 laravel migrate
-laravel dev
+laravel dev          # http://localhost:8000: il primo account registrato è l'admin dell'istanza
 
-# Progetto e DSN (da apps/web), poi ingest su http://127.0.0.1:8090 (dalla radice)
-go run . ronda:project:create --org=Acme --project=Shop --platform=laravel
+# Le mail (reset della password, inviti) passano dal mailer `log` e partono dalla coda:
+# `laravel dev` avvia anche il worker. Il link d'invito si vede anche nella UI, una volta.
+
+# In alternativa alla UI, progetto e DSN da console (da apps/web; --owner per un'organizzazione nuova)
+go run . ronda:project:create --org=Acme --owner=tu@example.com --project=Shop --platform=laravel
+
+# Ingest su http://127.0.0.1:8090 (dalla radice)
 # una volta: alter role ronda_ingest login password 'ronda_ingest';
 RONDA_DATABASE_URL=postgres://ronda_ingest:ronda_ingest@127.0.0.1:5433/ronda go run ./apps/ingest/cmd/ingest
 
