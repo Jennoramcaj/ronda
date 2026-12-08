@@ -41,13 +41,6 @@ func (u *User) HasTwoFactor() bool {
 	return u.TwoFactorConfirmedAt != nil && u.TwoFactorSecret != nil
 }
 
-// NeedsTwoFactor reports whether the user is an owner or admin of an
-// organization, and so may not work without two-factor authentication.
-func (u *User) NeedsTwoFactor(ctx context.Context) (bool, error) {
-	return db.SelectOne[bool](ctx, `
-		select exists(select 1 from organization_user where user_id = ? and role in ('owner', 'admin'))`, u.ID)
-}
-
 // CreateOrganization lets only the instance admin create organizations.
 func CreateOrganization() auth.Ability[User] {
 	return func(_ context.Context, user *User) error {

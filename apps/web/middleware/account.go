@@ -8,33 +8,7 @@ import (
 	"go.laravel.com/date"
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
-
-	"app/models"
 )
-
-// RequireTwoFactor keeps owners and admins without two-factor
-// authentication on its setup page: routes they still need (setup, logout)
-// opt out with Without.
-type RequireTwoFactor struct{}
-
-func (RequireTwoFactor) Handle(r *web.Request, next web.Next) *web.Response {
-	user := models.CurrentUser(r)
-	if user == nil || user.HasTwoFactor() {
-		return next(r)
-	}
-	needs, err := user.NeedsTwoFactor(r)
-	if err != nil {
-		return web.Fail(err)
-	}
-	if !needs {
-		return next(r)
-	}
-	if r.ExpectsJSON() {
-		return web.Abort(http.StatusForbidden)
-	}
-	inertia.Flash(r, "status", "Owners and admins need two-factor authentication. Set it up to continue.")
-	return web.RedirectRoute("two-factor.show")
-}
 
 // PasswordConfirmation is how long a confirmed password unlocks sensitive actions.
 const PasswordConfirmation = 15 * time.Minute

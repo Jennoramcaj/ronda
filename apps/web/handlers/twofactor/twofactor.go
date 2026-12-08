@@ -16,11 +16,7 @@ import (
 // the secret for manual entry: the only page that ever carries the secret.
 func Show(r *web.Request) *web.Response {
 	user := models.CurrentUser(r)
-	required, err := user.NeedsTwoFactor(r)
-	if err != nil {
-		return web.Fail(err)
-	}
-	props := inertia.Props{"enabled": user.HasTwoFactor(), "required": required}
+	props := inertia.Props{"enabled": user.HasTwoFactor()}
 	if !user.HasTwoFactor() && user.TwoFactorSecret != nil {
 		secret := user.TwoFactorSecret.Value
 		qr, err := actions.TwoFactorQR(config.From(r).App.Name, user.Email, secret)
@@ -70,17 +66,9 @@ func Update(r *web.Request) *web.Response {
 	return web.RedirectRoute("two-factor.show")
 }
 
-// Destroy turns two-factor authentication off, for users who may work without it.
+// Destroy turns two-factor authentication off.
 func Destroy(r *web.Request) *web.Response {
-	user := models.CurrentUser(r)
-	required, err := user.NeedsTwoFactor(r)
-	if err != nil {
-		return web.Fail(err)
-	}
-	if required {
-		return web.Invalid("two_factor", "Owners and admins can't turn off two-factor authentication.")
-	}
-	if err := actions.DisableTwoFactor(r, user); err != nil {
+	if err := actions.DisableTwoFactor(r, models.CurrentUser(r)); err != nil {
 		return web.Fail(err)
 	}
 	inertia.Flash(r, "status", "Two-factor authentication is off.")

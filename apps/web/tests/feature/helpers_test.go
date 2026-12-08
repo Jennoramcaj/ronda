@@ -52,13 +52,10 @@ func reload(t *testing.T, client *laraveltest.Client, id int64) models.User {
 	return user
 }
 
-// member creates a user with role in org; owners and admins get 2FA, as they must.
+// member creates a user with role in org.
 func member(t *testing.T, client *laraveltest.Client, org *models.Organization, role models.Role) models.User {
 	t.Helper()
 	user := client.Create(factories.User)
-	if role == models.Owner || role == models.Admin {
-		withTwoFactor(t, client, &user)
-	}
 	addMember(t, client, org, &user, role)
 	return reload(t, client, user.ID)
 }

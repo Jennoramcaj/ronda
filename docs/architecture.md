@@ -315,9 +315,9 @@ riparte da dove era arrivato.
     contatore uguale o precedente, quindi lo stesso codice non vale due volte;
   - 10 codici di recupero mostrati una volta e salvati come sha256 (`jsonb`), a uso singolo;
   - QR in PNG generato lato server con `rsc.io/qr`, più il segreto in chiaro per l'inserimento manuale;
-  - obbligatoria per chi è owner o admin di almeno un'organizzazione: finché non la configura, un
-    middleware gli permette solo la configurazione della 2FA e il logout. Vale anche per chi viene
-    promosso, dalla sua richiesta successiva. Chi è owner o admin non può disattivarla.
+  - facoltativa per tutti, ruolo compreso: ciascuno la attiva e la disattiva dalle impostazioni
+    (disattivarla vuole la password confermata di recente). Un tempo era obbligatoria per owner e
+    admin; l'obbligo è stato tolto per scelta del progetto.
 - **Login:** `auth.Validate` sulla password; con la 2FA attiva l'id dell'utente va in sessione per
   5 minuti, poi `auth.Login` dopo il codice. Stesso messaggio d'errore per email inesistente e password
   sbagliata.

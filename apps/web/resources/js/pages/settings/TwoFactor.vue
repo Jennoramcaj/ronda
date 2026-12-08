@@ -10,7 +10,6 @@ import TextField from '@/components/TextField.vue';
 
 const props = defineProps<{
     enabled: boolean;
-    required: boolean;
     setup?: { qr: string; secret: string };
     recoveryCodesLeft?: number;
 }>();
@@ -38,9 +37,7 @@ function disable() {
         :description="
             enabled
                 ? 'On: logging in asks for a code from your authenticator app.'
-                : required
-                  ? 'Required: you are an owner or admin of an organization.'
-                  : 'Off: protect your account with a code from an authenticator app.'
+                : 'Off: protect your account with a code from an authenticator app.'
         "
     >
         <div v-if="recoveryCodes?.length" class="mb-6 flex flex-col gap-2">
@@ -57,7 +54,7 @@ function disable() {
             <ConfirmsPassword v-slot="{ confirm }">
                 <div class="flex flex-wrap gap-2">
                     <Button variant="secondary" @click="confirm(regenerate)">New recovery codes</Button>
-                    <Button v-if="!required" variant="danger" @click="confirm(disable)">Turn off</Button>
+                    <Button variant="danger" @click="confirm(disable)">Turn off</Button>
                 </div>
             </ConfirmsPassword>
             <p v-if="page.props.errors?.two_factor" class="text-sm text-red-600">{{ page.props.errors.two_factor }}</p>

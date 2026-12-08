@@ -44,9 +44,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/reset-password", passwordresets.Store)
 	})
 
-	route.Middleware(auth.Authenticate{}, middleware.RequireTwoFactor{}).Group(func(route *routing.Router) {
+	route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 		route.Get("/", home.Show).Name("home")
-		route.Post("/logout", sessions.Destroy).Name("logout").Without(middleware.RequireTwoFactor{})
+		route.Post("/logout", sessions.Destroy).Name("logout")
 
 		route.Get("/confirm-password", passwordconfirmations.Create).Name("password.confirm")
 		route.Post("/confirm-password", passwordconfirmations.Store)
@@ -56,10 +56,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Put("/settings/password", passwords.Update)
 		route.Delete("/settings/sessions", othersessions.Destroy)
 
-		twoFactor := route.Without(middleware.RequireTwoFactor{})
-		twoFactor.Get("/settings/two-factor", twofactor.Show).Name("two-factor.show")
-		twoFactor.Post("/settings/two-factor", twofactor.Store)
-		twoFactor.Put("/settings/two-factor", twofactor.Update)
+		route.Get("/settings/two-factor", twofactor.Show).Name("two-factor.show")
+		route.Post("/settings/two-factor", twofactor.Store)
+		route.Put("/settings/two-factor", twofactor.Update)
 
 		sensitive := route.Middleware(middleware.RequirePassword{})
 		sensitive.Delete("/settings/two-factor", twofactor.Destroy)
@@ -92,7 +91,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 	})
 
 	route.Get("/invitations/{token}", invitationlinks.Show).Name("invitations.show")
-	route.Post("/invitations/{token}", invitationlinks.Store).Middleware(middleware.RequireTwoFactor{})
+	route.Post("/invitations/{token}", invitationlinks.Store)
 
 	route.Fallback(func(*web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)

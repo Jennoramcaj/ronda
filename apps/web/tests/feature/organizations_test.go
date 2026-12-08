@@ -26,12 +26,11 @@ func TestOnlyTheInstanceAdminCreatesOrganizations(t *testing.T) {
 	client.ActingAs(&other).Post("/organizations", form("name", "Evil")).AssertForbidden()
 
 	client.ActingAs(&admin).Post("/organizations", form("name", "Acme Inc")).AssertRedirect("/orgs/acme-inc/projects/create")
-	client.ActingAs(&admin).Get("/orgs/acme-inc").AssertRedirect("/settings/two-factor")
+	client.ActingAs(&admin).Get("/orgs/acme-inc").AssertRedirect("/orgs/acme-inc/projects")
 	client.AssertDatabaseHas("organizations", db.Values{"slug": "acme-inc"})
 	client.AssertDatabaseHas("organization_user", db.Values{"user_id": admin.ID, "role": "owner"})
 
 	// Slugs stay unique.
-	withTwoFactor(t, client, &admin)
 	client.ActingAs(&admin).Post("/organizations", form("name", "Acme  Inc!")).AssertRedirect("/orgs/acme-inc-2/projects/create")
 }
 
@@ -69,18 +68,6 @@ func TestRolesChangeOnlyByOwnersAndKeepAnOwner(t *testing.T) {
 	// The last owner can't step down.
 	as.Put(fmt.Sprintf("/orgs/acme/members/%d", owner.ID), form("role", "member")).AssertInvalid("member")
 	client.AssertDatabaseHas("organization_user", db.Values{"user_id": owner.ID, "role": "owner"})
-}
-
-func TestPromotedMembersMustSetUpTwoFactor(t *testing.T) {
-	client := tests.New(t)
-	org := organization(t, client, "Acme")
-	owner := member(t, client, &org, models.Owner)
-	user := member(t, client, &org, models.Member)
-	other := login(client.NewBrowser(), user.Email)
-	other.Get("/orgs/acme/members").AssertOK()
-
-	confirmed(client, &owner).Put(fmt.Sprintf("/orgs/acme/members/%d", user.ID), form("role", "admin"))
-	other.Get("/orgs/acme/members").AssertRedirect("/settings/two-factor")
 }
 
 func TestRemovingMembers(t *testing.T) {

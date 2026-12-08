@@ -13,7 +13,6 @@ import (
 
 	"app/database/factories"
 	"app/handlers/sessions"
-	"app/models"
 	"app/tests"
 )
 
@@ -144,31 +143,6 @@ func TestTheTwoFactorChallengeIsThrottled(t *testing.T) {
 	client.Post("/two-factor-challenge", form("code", codeAt(t, secret, client, 0))).AssertInvalid("code").AssertGuest()
 }
 
-func TestOwnersWithoutTwoFactorCanOnlySetItUpOrLogOut(t *testing.T) {
-	client := tests.New(t)
-	org := organization(t, client, "Acme")
-	owner := client.Create(factories.User)
-	if _, err := db.Exec(client.Context(), `insert into organization_user (organization_id, user_id, role) values (?, ?, 'owner')`, org.ID, owner.ID); err != nil {
-		t.Fatal(err)
-	}
-	as := login(client, owner.Email)
-
-	for _, path := range []string{"/", "/settings", "/orgs/acme/projects", "/orgs/acme/members", "/organizations/create"} {
-		as.Get(path).AssertRedirect("/settings/two-factor")
-	}
-	as.Post("/orgs/acme/projects", form("name", "Shop", "platform", "laravel")).AssertRedirect("/settings/two-factor")
-	client.AssertDatabaseCount("projects", 0)
-	as.Put("/settings/profile", form("name", "New")).AssertRedirect("/settings/two-factor")
-	as.Get("/settings/two-factor").AssertOK().AssertProp("required", true)
-	as.Post("/settings/two-factor", nil).AssertRedirect("/settings/two-factor")
-	page := as.Get("/settings/two-factor").AssertOK().AssertPropMissing("auth.user.two_factor_secret")
-	secret := page.Prop[string]("setup.secret")
-	as.Put("/settings/two-factor", form("code", "000000")).AssertInvalid("code")
-	as.Put("/settings/two-factor", form("code", codeAt(t, secret, client, 0))).AssertRedirect("/settings/two-factor")
-	as.Get("/settings").AssertOK()
-	client.Post("/logout", nil).AssertRedirect("/login")
-}
-
 func TestSensitiveActionsNeedARecentPassword(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User)
@@ -188,17 +162,6 @@ func TestSensitiveActionsNeedARecentPassword(t *testing.T) {
 	as.Post("/confirm-password", form("password", "password"))
 	as.Delete("/settings/two-factor").AssertRedirect("/settings/two-factor")
 	client.AssertDatabaseHas("users", db.Values{"id": user.ID, "two_factor_secret": nil})
-}
-
-func TestOwnersAndAdminsCannotTurnTwoFactorOff(t *testing.T) {
-	client := tests.New(t)
-	org := organization(t, client, "Acme")
-	admin := member(t, client, &org, models.Admin)
-	as := client.ActingAs(&admin)
-
-	as.Post("/confirm-password", form("password", "password"))
-	as.Delete("/settings/two-factor").AssertInvalid("two_factor")
-	client.AssertDatabaseMissing("users", db.Values{"id": admin.ID, "two_factor_confirmed_at": nil})
 }
 
 func TestPasswordResetSaysTheSameForUnknownEmails(t *testing.T) {
