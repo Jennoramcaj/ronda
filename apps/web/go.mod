@@ -7,6 +7,7 @@ ignore ./node_modules
 require (
 	github.com/jackc/pgx/v5 v5.12.0
 	go.laravel.com v0.2.0
+	rsc.io/qr v0.2.0
 )
 
 require (

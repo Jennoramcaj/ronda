@@ -7,6 +7,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/inertia"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"app/commands"
@@ -15,6 +16,7 @@ import (
 	"app/database/seeders"
 	"app/jobs"
 	"app/listeners"
+	"app/middleware"
 	"app/models"
 	"app/resources"
 	"app/routes"
@@ -33,11 +35,13 @@ func Options() laravel.Options {
 			m.Web.Append(auth.Session[models.User]{})
 
 			m.Web.Append(inertia.Middleware{
-				Share:     share,
-				ErrorPage: "Error",
+				Share:          share,
+				ErrorPage:      "Error",
+				EncryptHistory: true,
 			})
 		},
-		Views: resources.Views,
+		Views:    resources.Views,
+		Password: rule.Password.Min(12),
 
 		Drivers:    []db.Driver{postgres.Driver},
 		Migrations: migrations.All,
@@ -54,8 +58,24 @@ func Options() laravel.Options {
 }
 
 func share(r *web.Request) (inertia.Props, error) {
-	return inertia.Props{
-		"name":   config.From(r).App.Name,
-		"status": r.Session().Get("status"),
-	}, nil
+	props := inertia.Props{
+		"name":      config.From(r).App.Name,
+		"status":    r.Session().Get("status"),
+		"auth.user": nil,
+	}
+	user := models.CurrentUser(r)
+	if user == nil {
+		return props, nil
+	}
+	props["auth.user"] = map[string]any{
+		"id":        user.ID,
+		"name":      user.Name,
+		"email":     user.Email,
+		"isAdmin":   user.IsAdmin,
+		"twoFactor": user.HasTwoFactor(),
+	}
+	if until := middleware.PasswordConfirmedUntil(r); !until.IsZero() {
+		props["auth.passwordConfirmedUntil"] = until.UnixMilli()
+	}
+	return props, nil
 }

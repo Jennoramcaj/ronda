@@ -6,8 +6,8 @@ import (
 	"app/tests"
 )
 
-func TestTheHomePageRenders(t *testing.T) {
+func TestGuestsAreSentToTheLoginPage(t *testing.T) {
 	client := tests.New(t)
 
-	client.Get("/").AssertOK().AssertInertia("Home")
+	client.Get("/").AssertRedirect("/login")
 }
