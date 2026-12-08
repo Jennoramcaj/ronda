@@ -1,6 +1,8 @@
 package bootstrap
 
 import (
+	"log/slog"
+
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
@@ -21,6 +23,7 @@ import (
 	"app/resources"
 	"app/routes"
 	"app/services"
+	"app/support/smtp"
 )
 
 func Options() laravel.Options {
@@ -60,7 +63,27 @@ func Options() laravel.Options {
 		Jobs:      jobs.All,
 
 		Services: laravel.BuildServices(services.New),
+		Register: register,
 	}
+}
+
+// register adds the smtp mailer (docs/architecture.md, "Mail"), refusing to
+// start with a plaintext connection to a remote server, and warns when
+// production would write mail, reset and invitation links included, to the log.
+func register(app *laravel.Registrar) error {
+	env := app.Env()
+	mailer := env.String("MAIL_MAILER", "log")
+	if mailer == "smtp" {
+		transport := smtp.FromEnv(env)
+		if err := transport.Check(); err != nil {
+			return err
+		}
+		app.Mailer("smtp", transport)
+	}
+	if mailer == "log" && env.String("APP_ENV", "") == "production" {
+		slog.Warn("MAIL_MAILER is log in production: emails, with their password reset and invitation links, are written to the log instead of being sent. Set MAIL_MAILER=smtp.")
+	}
+	return nil
 }
 
 func share(r *web.Request) (inertia.Props, error) {

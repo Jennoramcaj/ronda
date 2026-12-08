@@ -1,0 +1,5 @@
+{{template "mail::layout" .}}
+
+{{define "footer"}}{{template "mail::footer" (render "ronda-footer" .)}}{{end}}
+
+{{define "ronda-footer"}}Sent by {{config.App.Name}} · <a href="{{url "/settings"}}">Account settings</a>{{end}}

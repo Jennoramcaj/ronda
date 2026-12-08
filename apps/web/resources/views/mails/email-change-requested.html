@@ -1,0 +1,7 @@
+{{template "mails.base" .}}
+
+{{define "content"}}
+<h1>Your email address is changing</h1>
+<p>Hi {{.Name}}, someone asked to move your Ronda account from this address to {{.NewEmail}}.</p>
+<p>The change happens only when the link sent to the new address is opened. If it wasn't you, log in, change your password and log out of your other devices from your account settings.</p>
+{{end}}

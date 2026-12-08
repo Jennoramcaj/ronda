@@ -1,4 +1,4 @@
-# Development database only. Production compose for Coolify comes later.
+# Development services only: database and a local mail catcher. Production compose for Coolify comes later.
 name: ronda-dev
 
 services:
@@ -14,6 +14,18 @@ services:
       - pgdata:/home/postgres/pgdata
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d ronda"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Catches every email sent with MAIL_MAILER=smtp; UI on http://127.0.0.1:8025.
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
       interval: 5s
       timeout: 5s
       retries: 10

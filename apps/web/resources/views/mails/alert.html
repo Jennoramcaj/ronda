@@ -1,0 +1,35 @@
+{{template "mails.base" .}}
+
+{{define "content"}}
+{{if .Test}}
+<h1>Test notification</h1>
+<p>This is a test of the "{{.Channel}}" alert channel of {{.Organization}}. Alerts about new issues and regressions will look like this.</p>
+{{else if .Summary}}
+<h1>{{.Headline}}</h1>
+<p>{{.Organization}} · {{.Project}}</p>
+{{template "mail::table" (render "alert-issues" .)}}
+{{if .More}}<p>And {{.More}} more.</p>{{end}}
+{{template "mail::button" (dict "Label" "Open the issues" "URL" .ProjectURL)}}
+{{else}}
+<h1>{{.Headline}}</h1>
+<p>{{.Organization}} · {{.Project}}</p>
+{{range .Issues}}
+{{template "mail::panel" (render "alert-issue" .)}}
+{{end}}
+{{if eq (len .Issues) 1}}{{template "mail::button" (dict "Label" "Open the issue" "URL" (index .Issues 0).URL)}}{{end}}
+{{end}}
+{{end}}
+
+{{define "alert-issue"}}
+<strong>{{if eq .Kind "regressed"}}Regression{{else}}New issue{{end}}: {{.Title}}</strong><br>
+{{if .Culprit}}{{.Culprit}}<br>{{end}}
+{{.Level}} · {{.TimesSeen}} {{if eq .TimesSeen 1}}event{{else}}events{{end}}{{if .Environments}} · {{.Environments}}{{end}}<br>
+<a href="{{.URL}}">{{.URL}}</a>
+{{end}}
+
+{{define "alert-issues"}}
+<table>
+<tr><th>Issue</th><th>Events</th></tr>
+{{range .Issues}}<tr><td>{{if eq .Kind "regressed"}}Regression: {{end}}<a href="{{.URL}}">{{.Title}}</a>{{if .Environments}}<br>{{.Environments}}{{end}}</td><td>{{.TimesSeen}}</td></tr>{{end}}
+</table>
+{{end}}

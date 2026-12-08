@@ -2,15 +2,18 @@
 package resetlinks
 
 import (
+	"context"
 	"errors"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/inertia"
+	"go.laravel.com/mail"
 	"go.laravel.com/rate"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"app/mails"
 	"app/models"
 )
 
@@ -40,7 +43,10 @@ func Store(r *web.Request) *web.Response {
 		}
 		return web.Fail(err)
 	}
-	if err := auth.SendResetLink[models.User](r, form.Email); err != nil {
+	err = auth.SendResetLinkWith(r, form.Email, func(ctx context.Context, user *models.User, link string) error {
+		return mail.To(user).Queue(ctx, mails.ResetPassword{Name: user.Name, Link: link, Minutes: 60})
+	})
+	if err != nil {
 		return web.Fail(err)
 	}
 	inertia.Flash(r, "status", Sent)

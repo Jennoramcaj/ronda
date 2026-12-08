@@ -1,0 +1,8 @@
+{{template "mails.base" .}}
+
+{{define "content"}}
+<h1>Confirm your new email address</h1>
+<p>Hi {{.Name}}, open this link to use {{.Email}} for your Ronda account.</p>
+{{template "mail::button" (dict "Label" "Confirm the new address" "URL" (route "email-changes.show" "token" .Token))}}
+<p>The link works once, while you are logged in, and expires in 60 minutes. If you didn't ask for this change, ignore this email.</p>
+{{end}}
