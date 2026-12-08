@@ -130,3 +130,32 @@ export interface HistoryEntry {
     data: { assignee_id: number | null; assignee_name: string | null } | null;
     created_at: string;
 }
+
+export type DeliveryStatus = 'pending' | 'sent' | 'failed';
+
+export interface Delivery {
+    id: number;
+    test: boolean;
+    status: DeliveryStatus;
+    attempts: number;
+    last_error: string | null;
+    created_at: string;
+    sent_at: string | null;
+    project: string | null;
+}
+
+export interface AlertChannel {
+    id: number;
+    name: string;
+    type: 'email' | 'webhook';
+    roles: string[] | null;
+    format: '' | 'generic' | 'slack' | 'discord';
+    url: string;
+    deliveries: Delivery[];
+}
+
+export const deliveryTones: Record<DeliveryStatus, 'gray' | 'green' | 'red'> = {
+    pending: 'gray',
+    sent: 'green',
+    failed: 'red',
+};

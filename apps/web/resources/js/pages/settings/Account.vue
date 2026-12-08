@@ -1,12 +1,33 @@
 <script setup lang="ts">
-import { Form, Head, usePage } from '@inertiajs/vue3';
+import { Form, Head, router, usePage } from '@inertiajs/vue3';
+import { computed, ref } from 'vue';
 
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
+import ConfirmsPassword from '@/components/ConfirmsPassword.vue';
 import SettingsNav from '@/components/SettingsNav.vue';
 import TextField from '@/components/TextField.vue';
 
+defineProps<{
+    alertMutes: { organization_id: number; name: string; muted: boolean }[];
+    pendingEmail: { email: string; expires_at: string } | null;
+}>();
+
 const page = usePage();
+const errors = computed(() => page.props.errors ?? {});
+const newEmail = ref('');
+
+function changeEmail() {
+    router.put(
+        '/settings/email',
+        { email: newEmail.value },
+        { preserveScroll: true, onSuccess: () => (newEmail.value = '') },
+    );
+}
+
+function mute(organizationId: number, muted: boolean) {
+    router.put('/settings/notifications', { organization_id: organizationId, muted }, { preserveScroll: true });
+}
 </script>
 
 <template>
@@ -14,7 +35,7 @@ const page = usePage();
     <h1 class="text-xl font-semibold">Settings</h1>
     <SettingsNav />
 
-    <Card title="Profile" description="Changing your email address arrives with email delivery.">
+    <Card title="Profile">
         <Form
             action="/settings/profile"
             method="put"
@@ -32,6 +53,42 @@ const page = usePage();
             <TextField label="Email" name="email_display" :default-value="page.props.auth.user?.email" readonly />
             <div><Button type="submit" :disabled="processing">Save</Button></div>
         </Form>
+    </Card>
+
+    <Card title="Email address" description="We send a link to the new address; the change happens when you open it.">
+        <p v-if="pendingEmail" class="mb-4 text-sm">
+            Waiting for confirmation from <span class="font-medium">{{ pendingEmail.email }}</span>, until
+            {{ new Date(pendingEmail.expires_at).toLocaleTimeString() }}.
+        </p>
+        <ConfirmsPassword v-slot="{ confirm }">
+            <form class="flex max-w-md flex-col gap-4" @submit.prevent="confirm(changeEmail)">
+                <TextField
+                    v-model="newEmail"
+                    label="New email"
+                    name="email"
+                    type="email"
+                    autocomplete="email"
+                    :error="errors.email"
+                    required
+                />
+                <div><Button type="submit">Send the link</Button></div>
+            </form>
+        </ConfirmsPassword>
+    </Card>
+
+    <Card
+        title="Alert emails"
+        description="Mute an organization to stop receiving its alert emails. Webhooks are not affected."
+    >
+        <ul class="flex flex-col gap-2 text-sm">
+            <li v-for="m in alertMutes" :key="m.organization_id">
+                <label class="flex items-center gap-2">
+                    <input type="checkbox" :checked="!m.muted" @change="mute(m.organization_id, !m.muted)" />
+                    Receive alerts from {{ m.name }}
+                </label>
+            </li>
+            <li v-if="!alertMutes.length" class="text-gray-600 dark:text-gray-400">You're not in any organization.</li>
+        </ul>
     </Card>
 
     <Card title="Password" description="Changing it logs you out on your other devices.">

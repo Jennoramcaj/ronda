@@ -8,6 +8,12 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/alertchannels"
+	"app/handlers/alertmutes"
+	"app/handlers/alertrules"
+	"app/handlers/channelsecrets"
+	"app/handlers/channeltests"
+	"app/handlers/emailchanges"
 	"app/handlers/home"
 	"app/handlers/invitationlinks"
 	"app/handlers/invitations"
@@ -59,6 +65,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Put("/settings/profile", settings.Update)
 		route.Put("/settings/password", passwords.Update)
 		route.Delete("/settings/sessions", othersessions.Destroy)
+		route.Put("/settings/notifications", alertmutes.Update)
+		route.Put("/settings/email", emailchanges.Store).Middleware(middleware.RequirePassword{})
+		route.Get("/email-changes/{token}", emailchanges.Show).Name("email-changes.show")
 
 		route.Get("/settings/two-factor", twofactor.Show).Name("two-factor.show")
 		route.Post("/settings/two-factor", twofactor.Store)
@@ -83,6 +92,13 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Post("/invitations", invitations.Store)
 		org.Delete("/invitations/{invitation}", invitations.Destroy)
 
+		org.Get("/alerts", alertchannels.Index).Name("alerts.index")
+		org.Post("/alerts/channels", alertchannels.Store)
+		org.Put("/alerts/channels/{channel}", alertchannels.Update)
+		org.Delete("/alerts/channels/{channel}", alertchannels.Destroy)
+		org.Post("/alerts/channels/{channel}/secret", channelsecrets.Store)
+		org.Post("/alerts/channels/{channel}/tests", channeltests.Store)
+
 		org.Get("/projects", projects.Index).Name("projects.index")
 		org.Get("/projects/create", projects.Create).Name("projects.create")
 		org.Post("/projects", projects.Store)
@@ -94,6 +110,10 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Get("/projects/{project}/issues/{issue}", issues.Show).Name("issues.show")
 		org.Get("/projects/{project}/issues/{issue}/events/{event}", issueevents.Show).Name("issues.events.show")
 		org.Put("/projects/{project}/issues/{issue}/assignee", issueassignees.Update)
+		org.Get("/projects/{project}/alerts", alertrules.Index).Name("alertrules.index")
+		org.Post("/projects/{project}/alerts", alertrules.Store)
+		org.Put("/projects/{project}/alerts/{rule}", alertrules.Update)
+		org.Delete("/projects/{project}/alerts/{rule}", alertrules.Destroy)
 		org.Post("/projects/{project}/keys", projectkeys.Store)
 		org.Delete("/projects/{project}/keys/{key}", projectkeys.Destroy).Middleware(middleware.RequirePassword{})
 	})

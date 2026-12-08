@@ -7,6 +7,7 @@ const org = computed(() => page.props.organization!);
 const links = computed(() => [
     { href: `/orgs/${org.value.slug}/projects`, label: 'Projects' },
     { href: `/orgs/${org.value.slug}/members`, label: 'Members' },
+    { href: `/orgs/${org.value.slug}/alerts`, label: 'Alerts' },
     { href: `/orgs/${org.value.slug}/settings`, label: 'Settings' },
 ]);
 </script>

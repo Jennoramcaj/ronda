@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/models"
 )
 
@@ -21,7 +22,16 @@ func (f *Profile) Rules() validation.Rules {
 }
 
 func Edit(r *web.Request) *web.Response {
-	return inertia.Render("settings/Account")
+	user := models.CurrentUser(r)
+	mutes, err := actions.AlertMutes(r, user.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+	pending, err := actions.PendingEmailChange(r, user.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+	return inertia.Render("settings/Account", inertia.Props{"alertMutes": mutes, "pendingEmail": pending})
 }
 
 func Update(r *web.Request) *web.Response {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Form, Head, router, usePage } from '@inertiajs/vue3';
+import { Form, Head, Link, router, usePage } from '@inertiajs/vue3';
 import { computed, ref } from 'vue';
 
 import Badge from '@/components/Badge.vue';
@@ -45,7 +45,12 @@ function destroy() {
 
 <template>
     <Head :title="`${project.name} settings`" />
-    <h1 class="text-xl font-semibold">{{ project.name }} settings</h1>
+    <div class="flex items-center justify-between">
+        <h1 class="text-xl font-semibold">{{ project.name }} settings</h1>
+        <Link :href="`/orgs/${page.props.organization!.slug}/projects/${project.slug}/alerts`" class="text-sm underline"
+            >Alert rules</Link
+        >
+    </div>
 
     <Card v-if="canManage" title="Project">
         <Form :action="base" method="put" class="flex max-w-xl flex-col gap-4" v-slot="{ errors, processing }">

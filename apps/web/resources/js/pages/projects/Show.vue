@@ -112,7 +112,10 @@ const environmentOptions = computed(() => [
         <h1 class="flex items-center gap-2 text-xl font-semibold">
             {{ project.name }} <Badge>{{ project.platform }}</Badge>
         </h1>
-        <Link :href="`${base}/settings`" class="text-sm underline">Settings</Link>
+        <span class="flex gap-4 text-sm">
+            <Link :href="`${base}/alerts`" class="underline">Alerts</Link>
+            <Link :href="`${base}/settings`" class="underline">Settings</Link>
+        </span>
     </div>
 
     <template v-if="!started">

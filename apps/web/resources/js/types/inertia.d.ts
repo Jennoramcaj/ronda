@@ -42,6 +42,7 @@ declare module '@inertiajs/core' {
             recoveryCodes?: string[];
             confirmPassword?: boolean;
             invitationLink?: string;
+            webhookSecret?: string;
         };
     }
 }
