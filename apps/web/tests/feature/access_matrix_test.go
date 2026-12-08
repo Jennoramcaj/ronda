@@ -24,6 +24,7 @@ type world struct {
 	key          models.ProjectKey
 	invitationID int64
 	betaProject  models.Project
+	issue        storedEvent
 }
 
 func newWorld(t *testing.T, client *laraveltest.Client) world {
@@ -41,6 +42,8 @@ func newWorld(t *testing.T, client *laraveltest.Client) world {
 	}
 	shop := project(t, client, &acme, "Shop")
 	w.betaProject = project(t, client, &beta, "Api")
+	w.issue = storeEvent(t, client, shop.ID, "php/unhandled", client.Now(), "production")
+	storeEvent(t, client, w.betaProject.ID, "php/unhandled", client.Now(), "production")
 	var err error
 	if w.key, err = actions.CreateKey(client.Context(), &shop, "Default"); err != nil {
 		t.Fatal(err)
@@ -81,6 +84,7 @@ func routes(w world) []route {
 	victim := fmt.Sprintf("/orgs/acme/members/%d", w.victim.ID)
 	key := fmt.Sprintf("/orgs/acme/projects/shop/keys/%d", w.key.ID)
 	invitation := fmt.Sprintf("/orgs/acme/invitations/%d", w.invitationID)
+	issue := fmt.Sprintf("/orgs/acme/projects/shop/issues/%d", w.issue.IssueID)
 	everyone := func(method, path string, f url.Values) route {
 		return route{method, path, f, toLogin, notFound, ok, ok, ok}
 	}
@@ -119,6 +123,11 @@ func routes(w world) []route {
 		admins("DELETE", "/orgs/acme/projects/shop", nil),
 		admins("POST", "/orgs/acme/projects/shop/keys", form("label", "New")),
 		admins("DELETE", key, nil),
+
+		everyone("PUT", "/orgs/acme/projects/shop/issues", form("ids[]", fmt.Sprint(w.issue.IssueID), "status", "resolved")),
+		everyone("GET", issue, nil),
+		everyone("GET", issue+"/events/"+w.issue.EventID, nil),
+		everyone("PUT", issue+"/assignee", form("assignee_id", fmt.Sprint(w.victim.ID))),
 	}
 }
 
@@ -160,12 +169,17 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/members/%d", w.victim.ID)},
 		{method: "PUT", path: fmt.Sprintf("/orgs/beta/members/%d", w.victim.ID), form: form("role", "owner")},
 		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/invitations/%d", w.invitationID)},
+		{method: "GET", path: fmt.Sprintf("/orgs/beta/projects/api/issues/%d", w.issue.IssueID)},
+		{method: "GET", path: fmt.Sprintf("/orgs/beta/projects/api/issues/%d/events/%s", w.issue.IssueID, w.issue.EventID)},
+		{method: "PUT", path: "/orgs/beta/projects/api/issues", form: form("ids[]", fmt.Sprint(w.issue.IssueID), "status", "ignored")},
+		{method: "PUT", path: fmt.Sprintf("/orgs/beta/projects/api/issues/%d/assignee", w.issue.IssueID), form: form("assignee_id", fmt.Sprint(w.actors["outsider"].ID))},
 	} {
 		if got := outcome(send(as, r)); got != notFound {
 			t.Errorf("%s %s: got %s, want 404", r.method, r.path, got)
 		}
 	}
 	client.AssertDatabaseHas("project_keys", map[string]any{"id": w.key.ID, "revoked_at": nil})
+	client.AssertDatabaseHas("issues", map[string]any{"id": w.issue.IssueID, "status": "unresolved", "assignee_id": nil})
 }
 
 func send(c *laraveltest.Client, r route) *webtest.Response {

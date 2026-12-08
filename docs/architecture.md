@@ -479,6 +479,13 @@ e `web`.
   `timescaledb_pre_restore()` e `timescaledb_post_restore()`.
 - Stima delle risorse da verificare: servizi Go nell'ordine delle decine di MB ciascuno; Postgres
   configurato per 512 MB–1 GB.
+- **Build delle immagini (1C).** I moduli si uniscono con `go.work` e nessun `go.mod` ha un
+  `replace`. Il binario di `web` non importa `ronda/telemetry` (lo usano solo i test, per inserire le
+  fixture come farebbe ingest), quindi `cd apps/web && GOWORK=off go build .` basta e il Dockerfile di
+  `web` può usare `apps/web` come contesto. Quello di `ingest` invece importa `ronda/telemetry`: il
+  contesto è la radice e servono `go.work`, `apps/ingest`, `pkg/telemetry` e il `go.mod` di
+  `apps/web` (il workspace lo elenca). Anche i test di `apps/web` vogliono il workspace (verificato
+  in 1B-2 con un contesto ridotto a `go.work`, `apps/web`, `pkg/telemetry` e `apps/ingest/go.mod`).
 
 ## Struttura del repository
 

@@ -2,6 +2,9 @@ package feature_test
 
 import (
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,4 +139,62 @@ func total(points []telemetry.Point) (n int64) {
 		n += p.N
 	}
 	return n
+}
+
+// jsonKeys are the JSON names of a struct's fields.
+func jsonKeys(v any) []string {
+	var keys []string
+	t := reflect.TypeOf(v)
+	for i := range t.NumField() {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name != "-" {
+			keys = append(keys, name)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func keysOf(m map[string]any) []string {
+	keys := slices.Collect(maps.Keys(m))
+	slices.Sort(keys)
+	return keys
+}
+
+// The pages carry the event only as an EventView, and no secrets: no key,
+// DSN, email, fingerprint or payload column.
+func TestIssuePagesCarryOnlyTheirViews(t *testing.T) {
+	client := tests.New(t)
+	org := organization(t, client, "Acme")
+	user := member(t, client, &org, models.Member)
+	colleague := member(t, client, &org, models.Admin)
+	p := project(t, client, &org, "Shop")
+	a := storeEvent(t, client, p.ID, "php/user", client.Now(), "production")
+	as := client.ActingAs(&user)
+
+	page := as.Get(fmt.Sprintf("/orgs/acme/projects/shop/issues/%d", a.IssueID)).AssertOK()
+	if got, want := keysOf(page.Prop[map[string]any]("event")), jsonKeys(telemetry.EventView{}); !slices.Equal(got, want) {
+		t.Errorf("event keys:\n got %v\nwant %v", got, want)
+	}
+	if got, want := keysOf(page.Prop[map[string]any]("issue")), jsonKeys(models.Issue{}); !slices.Equal(got, want) {
+		t.Errorf("issue keys:\n got %v\nwant %v", got, want)
+	}
+	if got := keysOf(page.Prop[map[string]any]("members.0")); !slices.Equal(got, []string{"id", "name"}) {
+		t.Errorf("member keys: %v", got)
+	}
+	if got := keysOf(page.Prop[map[string]any]("project")); !slices.Equal(got, []string{"allowed_origins", "events_per_minute", "id", "name", "platform", "slug"}) {
+		t.Errorf("project keys: %v", got)
+	}
+
+	list := as.Get("/orgs/acme/projects/shop").AssertOK().AssertPropMissing("dsn")
+	if got, want := keysOf(list.Prop[map[string]any]("issues.data.0")), jsonKeys(telemetry.IssueRow{}); !slices.Equal(got, want) {
+		t.Errorf("issue row keys:\n got %v\nwant %v", got, want)
+	}
+	for _, body := range []string{page.Body, list.Body} {
+		for _, secret := range []string{a.Fingerprint, colleague.Email, `"payload"`, "public_key"} {
+			if strings.Contains(body, secret) {
+				t.Errorf("a page contains %q", secret)
+			}
+		}
+	}
 }
