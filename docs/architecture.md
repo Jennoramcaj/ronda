@@ -166,13 +166,15 @@ nella stessa transazione in cui li scrive:
      `first_seen`, `last_seen`, `times_seen` per environment. Environment assente = stringa vuota,
      mostrata come "(none)";
    - una riga in `issue_activity` (outbox, tabella normale) per ogni issue nuova (`new`) e regressione
-     (`regressed`, da resolved a unresolved);
+     (`regressed`, da resolved a unresolved), con gli environment degli eventi del batch che l'hanno
+     prodotta (`environments text[]`, `''` per gli eventi senza environment): servono ai filtri delle
+     regole di alert;
    - upsert dei conteggi dei `client_report` in `client_outcomes`.
    Se la transazione fallisce si ritenta un numero limitato di volte, poi il batch si scarta con un log
    chiaro: mai blocchi infiniti.
 
-Il worker consuma `issue_activity` con `SELECT … FOR UPDATE SKIP LOCKED` (alert dalla fase 1C) e fa
-la manutenzione.
+Il worker consuma `issue_activity` con `SELECT … FOR UPDATE SKIP LOCKED` e ne ricava le consegne
+degli alert (vedi [Alert](#alert-1c-1)), e fa la manutenzione.
 
 **Timestamp.** `ts` è il timestamp dell'evento. Se è più vecchio della retention o più di 1 minuto nel
 futuro, si usa l'orario di ricezione. `received_at` si salva sempre.
@@ -217,7 +219,8 @@ CORS), `project_keys` (chiavi DSN, revocabili), `issues` (fingerprint univoco pe
 parti, stato, first/last seen, conteggio, release, assegnatario, `resolved_at`, `regressed_at`),
 `issue_environments` (per issue ed environment: first/last seen e conteggio), `issue_activity` (outbox
 delle issue nuove e delle regressioni), `issue_history` (le azioni degli utenti su una issue),
-`alert_rules`, `alert_channels`, `releases`, `cron_monitors`, più le tabelle di code e sessioni del
+`alert_channels`, `alert_rules` (con `alert_rule_channel`), `alert_deliveries`, `email_changes`,
+`releases`, `cron_monitors`, più le tabelle di code e sessioni del
 framework.
 
 `issues`, `issue_environments` e `issue_activity` sono tabelle normali ma le scrive l'ingestion, con
@@ -372,6 +375,87 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
 - **Eventi di una issue:** ultimo, primo, precedente e successivo in keyset su `(ts, event_id)`; un
   `event_id` nell'URL deve appartenere a quella issue, altrimenti `404`.
 
+### Worker (1C-1)
+
+- Un solo tipo di processo in background: `queue:work` (in sviluppo lo avvia `laravel dev`). Esegue i
+  job del framework (mail in coda, `jobs.DeleteProject`) e i **tick** degli alert. I tick hanno
+  `When: host.IsWorker()`, quindi girano solo nei worker e mai in `web` (`serve`); la documentazione
+  (`tasks.md` § Choosing where ticks run) lo prevede, quindi non serve uno scheduler separato.
+- Più worker possono girare insieme: ogni tick lavora solo su righe prese con
+  `FOR UPDATE SKIP LOCKED`, quindi due processi non prendono mai la stessa riga.
+- Tick (l'intervallo conta dalla fine del tick precedente, con jitter):
+  | Tick | Ogni | Fa |
+  |---|---|---|
+  | `alerts.outbox` | 10 s | outbox → consegne, al massimo 1.000 righe dell'outbox per tick |
+  | `alerts.deliver` | 10 s | invia le consegne dovute, al massimo 25 per tick e 60 s in tutto |
+  | `alerts.prune` | 1 h | cancella le consegne più vecchie di 30 giorni |
+
+### Alert (1C-1)
+
+- **Canali, per organizzazione** (`alert_channels`, configurazione in `crypt.Encrypted`):
+  - `email`: destinatari per **ruolo** (owner, admin, member), mai indirizzi liberi. I destinatari si
+    risolvono al momento dell'invio, esclusi i membri che hanno silenziato l'organizzazione
+    (`organization_user.alerts_muted`: è un'impostazione della singola appartenenza e sparisce con
+    essa). Un messaggio per destinatario.
+  - `webhook` in formato `generic`, `slack` o `discord`. Il `generic` è JSON firmato:
+    `X-Ronda-Signature: t=<unix>,v1=<hex hmac-sha256 di "t.body">`, con un segreto per canale mostrato
+    una volta e rigenerabile. In UI l'URL è mascherato (schema e host); né URL completo né segreto
+    arrivano nelle props dopo la creazione.
+- **Regole, per progetto** (`alert_rules` + `alert_rule_channel`): trigger (`new`, `regressed`),
+  environment (vuoto = tutti; una regola passa se un environment dell'attività è nella lista),
+  canali dell'organizzazione del progetto, abilitata o no.
+- **Default:** creando un'organizzazione nasce il canale "Owners and admins" (email, owner+admin);
+  creando un progetto nasce la regola "New issues and regressions" verso il primo canale email
+  dell'organizzazione, se esiste. La migrazione fa lo stesso per organizzazioni e progetti esistenti.
+- **Consegna senza la coda del framework:** `alert_deliveries` è insieme coda e registro.
+  - `alerts.outbox`, in una transazione: prende le righe di `issue_activity` con
+    `FOR UPDATE SKIP LOCKED`, applica le regole, crea le consegne `pending` e cancella le righe prese.
+  - `alerts.deliver`: prende una consegna `pending` con `next_attempt_at <= now()` alla volta con
+    `FOR UPDATE SKIP LOCKED` e la invia tenendo il lock, così nessun altro worker la invia due volte.
+  - Retry con backoff 1 min, 5 min, 15 min, 1 h, 6 h; dopo il sesto tentativo `failed`. Un errore
+    permanente va subito in `failed`: risposta 4xx tranne 408 e 429, URL non valido o verso un indirizzo
+    vietato, canale cancellato (`channel_id` diventa `null`), nessun destinatario.
+  - `last_error` è troncato a 500 caratteri e non contiene mai l'URL del webhook (gli errori di
+    `net/http` lo includono: si sostituisce con schema e host).
+  - Una consegna email a più destinatari che fallisce a metà riparte da capo al retry: chi l'aveva
+    già ricevuta la riceve due volte. È accettato in cambio della semplicità.
+- **Raggruppamento:** le attività prese nello stesso tick per lo stesso canale e progetto diventano
+  **una** consegna. Fino a 3 issue il messaggio le elenca; oltre è un riepilogo ("N new issues, M
+  regressions in <progetto>") con le prime 10.
+- **Notifica di prova:** il pulsante "Send test notification" crea una consegna marcata `test` (senza
+  progetto) e la invia subito nella richiesta, senza passare dall'outbox.
+- **Contenuto:** organizzazione, progetto, environment, titolo, culprit, numero di eventi, link alla
+  issue su `APP_URL`. Titolo e culprit vengono dall'SDK, cioè da input ostile:
+  - nelle mail li escapa `html/template`, e non entrano mai negli header (l'oggetto contiene solo
+    il nome del progetto e i conteggi);
+  - in Slack: `&`, `<`, `>` escapati, `"mrkdwn": false`, uno spazio di larghezza zero dopo ogni `@`;
+  - in Discord: markdown escapato con `\`, `allowed_mentions: {"parse": []}`, anteprime dei link
+    disattivate;
+  - nel `generic`: solo dentro stringhe JSON.
+- **Protezione SSRF dei webhook:** il dialer controlla l'IP **risolto**, al momento della connessione
+  (contro il DNS rebinding), e rifiuta loopback, reti private, link-local (metadata cloud compresi),
+  `100.64.0.0/10` (Tailscale), ULA, `0.0.0.0/8`, multicast, broadcast e indirizzi non specificati,
+  anche se scritti come IPv4 in IPv6. Solo `https`, nessun proxy da variabili d'ambiente, nessun
+  redirect (un 3xx è un errore), timeout totale 5 s, risposta letta fino a 64 KB. Eccezioni:
+  `RONDA_WEBHOOK_ALLOW_PRIVATE` e `RONDA_WEBHOOK_ALLOW_HTTP`, false di default. La validazione alla
+  creazione del canale è un aiuto per l'utente, non sostituisce il controllo del dialer.
+
+### Mail (1C-1)
+
+- **SMTP:** mailer `smtp`, transport nostro sopra `github.com/wneessen/go-mail`, registrato con
+  `app.Mailer`. Configurazione: `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`,
+  `MAIL_ENCRYPTION=starttls|tls|none`. `none` è permesso solo verso `localhost`/`127.0.0.1`/`::1`,
+  salvo `MAIL_ALLOW_PLAINTEXT=true`: altrimenti l'avvio fallisce.
+- Con `APP_ENV=production` e mailer `log`, l'avvio scrive un avviso: i link di reset e d'invito
+  finirebbero nei log.
+- Le mail (reset, invito, verifica e notifica del cambio email, alert) hanno un layout comune
+  (`mails.base` sopra `mail::layout`) e testi in inglese; il testo semplice lo genera il framework
+  dalla stessa vista.
+- **Cambio email:** richiede la password confermata di recente. Un link di verifica va al nuovo
+  indirizzo (token di 32 byte salvato come sha256 in `email_changes`, scadenza 60 minuti, uso singolo,
+  si apre da loggati come lo stesso utente) e una notifica al vecchio. Una nuova richiesta annulla le
+  precedenti. L'indirizzo cambia solo all'apertura del link, se nel frattempo nessuno l'ha preso.
+
 ## Funzionalità per fasi
 
 Cinque fasi, ognuna rilasciabile da sola. Alla fine della fase 1 il progetto sostituisce già
@@ -387,7 +471,8 @@ quando il criterio del gate è soddisfatto.
 - 1A: ingestion di `event` e `client_report`, fingerprint, issue e outbox; progetti e chiavi da console.
 - 1B-1: account, 2FA, organizzazioni, membri, inviti, progetti e chiavi, layout della dashboard.
 - 1B-2: UI delle issue.
-- 1C: alert email (SMTP) e webhook su nuove issue e regressioni; deploy su Coolify: da qui sostituisce GlitchTip.
+- 1C-1: alert email (SMTP) e webhook su nuove issue e regressioni, worker, cambio email.
+- 1C-2: immagini Docker e deploy su Coolify: da qui sostituisce GlitchTip.
 - *Gate:* due settimane in produzione sulle proprie app senza eventi persi.
 
 **Fase 2 · Performance**
@@ -454,7 +539,7 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
 - Utenti database separati. `ronda_ingest` lo crea una migrazione come `NOLOGIN` se non esiste;
   password e `LOGIN` si impostano a mano al deploy. I `GRANT` stanno nella stessa migrazione che crea
   ogni tabella: `SELECT` su `projects` e `project_keys`; `INSERT` su `events`, `client_outcomes` e
-  `issue_activity`; `INSERT` e `UPDATE` solo sulle colonne di `issues` e `issue_environments` che
+  `issue_activity` (con gli environment); `INSERT` e `UPDATE` solo sulle colonne di `issues` e `issue_environments` che
   l'upsert tocca (grant per colonna); quanto serve alla tabella di staging temporanea. Nessun
   permesso su `issue_history`. La separazione dei permessi di `web` e
   `worker` (che non deve scrivere sulla telemetria) arriva in fase 1C.
@@ -548,7 +633,7 @@ percorso critico (ingestion) è Go puro.
 - ~~Nome del progetto~~ → **Ronda**.
 - Licenza definitiva: FSL-1.1-ALv2 o AGPL-3.0.
 - ~~Database~~ → risorsa esterna gestita da Coolify, con backup separati.
-- ~~Alert email~~ → il mailer di Laravel Go 0.2 offre solo Resend, SES e `log`: per SMTP serve un
-  transport nostro (fase 1C). Vedi `docs/notes/laravel-go-fase1.md`.
+- ~~Alert email~~ → il mailer di Laravel Go 0.2 offre solo Resend, SES e `log`: SMTP con un
+  transport nostro sopra `go-mail` (fase 1C-1, vedi [Mail](#mail-1c-1)).
 - ~~2FA~~ → Laravel Go non la offre: TOTP scritto con la standard library sopra `crypt.Encrypted` e
   `rate`, QR con `rsc.io/qr` (fase 1B-1, vedi [Account e accesso](#account-e-accesso)).
