@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -128,7 +131,9 @@ func integrationHarnessWith(t *testing.T, url string) (*harness, *pgxpool.Pool, 
 			(1, 1, 'Laravel', 'laravel', 'laravel', '{}'),
 			(2, 1, 'Vue', 'vue', 'javascript', '{http://127.0.0.1:4173}');
 		insert into project_keys (project_id, public_key, label) values
-			(1, '`+keyA+`', 'test'), (2, '`+keyB+`', 'test');`)
+			(1, '`+keyA+`', 'test'), (2, '`+keyB+`', 'test');
+		-- Explicit ids leave the sequences behind: rows created later by apps/web need them ahead.
+		select setval('organizations_id_seq', 100), setval('projects_id_seq', 100);`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -742,5 +747,90 @@ func TestIntegrationFailedBatchLeavesNoEnvironments(t *testing.T) {
 	}
 	if s := query[string](t, admin, `select count(*) || ' ' || (select times_seen from issues) from events`); s != "1 1" {
 		t.Errorf("events and times_seen: %s, want 1 1", s)
+	}
+}
+
+const mailpit = "http://127.0.0.1:8025"
+
+// runWeb runs a command of apps/web against the integration database.
+func runWeb(t *testing.T, env []string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("go", append([]string{"run", "."}, args...)...)
+	cmd.Dir = filepath.Join("..", "..", "..", "web")
+	cmd.Env = append(append(os.Environ(), "DATABASE_URL="+adminURL), env...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+// End to end: a fixture through ingest, its outbox line through the web
+// worker's alert run, and the email through SMTP into Mailpit. Skipped when
+// Mailpit isn't running (docker compose -f deploy/compose.dev.yml up -d).
+func TestIntegrationNewIssueAlertReachesMailpit(t *testing.T) {
+	if res, err := http.Get(mailpit + "/api/v1/info"); err != nil {
+		t.Skip("Mailpit is not running on " + mailpit)
+	} else {
+		res.Body.Close()
+	}
+	h, admin, db, keys := integrationHarness(t)
+	ctx := context.Background()
+	email := fmt.Sprintf("e2e-%d@example.com", time.Now().UnixNano())
+	if _, err := admin.Exec(ctx, `insert into users (name, email, password, created_at, updated_at) values ('E2E', $1, 'x', now(), now())`, email); err != nil {
+		t.Fatal(err)
+	}
+
+	// The organization and project through the dashboard's own code: they get the default channel and rule.
+	out := runWeb(t, nil, "ronda:project:create", "--org=E2E", "--owner="+email, "--project=Shop", "--platform=laravel")
+	dsn := regexp.MustCompile(`http://([0-9a-f]{32})@[^/]+/(\d+)`).FindStringSubmatch(out)
+	if dsn == nil {
+		t.Fatalf("no DSN in:\n%s", out)
+	}
+	project, _ := strconv.ParseInt(dsn[2], 10, 64)
+	if err := keys.Load(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.do(t, request{project: project, key: dsn[1], body: laravelEvent(t, "c8", `"production"`)}).StatusCode; got != 200 {
+		t.Fatalf("status %d", got)
+	}
+	h.buf.Flush(ctx)
+	if n := query[int64](t, admin, `select count(*) from issue_activity`); n != 1 {
+		t.Fatalf("outbox lines: %d", n)
+	}
+
+	runWeb(t, []string{"MAIL_MAILER=smtp", "MAIL_HOST=127.0.0.1", "MAIL_PORT=1025", "MAIL_ENCRYPTION=none", "APP_URL=http://ronda.test"}, "ronda:alerts:run")
+	if s := query[string](t, admin, `select status || ' ' || attempts from alert_deliveries`); s != "sent 1" {
+		t.Fatalf("delivery: %s", s)
+	}
+
+	var found struct {
+		Messages []struct {
+			ID      string `json:"ID"`
+			Subject string `json:"Subject"`
+		} `json:"messages"`
+	}
+	res, err := http.Get(mailpit + "/api/v1/search?query=" + url.QueryEscape("to:"+email))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if err := json.NewDecoder(res.Body).Decode(&found); err != nil || len(found.Messages) != 1 {
+		t.Fatalf("Mailpit messages to %s: %+v, %v", email, found, err)
+	}
+	if found.Messages[0].Subject != "[Ronda] New issue in Shop" {
+		t.Errorf("subject = %q", found.Messages[0].Subject)
+	}
+	var message struct{ Text string }
+	res, err = http.Get(mailpit + "/api/v1/message/" + found.Messages[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	json.NewDecoder(res.Body).Decode(&message)
+	for _, want := range []string{"RuntimeException: Sandbox unhandled exception", "http://ronda.test/orgs/e2e/projects/shop/issues/", "production"} {
+		if !strings.Contains(message.Text, want) {
+			t.Errorf("the email doesn't contain %q:\n%s", want, message.Text)
+		}
 	}
 }

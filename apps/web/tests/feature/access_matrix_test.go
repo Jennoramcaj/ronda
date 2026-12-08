@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/mailtest"
+	"go.laravel.com/model"
 	"go.laravel.com/queuetest"
 	"go.laravel.com/webtest"
 
@@ -25,6 +27,9 @@ type world struct {
 	invitationID int64
 	betaProject  models.Project
 	issue        storedEvent
+	mailChannel  models.AlertChannel
+	hookChannel  models.AlertChannel
+	rule         models.AlertRule
 }
 
 func newWorld(t *testing.T, client *laraveltest.Client) world {
@@ -56,6 +61,18 @@ func newWorld(t *testing.T, client *laraveltest.Client) world {
 		t.Fatalf("invitations = %v, %v", invitations, err)
 	}
 	w.invitationID = invitations[0].ID
+
+	mailtest.New(client)
+	if w.mailChannel, err = actions.CreateDefaultChannel(client.Context(), &acme); err != nil {
+		t.Fatal(err)
+	}
+	w.hookChannel = channel(t, client, &acme, "Hook", models.ChannelConfig{URL: "https://hooks.example.com/x", Format: models.GenericFormat, Secret: "s"})
+	if err := actions.CreateDefaultRule(client.Context(), &shop); err != nil {
+		t.Fatal(err)
+	}
+	if w.rule, err = model.Query[models.AlertRule]().WhereEq("project_id", shop.ID).First(client.Context()); err != nil {
+		t.Fatal(err)
+	}
 	return w
 }
 
@@ -85,6 +102,10 @@ func routes(w world) []route {
 	key := fmt.Sprintf("/orgs/acme/projects/shop/keys/%d", w.key.ID)
 	invitation := fmt.Sprintf("/orgs/acme/invitations/%d", w.invitationID)
 	issue := fmt.Sprintf("/orgs/acme/projects/shop/issues/%d", w.issue.IssueID)
+	mailChannel := fmt.Sprintf("/orgs/acme/alerts/channels/%d", w.mailChannel.ID)
+	hookChannel := fmt.Sprintf("/orgs/acme/alerts/channels/%d", w.hookChannel.ID)
+	rule := fmt.Sprintf("/orgs/acme/projects/shop/alerts/%d", w.rule.ID)
+	ruleForm := form("name", "R", "triggers[]", "new", "channel_ids[]", fmt.Sprint(w.mailChannel.ID))
 	everyone := func(method, path string, f url.Values) route {
 		return route{method, path, f, toLogin, notFound, ok, ok, ok}
 	}
@@ -128,6 +149,20 @@ func routes(w world) []route {
 		everyone("GET", issue, nil),
 		everyone("GET", issue+"/events/"+w.issue.EventID, nil),
 		everyone("PUT", issue+"/assignee", form("assignee_id", fmt.Sprint(w.victim.ID))),
+
+		everyone("GET", "/orgs/acme/alerts", nil),
+		admins("POST", "/orgs/acme/alerts/channels", form("name", "Team", "type", "email", "roles[]", "owner")),
+		admins("PUT", mailChannel, form("name", "Renamed", "roles[]", "admin")),
+		admins("POST", mailChannel+"/tests", nil),
+		admins("POST", hookChannel+"/secret", nil),
+		admins("DELETE", hookChannel, nil),
+		everyone("GET", "/orgs/acme/projects/shop/alerts", nil),
+		admins("POST", "/orgs/acme/projects/shop/alerts", ruleForm),
+		admins("PUT", rule, ruleForm),
+		admins("DELETE", rule, nil),
+		everyone("PUT", "/settings/notifications", form("organization_id", fmt.Sprint(w.mailChannel.OrganizationID), "muted", "1")),
+		{"PUT", "/settings/email", form("email", "moved@example.com"), toLogin, ok, ok, ok, ok},
+		{"GET", "/email-changes/some-token", nil, toLogin, ok, ok, ok, ok},
 	}
 }
 
@@ -173,6 +208,12 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 		{method: "GET", path: fmt.Sprintf("/orgs/beta/projects/api/issues/%d/events/%s", w.issue.IssueID, w.issue.EventID)},
 		{method: "PUT", path: "/orgs/beta/projects/api/issues", form: form("ids[]", fmt.Sprint(w.issue.IssueID), "status", "ignored")},
 		{method: "PUT", path: fmt.Sprintf("/orgs/beta/projects/api/issues/%d/assignee", w.issue.IssueID), form: form("assignee_id", fmt.Sprint(w.actors["outsider"].ID))},
+		{method: "PUT", path: fmt.Sprintf("/orgs/beta/alerts/channels/%d", w.mailChannel.ID), form: form("name", "Mine", "roles[]", "owner")},
+		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/alerts/channels/%d", w.hookChannel.ID)},
+		{method: "POST", path: fmt.Sprintf("/orgs/beta/alerts/channels/%d/tests", w.mailChannel.ID)},
+		{method: "POST", path: fmt.Sprintf("/orgs/beta/alerts/channels/%d/secret", w.hookChannel.ID)},
+		{method: "PUT", path: fmt.Sprintf("/orgs/beta/projects/api/alerts/%d", w.rule.ID), form: form("name", "Mine", "triggers[]", "new", "channel_ids[]", fmt.Sprint(w.mailChannel.ID))},
+		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/projects/api/alerts/%d", w.rule.ID)},
 	} {
 		if got := outcome(send(as, r)); got != notFound {
 			t.Errorf("%s %s: got %s, want 404", r.method, r.path, got)
@@ -180,6 +221,9 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 	}
 	client.AssertDatabaseHas("project_keys", map[string]any{"id": w.key.ID, "revoked_at": nil})
 	client.AssertDatabaseHas("issues", map[string]any{"id": w.issue.IssueID, "status": "unresolved", "assignee_id": nil})
+	client.AssertDatabaseHas("alert_channels", map[string]any{"id": w.hookChannel.ID, "name": "Hook"})
+	client.AssertDatabaseHas("alert_rules", map[string]any{"id": w.rule.ID})
+	client.AssertDatabaseCount("alert_deliveries", 0)
 }
 
 func send(c *laraveltest.Client, r route) *webtest.Response {
