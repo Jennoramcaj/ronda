@@ -42,12 +42,12 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	return web.RedirectRoute("organizations.show", "organization", &org)
+	return web.RedirectRoute("projects.create", "organization", &org)
 }
 
 func Show(r *web.Request) *web.Response {
 	org, _ := middleware.CurrentOrganization(r)
-	return web.RedirectRoute("members.index", "organization", org)
+	return web.RedirectRoute("projects.index", "organization", org)
 }
 
 func Edit(r *web.Request) *web.Response {

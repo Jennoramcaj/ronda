@@ -18,6 +18,8 @@ import (
 	"app/handlers/passwordconfirmations"
 	"app/handlers/passwordresets"
 	"app/handlers/passwords"
+	"app/handlers/projectkeys"
+	"app/handlers/projects"
 	"app/handlers/recoverycodes"
 	"app/handlers/registrations"
 	"app/handlers/resetlinks"
@@ -77,6 +79,16 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Delete("/members/{user}", members.Destroy).Middleware(middleware.RequirePassword{})
 		org.Post("/invitations", invitations.Store)
 		org.Delete("/invitations/{invitation}", invitations.Destroy)
+
+		org.Get("/projects", projects.Index).Name("projects.index")
+		org.Get("/projects/create", projects.Create).Name("projects.create")
+		org.Post("/projects", projects.Store)
+		org.Get("/projects/{project}", projects.Show).Name("projects.show")
+		org.Get("/projects/{project}/settings", projects.Edit).Name("projects.edit")
+		org.Put("/projects/{project}", projects.Update)
+		org.Delete("/projects/{project}", projects.Destroy).Middleware(middleware.RequirePassword{})
+		org.Post("/projects/{project}/keys", projectkeys.Store)
+		org.Delete("/projects/{project}/keys/{key}", projectkeys.Destroy).Middleware(middleware.RequirePassword{})
 	})
 
 	route.Get("/invitations/{token}", invitationlinks.Show).Name("invitations.show")

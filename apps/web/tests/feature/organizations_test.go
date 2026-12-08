@@ -25,14 +25,14 @@ func TestOnlyTheInstanceAdminCreatesOrganizations(t *testing.T) {
 	client.ActingAs(&other).Get("/organizations/create").AssertForbidden()
 	client.ActingAs(&other).Post("/organizations", form("name", "Evil")).AssertForbidden()
 
-	client.ActingAs(&admin).Post("/organizations", form("name", "Acme Inc")).AssertRedirect("/orgs/acme-inc")
+	client.ActingAs(&admin).Post("/organizations", form("name", "Acme Inc")).AssertRedirect("/orgs/acme-inc/projects/create")
 	client.ActingAs(&admin).Get("/orgs/acme-inc").AssertRedirect("/settings/two-factor")
 	client.AssertDatabaseHas("organizations", db.Values{"slug": "acme-inc"})
 	client.AssertDatabaseHas("organization_user", db.Values{"user_id": admin.ID, "role": "owner"})
 
 	// Slugs stay unique.
 	withTwoFactor(t, client, &admin)
-	client.ActingAs(&admin).Post("/organizations", form("name", "Acme  Inc!")).AssertRedirect("/orgs/acme-inc-2")
+	client.ActingAs(&admin).Post("/organizations", form("name", "Acme  Inc!")).AssertRedirect("/orgs/acme-inc-2/projects/create")
 }
 
 func TestOnlyOwnersRenameTheOrganization(t *testing.T) {

@@ -44,9 +44,6 @@ legge `X-Forwarded-For`).
   timestamp (o con un timestamp fuori finestra: più vecchio della retention o più di 1 minuto nel
   futuro) prende l'orario di ricezione, e il suo retry viene salvato una seconda volta, contando due
   volte nella issue.
-- **`events` e `client_outcomes` non hanno foreign key verso `projects`.** Cancellare un progetto non
-  cancella la sua telemetria: la cancellazione dovrà pulire esplicitamente `events`,
-  `client_outcomes` (e le future tabelle di telemetria) per `project_id`.
 - **Batch persi.** Se la scrittura fallisce dopo `RONDA_WRITE_RETRIES` tentativi, il batch si scarta: gli
   SDK hanno già ricevuto `200`. La perdita si vede in `/metrics`
   (`ronda_ingest_events_dropped_total`) e nei log.
