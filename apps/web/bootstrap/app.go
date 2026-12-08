@@ -74,6 +74,11 @@ func share(r *web.Request) (inertia.Props, error) {
 		"isAdmin":   user.IsAdmin,
 		"twoFactor": user.HasTwoFactor(),
 	}
+	organizations, err := models.OrganizationsOf(r, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	props["organizations"] = organizations
 	if until := middleware.PasswordConfirmedUntil(r); !until.IsZero() {
 		props["auth.passwordConfirmedUntil"] = until.UnixMilli()
 	}

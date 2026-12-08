@@ -9,6 +9,11 @@ import (
 	"go.laravel.com/web"
 
 	"app/handlers/home"
+	"app/handlers/invitationlinks"
+	"app/handlers/invitations"
+	"app/handlers/members"
+	"app/handlers/memberships"
+	"app/handlers/organizations"
 	"app/handlers/othersessions"
 	"app/handlers/passwordconfirmations"
 	"app/handlers/passwordresets"
@@ -57,7 +62,25 @@ func Web(route *routing.Router, cfg *config.Config) {
 		sensitive := route.Middleware(middleware.RequirePassword{})
 		sensitive.Delete("/settings/two-factor", twofactor.Destroy)
 		sensitive.Post("/settings/two-factor/recovery-codes", recoverycodes.Store)
+
+		route.Get("/organizations/create", organizations.Create).Name("organizations.create")
+		route.Post("/organizations", organizations.Store)
+
+		org := route.Prefix("/orgs/{organization}").Middleware(middleware.Organization{})
+		org.Get("/", organizations.Show).Name("organizations.show")
+		org.Get("/settings", organizations.Edit).Name("organizations.edit")
+		org.Put("/", organizations.Update)
+		org.Delete("/membership", memberships.Destroy)
+
+		org.Get("/members", members.Index).Name("members.index")
+		org.Put("/members/{user}", members.Update).Middleware(middleware.RequirePassword{})
+		org.Delete("/members/{user}", members.Destroy).Middleware(middleware.RequirePassword{})
+		org.Post("/invitations", invitations.Store)
+		org.Delete("/invitations/{invitation}", invitations.Destroy)
 	})
+
+	route.Get("/invitations/{token}", invitationlinks.Show).Name("invitations.show")
+	route.Post("/invitations/{token}", invitationlinks.Store).Middleware(middleware.RequireTwoFactor{})
 
 	route.Fallback(func(*web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)

@@ -1,11 +1,13 @@
 package models
 
 import (
+	"context"
 	"database/sql/driver"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"go.laravel.com/db"
 )
 
 type Platform string
@@ -42,6 +44,21 @@ type ProjectKey struct {
 	RevokedAt *time.Time `json:"revoked_at"`
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"-"`
+}
+
+// ProjectSummary is a project as the layout shows it.
+type ProjectSummary struct {
+	ID       int64    `json:"id"`
+	Name     string   `json:"name"`
+	Slug     string   `json:"slug"`
+	Platform Platform `json:"platform"`
+}
+
+// ProjectsOf lists the organization's projects, without those being deleted.
+func ProjectsOf(ctx context.Context, organizationID int64) ([]ProjectSummary, error) {
+	return db.Select[ProjectSummary](ctx, `
+		select id, name, slug, platform from projects
+		where organization_id = ? and deletion_requested_at is null order by name, id`, organizationID)
 }
 
 // Origins is the text[] of origins a browser may send a project's events from.

@@ -44,6 +44,22 @@ func (r Role) rank() int {
 // AtLeast reports whether r grants at least what min grants.
 func (r Role) AtLeast(min Role) bool { return r.rank() >= min.rank() }
 
+// OrganizationSummary is an organization as the layout shows it.
+type OrganizationSummary struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+	Role Role   `json:"role"`
+}
+
+// OrganizationsOf lists the organizations the user belongs to.
+func OrganizationsOf(ctx context.Context, userID int64) ([]OrganizationSummary, error) {
+	return db.Select[OrganizationSummary](ctx, `
+		select o.id, o.name, o.slug, ou.role from organizations o
+		join organization_user ou on ou.organization_id = o.id
+		where ou.user_id = ? order by o.name, o.id`, userID)
+}
+
 // RoleIn returns the user's role in the organization, or "" when the user
 // is not a member.
 func RoleIn(ctx context.Context, organizationID, userID int64) (Role, error) {
