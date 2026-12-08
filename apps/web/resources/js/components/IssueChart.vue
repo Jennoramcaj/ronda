@@ -25,12 +25,15 @@ const option = computed<EChartsCoreOption>(() => ({
 </script>
 
 <template>
-    <VChart
-        :option="option"
-        :init-options="{ renderer: 'svg' }"
-        autoresize
-        class="h-40 w-full"
-        role="img"
-        :aria-label="`${points.reduce((n, p) => n + p.n, 0)} events`"
-    />
+    <!-- vue-echarts sizes the chart at 100% with unlayered CSS, which wins over Tailwind utilities: the wrapper sets the size. -->
+    <div class="h-40 w-full">
+        <VChart
+            :option="option"
+            :init-options="{ renderer: 'svg' }"
+            autoresize
+            class="h-full w-full"
+            role="img"
+            :aria-label="`${points.reduce((n, p) => n + p.n, 0)} events`"
+        />
+    </div>
 </template>

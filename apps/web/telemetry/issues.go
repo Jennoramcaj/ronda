@@ -32,6 +32,10 @@ var (
 
 const maxQuery = 200
 
+// sortColumns are the only text that enters the list's SQL from the request,
+// and only as one of these constants.
+var sortColumns = map[string]string{"last_seen": "i.last_seen", "first_seen": "i.first_seen", "times_seen": "i.times_seen"}
+
 // NoEnvironment filters the events sent without an environment, stored as
 // "". The query string turns an empty value into a missing one, so the
 // filter needs a name for it; an environment really called "(none)" reads
@@ -76,7 +80,10 @@ type IssueRow struct {
 // filter's column and then id, newest or largest first.
 func Issues(ctx context.Context, projectID int64, f IssueFilter, now time.Time, page pagination.Page) (*pagination.CursorPaginator[IssueRow], error) {
 	f = f.Normalize()
-	column := "i." + f.Sort // from the whitelist
+	column, ok := sortColumns[f.Sort]
+	if !ok {
+		column = sortColumns["last_seen"]
+	}
 	size := max(page.Size, 1)
 
 	var sql strings.Builder

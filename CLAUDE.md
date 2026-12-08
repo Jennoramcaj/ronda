@@ -6,9 +6,9 @@ dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react
 **`docs/architecture.md` è la fonte di tutte le decisioni.** Leggilo prima di lavorare su una nuova
 area; se il codice deve divergere, prima si aggiorna il documento.
 
-Stato: **fase 1B-1** (account, 2FA, organizzazioni, membri, inviti, progetti e chiavi, layout della
-dashboard). Poi 1B-2 (UI delle issue) e 1C (alert, SMTP, deploy). Non anticipare il lavoro delle fasi
-successive.
+Stato: **fase 1B-2** (lista e dettaglio delle issue, sopra account, 2FA facoltativa, organizzazioni,
+membri, inviti, progetti e chiavi della 1B-1). Poi 1C (alert, SMTP, deploy) e fase 2 (transaction e
+trace). Non anticipare il lavoro delle fasi successive.
 
 ## Layout
 
@@ -49,6 +49,9 @@ cd apps/web && go run . ronda:project:create --org=Acme --owner=tu@example.com -
 # Ingest (http://127.0.0.1:8090). ronda_ingest nasce NOLOGIN: in sviluppo, una volta,
 #   alter role ronda_ingest login password 'ronda_ingest';
 RONDA_DATABASE_URL=postgres://ronda_ingest:ronda_ingest@127.0.0.1:5433/ronda go run ./apps/ingest/cmd/ingest
+
+# Normalizzatore degli eventi della dashboard: fuzzing
+cd apps/web && go test ./telemetry -run '^$' -fuzz FuzzEventView -fuzztime 30s
 
 # Test d'integrazione di ingest: ricreano il db ronda_ingest_test, applicano le migrazioni di apps/web
 # con `go run . migrate` e si collegano con role=ronda_ingest. Senza la variabile vengono saltati.
@@ -101,6 +104,15 @@ go run ./apps/ingest/cmd/recorder
 - Le azioni sensibili stanno dietro `middleware.RequirePassword` sul server e `ConfirmsPassword` in UI.
 - Ogni nuova route va aggiunta alla matrice di `tests/feature/access_matrix_test.go`.
 - Ogni nuova tabella di telemetria va cancellata anche da `jobs.DeleteProject`.
+- La telemetria si legge solo da `apps/web/telemetry`: SQL scritto a mano, `project_id` in ogni query,
+  ordinamenti e filtri da whitelist (un valore fuori whitelist torna al default). Le issue si cercano
+  attraverso il progetto (`issues.Find`), gli eventi attraverso il fingerprint della issue.
+- Un evento arriva al frontend solo come `telemetry.EventView`, struttura fissa e troncata: mai il
+  payload o sue parti in altre props. Nuovi campi dell'evento si aggiungono lì, con un limite.
+- I grafici usano ECharts con import mirati (`resources/js/lib/echarts.ts`), caricati in modo asincrono;
+  le dimensioni vanno su un contenitore, perché lo stile di `vue-echarts` vince sulle utility Tailwind.
+- I test che hanno bisogno di eventi li inseriscono dalle fixture vere con `storeEvent`
+  (`tests/feature/telemetry_helpers_test.go`), che passa da `ronda/telemetry/event`.
 - Token e segreti da `crypto/rand`; nel database solo hash (sha256) o valori cifrati (`crypt.Encrypted`).
 - Mai `web.Redirect` verso URL presi dall'input; `web.Back` usa il Referer, che `middleware.SameOriginReferer`
   accetta solo dallo stesso host.

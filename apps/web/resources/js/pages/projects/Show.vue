@@ -151,7 +151,7 @@ const environmentOptions = computed(() => [
             <Button variant="secondary" @click="setStatus('unresolved')">Reopen</Button>
         </div>
 
-        <DataTable v-if="rows.length" :columns="['', 'Issue', 'Last 24h', 'Events', 'Seen', 'Assignee']">
+        <DataTable v-if="rows.length" :columns="['', 'Issue', 'Last 24h', 'Events', 'Seen']">
             <tr v-for="issue in rows" :key="issue.id" class="align-top">
                 <td class="w-8 px-4 py-3">
                     <input
@@ -162,7 +162,7 @@ const environmentOptions = computed(() => [
                         @change="toggle(issue.id)"
                     />
                 </td>
-                <td class="max-w-xl px-4 py-3">
+                <td class="w-full max-w-0 px-4 py-3">
                     <div class="flex items-center gap-2">
                         <Badge :tone="levelTones[issue.level] ?? 'gray'">{{ issue.level }}</Badge>
                         <Badge v-if="issue.status !== 'unresolved'">{{ issue.status }}</Badge>
@@ -171,12 +171,18 @@ const environmentOptions = computed(() => [
                         }}</Link>
                     </div>
                     <p class="mt-1 truncate font-mono text-xs text-gray-600 dark:text-gray-400">{{ issue.culprit }}</p>
-                    <div v-if="issue.environments.length" class="mt-1 flex flex-wrap gap-1">
+                    <div
+                        v-if="issue.environments.length || issue.assignee_name"
+                        class="mt-1 flex flex-wrap items-center gap-1"
+                    >
                         <Badge v-for="env in issue.environments.slice(0, 3)" :key="env" tone="indigo">{{
                             environmentLabel(env)
                         }}</Badge>
                         <span v-if="issue.environments.length > 3" class="text-xs text-gray-500"
                             >+{{ issue.environments.length - 3 }}</span
+                        >
+                        <span v-if="issue.assignee_name" class="ml-2 text-xs text-gray-600 dark:text-gray-400"
+                            >Assigned to {{ issue.assignee_name }}</span
                         >
                     </div>
                 </td>
@@ -189,7 +195,6 @@ const environmentOptions = computed(() => [
                     <RelativeTime :at="issue.last_seen" /><br />
                     first <RelativeTime :at="issue.first_seen" />
                 </td>
-                <td class="px-4 py-3 text-sm">{{ issue.assignee_name ?? '—' }}</td>
             </tr>
         </DataTable>
         <Card v-else title="No issues match">

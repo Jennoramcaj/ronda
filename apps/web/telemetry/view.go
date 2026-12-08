@@ -131,6 +131,9 @@ func NewEventView(e Event, fingerprintParts []string) EventView {
 		return v
 	}
 
+	if v.Platform == "" {
+		v.Platform = cut(text(m["platform"]), 32)
+	}
 	v.SDK = sdk(m["sdk"])
 	v.Exceptions = exceptions(m["exception"])
 	v.Minified = v.Platform == "javascript" && minified(v.Exceptions)
@@ -225,7 +228,9 @@ func lines(v any, before bool) []string {
 	return out
 }
 
-var hashedBundle = regexp.MustCompile(`[-.][A-Za-z0-9_]{8,}\.m?js(\?|#|$)`)
+// Bundlers hash file names with 8 or more URL-safe characters, "-" and "_"
+// included: index-Dxyt304R.js, index-QwcNRD-Q.js.
+var hashedBundle = regexp.MustCompile(`[-.][A-Za-z0-9_-]{8,}\.m?js(\?|#|$)`)
 
 // minified reports whether the stack traces point into hashed bundles, whose
 // lines and functions mean nothing without source maps.

@@ -251,8 +251,8 @@ const timeline = computed(() => {
 
         <Card v-if="event.request" title="Request">
             <p class="mb-3 font-mono text-sm break-all">
-                <span v-if="event.request.method" class="font-semibold">{{ event.request.method }} </span
-                >{{ event.request.url }}
+                <span v-if="event.request.method" class="mr-2 font-semibold">{{ event.request.method }}</span>
+                <span>{{ event.request.url }}</span>
             </p>
             <h4 v-if="event.request.query.length" class="mt-3 mb-1 text-sm font-medium">Query</h4>
             <PairsTable :pairs="event.request.query" />

@@ -195,6 +195,16 @@ func TestEventViewOfOtherShapes(t *testing.T) {
 				t.Errorf("view = %+v", v)
 			}
 		}},
+		{"bundle hash with a dash", `{"platform":"javascript","exception":{"values":[{"type":"Error","stacktrace":{"frames":[{"filename":"http://127.0.0.1:4173/assets/index-QwcNRD-Q.js","function":"Ek"}]}}]}}`, func(t *testing.T, v EventView) {
+			if !v.Minified {
+				t.Error("index-QwcNRD-Q.js is not seen as minified")
+			}
+		}},
+		{"plain script", `{"platform":"javascript","exception":{"values":[{"stacktrace":{"frames":[{"filename":"/src/components/Broken.vue"},{"filename":"/js/app.js"}]}}]}}`, func(t *testing.T, v EventView) {
+			if v.Minified {
+				t.Error("source files are seen as minified")
+			}
+		}},
 		{"not JSON", `not json`, func(t *testing.T, v EventView) {
 			if v.Raw != "not json" || len(v.Exceptions) != 0 {
 				t.Errorf("view = %+v", v)
