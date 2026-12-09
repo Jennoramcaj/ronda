@@ -98,7 +98,12 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	props := inertia.Props{"project": project, "started": started}
+	tabs, err := telemetry.ProjectTabs(r, project.ID, project.NPlusOneThreshold)
+	if err != nil {
+		return web.Fail(err)
+	}
+	started = started || tabs != telemetry.Tabs{}
+	props := inertia.Props{"project": project, "started": started, "tabs": tabs}
 	if !started {
 		keys, err := keysOf(r, &project)
 		if err != nil {

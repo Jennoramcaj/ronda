@@ -11,6 +11,7 @@ import (
 	"app/handlers/alertchannels"
 	"app/handlers/alertmutes"
 	"app/handlers/alertrules"
+	"app/handlers/caches"
 	"app/handlers/channelsecrets"
 	"app/handlers/channeltests"
 	"app/handlers/emailchanges"
@@ -23,18 +24,23 @@ import (
 	"app/handlers/issuestatuses"
 	"app/handlers/members"
 	"app/handlers/memberships"
+	"app/handlers/nplusone"
 	"app/handlers/organizations"
 	"app/handlers/othersessions"
+	"app/handlers/outgoinghttp"
 	"app/handlers/passwordconfirmations"
 	"app/handlers/passwordresets"
 	"app/handlers/passwords"
 	"app/handlers/projectkeys"
 	"app/handlers/projects"
+	"app/handlers/queries"
 	"app/handlers/recoverycodes"
 	"app/handlers/registrations"
+	"app/handlers/requests"
 	"app/handlers/resetlinks"
 	"app/handlers/sessions"
 	"app/handlers/settings"
+	"app/handlers/traces"
 	"app/handlers/twofactor"
 	"app/handlers/twofactorchallenges"
 	"app/middleware"
@@ -110,6 +116,14 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Get("/projects/{project}/issues/{issue}", issues.Show).Name("issues.show")
 		org.Get("/projects/{project}/issues/{issue}/events/{event}", issueevents.Show).Name("issues.events.show")
 		org.Put("/projects/{project}/issues/{issue}/assignee", issueassignees.Update)
+		org.Get("/projects/{project}/requests", requests.Index).Name("requests.index")
+		org.Get("/projects/{project}/requests/route", requests.Show).Name("requests.show")
+		org.Get("/projects/{project}/queries", queries.Index).Name("queries.index")
+		org.Get("/projects/{project}/queries/{group}", queries.Show).Name("queries.show")
+		org.Get("/projects/{project}/n-plus-one", nplusone.Index).Name("nplusone.index")
+		org.Get("/projects/{project}/outgoing-http", outgoinghttp.Index).Name("outgoinghttp.index")
+		org.Get("/projects/{project}/cache", caches.Index).Name("caches.index")
+		org.Get("/projects/{project}/traces/{trace}", traces.Show).Name("traces.show")
 		org.Get("/projects/{project}/alerts", alertrules.Index).Name("alertrules.index")
 		org.Post("/projects/{project}/alerts", alertrules.Store)
 		org.Put("/projects/{project}/alerts/{rule}", alertrules.Update)

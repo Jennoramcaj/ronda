@@ -30,6 +30,8 @@ type world struct {
 	mailChannel  models.AlertChannel
 	hookChannel  models.AlertChannel
 	rule         models.AlertRule
+	trace        storedTrace
+	queryGroup   string
 }
 
 func newWorld(t *testing.T, client *laraveltest.Client) world {
@@ -49,6 +51,13 @@ func newWorld(t *testing.T, client *laraveltest.Client) world {
 	w.betaProject = project(t, client, &beta, "Api")
 	w.issue = storeEvent(t, client, shop.ID, "php/unhandled", client.Now(), "production")
 	storeEvent(t, client, w.betaProject.ID, "php/unhandled", client.Now(), "production")
+	w.trace = storeTrace(t, client, shop.ID, "n-plus-one", client.Now(), "production", "1")
+	storeTrace(t, client, w.betaProject.ID, "queries", client.Now(), "production", "1")
+	for _, r := range w.trace.Tx.Repeats {
+		if r.Count == 12 {
+			w.queryGroup = fmt.Sprint(r.GroupHash)
+		}
+	}
 	var err error
 	if w.key, err = actions.CreateKey(client.Context(), &shop, "Default"); err != nil {
 		t.Fatal(err)
@@ -150,6 +159,15 @@ func routes(w world) []route {
 		everyone("GET", issue+"/events/"+w.issue.EventID, nil),
 		everyone("PUT", issue+"/assignee", form("assignee_id", fmt.Sprint(w.victim.ID))),
 
+		everyone("GET", "/orgs/acme/projects/shop/requests", nil),
+		everyone("GET", "/orgs/acme/projects/shop/requests/route?method=GET&name=/scenarios/n-plus-one", nil),
+		everyone("GET", "/orgs/acme/projects/shop/queries", nil),
+		everyone("GET", "/orgs/acme/projects/shop/queries/"+w.queryGroup, nil),
+		everyone("GET", "/orgs/acme/projects/shop/n-plus-one", nil),
+		everyone("GET", "/orgs/acme/projects/shop/outgoing-http", nil),
+		everyone("GET", "/orgs/acme/projects/shop/cache", nil),
+		everyone("GET", "/orgs/acme/projects/shop/traces/"+w.trace.TraceID, nil),
+
 		everyone("GET", "/orgs/acme/alerts", nil),
 		admins("POST", "/orgs/acme/alerts/channels", form("name", "Team", "type", "email", "roles[]", "owner")),
 		admins("PUT", mailChannel, form("name", "Renamed", "roles[]", "admin")),
@@ -214,6 +232,9 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 		{method: "POST", path: fmt.Sprintf("/orgs/beta/alerts/channels/%d/secret", w.hookChannel.ID)},
 		{method: "PUT", path: fmt.Sprintf("/orgs/beta/projects/api/alerts/%d", w.rule.ID), form: form("name", "Mine", "triggers[]", "new", "channel_ids[]", fmt.Sprint(w.mailChannel.ID))},
 		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/projects/api/alerts/%d", w.rule.ID)},
+		{method: "GET", path: "/orgs/beta/projects/shop/requests"},
+		{method: "GET", path: "/orgs/beta/projects/api/queries/" + w.queryGroup},
+		{method: "GET", path: "/orgs/beta/projects/api/traces/" + w.trace.TraceID},
 	} {
 		if got := outcome(send(as, r)); got != notFound {
 			t.Errorf("%s %s: got %s, want 404", r.method, r.path, got)
