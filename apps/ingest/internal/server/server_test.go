@@ -400,6 +400,14 @@ func TestBufferFullAndDatabaseDown(t *testing.T) {
 	if h.buf.Dropped.Load() != 3 {
 		t.Errorf("dropped %d events, want 3", h.buf.Dropped.Load())
 	}
+
+	// The outage shows in /healthz, for monitors and the container healthcheck.
+	h.srv.SetReady()
+	rec := httptest.NewRecorder()
+	h.srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "database unavailable") {
+		t.Errorf("healthz with the database down: %d %q", rec.Code, rec.Body.String())
+	}
 }
 
 func TestConcurrentRequestsAreBounded(t *testing.T) {

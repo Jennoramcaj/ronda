@@ -118,9 +118,17 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	}
 }
 
+// healthz is 503 while ingest starts and while the database doesn't answer,
+// when every new event is refused anyway: monitors and healthchecks see the
+// outage. Docker marks the container unhealthy without restarting it, so the
+// buffer survives; lost events show in /metrics.
 func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
 	if !s.ready.Load() {
 		fail(w, http.StatusServiceUnavailable, "starting")
+		return
+	}
+	if s.buf.Down() {
+		fail(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
 	w.Write([]byte("ok\n"))

@@ -32,6 +32,10 @@ services:
 
   db:
     image: timescale/timescaledb-ha:pg17.12-ts2.32.2-r634.1
+    # The image runs as postgres (uid 1000), but a fresh volume on /var/lib/postgresql/data, a path
+    # the image doesn't have, belongs to root: started as root, the entrypoint creates PGDATA for
+    # postgres and runs the server as postgres. On Coolify: Custom Docker Options `--user root`.
+    user: root
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}

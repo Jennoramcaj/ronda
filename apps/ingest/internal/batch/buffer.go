@@ -54,6 +54,10 @@ func rowSize(r store.Row) int {
 	return len(r.Payload) + len(r.User) + len(r.Title) + len(r.Culprit) + 256
 }
 
+// Down reports whether the last write failed, so new data is refused until
+// the database answers again.
+func (b *Buffer) Down() bool { return b.down.Load() }
+
 // AddEvent queues one event, or fails with ErrFull or ErrUnavailable.
 func (b *Buffer) AddEvent(r store.Row) error {
 	if b.down.Load() {

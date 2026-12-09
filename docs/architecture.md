@@ -583,7 +583,10 @@ La guida passo per passo è [`docs/deploy.md`](deploy.md); qui le decisioni.
   graduale resta quello del framework. Avviati insieme, `web` e `worker` migrano entrambi: il lock del
   framework durante `migrate` fa girare ogni migrazione una volta sola.
 - Healthcheck senza `curl`:
-  - `ronda-ingest healthcheck` interroga `/healthz` di ingest in locale;
+  - `ronda-ingest healthcheck` interroga `/healthz` di ingest in locale. `/healthz` è `503` mentre
+    ingest parte e mentre il database non risponde (dopo una scrittura fallita, quando ingest rifiuta
+    comunque ogni evento); Docker segna il container `unhealthy` senza riavviarlo, quindi il buffer non
+    si perde;
   - `ronda-web ronda:healthcheck --web` verifica il database e `GET /healthz` in locale, con l'header
     `Host` di `APP_URL` (in produzione il framework risponde solo a quell'host);
   - `ronda-web ronda:healthcheck --worker` verifica il database e l'heartbeat che il tick
@@ -599,7 +602,14 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` a tag fiss
 
 - `PGDATA` in una sottocartella del volume che Coolify monta (`/var/lib/postgresql/data/pgdata`): il
   percorso predefinito dell'immagine (`/home/postgres/pgdata/data`) non è quello del volume, e i dati
-  finirebbero nel layer del container, persi alla prima ricreazione.
+  finirebbero nel layer del container, persi alla prima ricreazione (provato in locale: tabella creata,
+  container ricreato, tabella sparita, volume vuoto).
+- Il container del database parte come `root` (opzione Docker `--user root` della risorsa): l'immagine
+  gira come `postgres` (uid 1000), ma `/var/lib/postgresql/data` non esiste nell'immagine, quindi il
+  volume appena creato appartiene a `root` e Postgres non parte (`mkdir … Permission denied`, provato in
+  locale). Da `root` l'entrypoint crea `PGDATA` per `postgres` e avvia il server come `postgres`. Se
+  Coolify non accettasse l'opzione, il ripiego è un'immagine derivata che crea la cartella con il
+  proprietario giusto (`docs/deploy.md`).
 - `deploy/db-setup.sql`, eseguito una volta dal superuser, crea l'estensione `timescaledb` e l'owner
   `ronda` (vedi "Sicurezza → Infrastruttura").
 - La password di `ronda_ingest` si imposta a mano dopo la prima migrazione.
