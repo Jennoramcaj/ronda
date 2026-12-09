@@ -246,14 +246,6 @@ func TestPerformanceDetails(t *testing.T) {
 	w.as.Get(w.base + "/queries/12345?period=24h").AssertNotFound()
 	w.as.Get(w.base + "/queries/x").AssertNotFound()
 
-	// The trace placeholder: its transactions, only in this project.
-	trace := w.as.Get(w.base + "/traces/" + w.traces[0].TraceID).AssertOK().AssertInertia("performance/Trace")
-	if got := trace.Prop[[]telemetry.TraceTransaction]("transactions"); len(got) != 1 || got[0].Name != "/scenarios/n-plus-one" {
-		t.Errorf("trace = %+v", got)
-	}
-	w.as.Get(w.base + "/traces/00000000000000000000000000000000").AssertNotFound()
-	w.as.Get(w.base + "/traces/nope").AssertNotFound()
-
 	// A threshold over the repeats hides the N+1, now and in the past.
 	c.AssertDatabaseHas("projects", db.Values{"id": p, "n_plus_one_threshold": 5})
 	if _, err := db.Exec(c.Context(), `update projects set n_plus_one_threshold = 13 where id = ?`, p); err != nil {
@@ -325,7 +317,6 @@ func TestPerformanceTabsAndOtherProjects(t *testing.T) {
 	if got := other.Prop[[]telemetry.SlowTransaction]("slowest"); len(got) != 0 {
 		t.Errorf("another project's transactions: %+v", got)
 	}
-	as.Get("/orgs/acme/projects/api/traces/" + trace.TraceID).AssertNotFound()
 	group := trace.Tx.Repeats[0].GroupHash
 	as.Get(fmt.Sprintf("/orgs/acme/projects/api/queries/%d", group)).AssertNotFound()
 }

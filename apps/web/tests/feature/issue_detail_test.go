@@ -146,8 +146,12 @@ func jsonKeys(v any) []string {
 	var keys []string
 	t := reflect.TypeOf(v)
 	for i := range t.NumField() {
-		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
-		if name != "-" {
+		f := t.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		switch {
+		case f.Anonymous && name == "": // embedded: its fields are the parent's
+			keys = append(keys, jsonKeys(reflect.New(f.Type).Elem().Interface())...)
+		case name != "-":
 			keys = append(keys, name)
 		}
 	}

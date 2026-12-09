@@ -3,6 +3,7 @@ package issues
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ func Render(r *web.Request, eventID string) *web.Response {
 	} else {
 		event, err = telemetry.FindEvent(r, project.ID, issue.Fingerprint, eventID)
 	}
-	props := inertia.Props{"project": project, "issue": issue, "event": nil, "neighbors": nil}
+	props := inertia.Props{"project": project, "issue": issue, "event": nil, "neighbors": nil, "traceUrl": nil}
 	switch {
 	case err == nil:
 		props["event"] = telemetry.NewEventView(event, issue.FingerprintParts.V)
@@ -54,6 +55,15 @@ func Render(r *web.Request, eventID string) *web.Response {
 			return web.Fail(err)
 		}
 		props["neighbors"] = neighbors
+		if event.TraceID != "" {
+			found, err := telemetry.TraceExists(r, org.ID, event.TraceID, event.TS)
+			if err != nil {
+				return web.Fail(err)
+			}
+			if found {
+				props["traceUrl"] = fmt.Sprintf("/orgs/%s/traces/%s?ts=%d", org.Slug, event.TraceID, event.TS.Unix())
+			}
+		}
 	case db.IsNotFound(err) && eventID == "":
 		// Every event is past the retention: the issue stays, without events.
 	default:

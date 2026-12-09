@@ -98,6 +98,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Post("/invitations", invitations.Store)
 		org.Delete("/invitations/{invitation}", invitations.Destroy)
 
+		org.Get("/traces/{trace}", traces.Show).Name("traces.show")
+
 		org.Get("/alerts", alertchannels.Index).Name("alerts.index")
 		org.Post("/alerts/channels", alertchannels.Store)
 		org.Put("/alerts/channels/{channel}", alertchannels.Update)
@@ -123,7 +125,6 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Get("/projects/{project}/n-plus-one", nplusone.Index).Name("nplusone.index")
 		org.Get("/projects/{project}/outgoing-http", outgoinghttp.Index).Name("outgoinghttp.index")
 		org.Get("/projects/{project}/cache", caches.Index).Name("caches.index")
-		org.Get("/projects/{project}/traces/{trace}", traces.Show).Name("traces.show")
 		org.Get("/projects/{project}/alerts", alertrules.Index).Name("alertrules.index")
 		org.Post("/projects/{project}/alerts", alertrules.Store)
 		org.Put("/projects/{project}/alerts/{rule}", alertrules.Update)

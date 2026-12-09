@@ -104,23 +104,37 @@ func keys(m map[string]string) []string {
 	return slices.Sorted(maps.Keys(m))
 }
 
-// TraceTransaction is a transaction of a trace.
-type TraceTransaction struct {
-	TS          time.Time `json:"ts"`
-	Name        string    `json:"name"`
-	Op          string    `json:"op"`
-	HTTPMethod  string    `json:"http_method"`
-	HTTPStatus  *int64    `json:"http_status"`
-	Status      string    `json:"status"`
-	DurationMS  float64   `json:"duration_ms"`
-	Environment string    `json:"environment"`
+// RouteIssue is an issue with events in a route's transactions.
+type RouteIssue struct {
+	IssueID  int64     `json:"issue_id"`
+	Title    string    `json:"title"`
+	Level    string    `json:"level"`
+	Events   int64     `json:"events"`
+	LastSeen time.Time `json:"last_seen"`
 }
 
-// TraceTransactions are the transactions of a trace in the project, at most 100.
-func TraceTransactions(ctx context.Context, projectID int64, traceID string) ([]TraceTransaction, error) {
-	return db.Select[TraceTransaction](ctx, `
-		select ts, name, op, coalesce(http_method, '') as http_method, http_status, coalesce(status, '') as status,
-			duration_ms, coalesce(environment, '') as environment
-		from transactions where project_id = ? and trace_id = ?::uuid
-		order by ts limit 100`, projectID, traceID)
+// RouteIssues are the 20 issues with the most events in a route over the
+// range, from events.transaction: the route's name, every method, since an
+// event doesn't always carry one.
+func RouteIssues(ctx context.Context, projectID int64, environment string, r Range, route Route) ([]RouteIssue, error) {
+	filter, args := r.within("ts", projectID, environment)
+	return db.Select[RouteIssue](ctx, `
+		select i.id as issue_id, i.title, i.level, e.events, e.last_seen
+		from (
+			select fingerprint, count(*) as events, max(ts) as last_seen
+			from events where`+filter+` and transaction = ?
+			group by fingerprint
+		) e
+		join issues i on i.project_id = ? and i.fingerprint = e.fingerprint
+		order by e.events desc, i.id limit 20`, append(args, route.Name, projectID)...)
+}
+
+// TraceExists tells whether an organization's projects have a transaction
+// of the trace around ts: the "View trace" link of an event.
+func TraceExists(ctx context.Context, organizationID int64, traceID string, ts time.Time) (bool, error) {
+	from, to := TraceWindow(&ts, ts)
+	return db.SelectOne[bool](ctx, `
+		select exists(select 1 from transactions
+			where project_id in (select id from projects where organization_id = ?)
+			  and trace_id = ?::uuid and ts >= ? and ts < ?)`, organizationID, traceID, from, to)
 }

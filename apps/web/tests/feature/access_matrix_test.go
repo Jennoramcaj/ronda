@@ -166,7 +166,7 @@ func routes(w world) []route {
 		everyone("GET", "/orgs/acme/projects/shop/n-plus-one", nil),
 		everyone("GET", "/orgs/acme/projects/shop/outgoing-http", nil),
 		everyone("GET", "/orgs/acme/projects/shop/cache", nil),
-		everyone("GET", "/orgs/acme/projects/shop/traces/"+w.trace.TraceID, nil),
+		everyone("GET", "/orgs/acme/traces/"+w.trace.TraceID, nil),
 
 		everyone("GET", "/orgs/acme/alerts", nil),
 		admins("POST", "/orgs/acme/alerts/channels", form("name", "Team", "type", "email", "roles[]", "owner")),
@@ -234,7 +234,7 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/projects/api/alerts/%d", w.rule.ID)},
 		{method: "GET", path: "/orgs/beta/projects/shop/requests"},
 		{method: "GET", path: "/orgs/beta/projects/api/queries/" + w.queryGroup},
-		{method: "GET", path: "/orgs/beta/projects/api/traces/" + w.trace.TraceID},
+		{method: "GET", path: "/orgs/beta/traces/" + w.trace.TraceID},
 	} {
 		if got := outcome(send(as, r)); got != notFound {
 			t.Errorf("%s %s: got %s, want 404", r.method, r.path, got)

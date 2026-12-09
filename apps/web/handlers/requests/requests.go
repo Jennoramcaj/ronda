@@ -68,11 +68,16 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	routeIssues, err := telemetry.RouteIssues(r, p, env, v.Range, route)
+	if err != nil {
+		return web.Fail(err)
+	}
 	v.Props["route"] = route
 	v.Props["stats"] = stats
 	v.Props["series"] = series
 	v.Props["spans"] = spans
 	v.Props["slowest"] = slowest
+	v.Props["issues"] = routeIssues
 	return inertia.Render("performance/Route", v.Props)
 }
 
