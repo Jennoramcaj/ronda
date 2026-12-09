@@ -23,7 +23,10 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # What the checks compare, in both databases.
 COUNTS="select (select count(*) from events) || ' events, ' || (select count(*) from issues) || ' issues, '
   || (select count(*) from users) || ' users, ' || (select count(*) from alert_channels) || ' channels, '
-  || (select count(*) from client_outcomes) || ' outcomes'"
+  || (select count(*) from client_outcomes) || ' outcomes, ' || (select count(*) from transactions) || ' transactions, '
+  || (select count(*) from spans) || ' spans, ' || (select count(*) from span_groups) || ' span groups, '
+  || (select count(*) from aggregates.transaction_stats_1h) || ' hourly transaction stats, '
+  || (select count(*) from aggregates.span_stats_1h) || ' hourly span stats'"
 HYPERTABLES="select string_agg(hypertable_name || ':' || compression_enabled, ',' order by hypertable_name)
   from timescaledb_information.hypertables"
 COMPRESSED="select count(*) from timescaledb_information.chunks where is_compressed"
@@ -55,10 +58,14 @@ for check in COUNTS HYPERTABLES COMPRESSED POLICIES GRANTS; do
 	[ "$before" = "$after" ] || fail "$check differs: $before / $after"
 	echo "    $check: $after"
 done
-[ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "client_outcomes,events" ] \
+[ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "client_outcomes,events,spans,transactions" ] \
 	|| fail "hypertables missing"
-[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 3 ] \
+# Compression and retention: events, transactions, spans and the 6 aggregates; retention of client_outcomes.
+[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 19 ] \
 	|| fail "compression and retention policies missing"
+[ "$(value $TARGET "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'")" = 6 ] \
+	&& [ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name = 'policy_refresh_continuous_aggregate' and scheduled")" = 6 ] \
+	|| fail "continuous aggregates or their refresh policies missing"
 [ "$(value $TARGET "select rolcanlogin and has_database_privilege('ronda_ingest', current_database(), 'CONNECT, TEMPORARY') from pg_roles where rolname = 'ronda_ingest'")" = t ] \
 	|| fail "ronda_ingest can't log in to $TARGET"
 [ "$(value $TARGET "select count(*) from timescaledb_information.jobs where scheduled and next_start is not null and hypertable_name = 'events'")" = 2 ] \
@@ -84,5 +91,14 @@ sleep 2
 after=$(value $TARGET "select count(*) from events")
 [ "$after" = $((before + 1)) ] || fail "events $before -> $after, want one more"
 echo "    events $before -> $after"
+before=$(value $TARGET "select count(*) from transactions")
+curl -sf -o /dev/null -X POST --data-binary @fixtures/envelopes/sentry.php.laravel/4.31.0/n-plus-one-transaction.envelope \
+	"http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused the transaction"
+sleep 2
+after=$(value $TARGET "select count(*) from transactions")
+# The fixture may already be in the copy: resent, it is a duplicate.
+[ "$after" -ge "$before" ] && [ "$(value $TARGET "select count(*) from spans s join span_groups g using (project_id, group_hash) where s.project_id = $PROJECT")" -gt 0 ] \
+	|| fail "transactions $before -> $after, or no span joins its group"
+echo "    transactions $before -> $after"
 
 echo "OK: $TARGET is a working copy of $SOURCE"

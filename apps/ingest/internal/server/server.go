@@ -309,6 +309,11 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 		}
 	}
 
+	// More rows than the whole buffer would be refused forever: say so for good.
+	if trace.Rows() > s.cfg.BufferRows {
+		fail(w, http.StatusRequestEntityTooLarge, "too many transactions and spans in one envelope")
+		return
+	}
 	for _, row := range rows {
 		if err := s.buf.AddEvent(row); err != nil {
 			unavailable(w, err)

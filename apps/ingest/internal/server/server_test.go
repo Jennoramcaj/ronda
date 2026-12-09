@@ -6,6 +6,7 @@ import (
 	"compress/zlib"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -506,4 +507,24 @@ func readFile(t *testing.T, name string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestAnEnvelopeLargerThanTheBufferIsRejectedForGood(t *testing.T) {
+	cfg := testConfig()
+	cfg.BufferRows = 1500
+	w := &memWriter{}
+	h := newHarness(t, cfg, w, testKeys)
+	spans := make([]string, 1000)
+	for i := range spans {
+		spans[i] = fmt.Sprintf(`{"span_id":"%016x","op":"db","start_timestamp":1796816754,"timestamp":1796816755}`, i+1)
+	}
+	tx := `{"timestamp":1796816755,"start_timestamp":1796816754,"contexts":{"trace":{"trace_id":"551a2d277976493292612be7aaaef7a2","span_id":"b742618269424ef0","op":"x"}},"spans":[` + strings.Join(spans, ",") + `]}`
+	body := "{}\n{\"type\":\"event\"}\n" + simpleEvent + "\n{\"type\":\"transaction\"}\n" + tx + "\n{\"type\":\"transaction\"}\n" + tx + "\n"
+	if got := h.do(t, request{key: keyA, body: []byte(body)}).StatusCode; got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status %d, want 413", got)
+	}
+	h.buf.Flush(context.Background())
+	if len(w.rows) != 0 {
+		t.Errorf("%d events buffered from a rejected envelope", len(w.rows))
+	}
 }

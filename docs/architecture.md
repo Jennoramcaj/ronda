@@ -502,6 +502,9 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
     dati grezzi non ci sono più;
   - retention: span 7 giorni, transaction 30, aggregati al minuto 30, orari 13 mesi; `span_groups`
     non scade (una riga per gruppo, serve agli orari);
+  - compressione degli aggregati (segmentati per `project_id`) fuori dalla finestra di refresh: al
+    minuto dopo 1 giorno, orari dopo 7. Con traffico rado un bucket al minuto ha circa una riga per
+    gruppo e route, e il suo sketch lo rende grande quanto gli span grezzi; compresso è circa un decimo;
   - gli aggregati stanno nello schema `aggregates`, fuori dal `search_path`: `migrate:fresh` del
     framework fa `DROP VIEW` sulle viste che trova, e TimescaleDB lo rifiuta sugli aggregati continui,
     mentre il `DROP TABLE ... CASCADE` degli hypertable se li porta via.

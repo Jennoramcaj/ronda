@@ -84,8 +84,8 @@ Il database è una risorsa separata di Coolify.
    docker exec -i $DB psql -U postgres -d ronda -v ronda_password='<password-di-ronda>' -f - < db-setup.sql
    ```
 
-   Crea l'estensione `timescaledb` e il ruolo `ronda` (owner del database, `LOGIN` e `CREATEROLE`, non
-   superuser). Si può rieseguire.
+   Crea le estensioni `timescaledb` e `timescaledb_toolkit` (percentili degli aggregati, dalla fase 2) e
+   il ruolo `ronda` (owner del database, `LOGIN` e `CREATEROLE`, non superuser). Si può rieseguire.
 6. **Test di persistenza, subito:**
 
    ```sh
@@ -352,6 +352,39 @@ lo trovi in Deploy → Container Registry) e fai **Redeploy**. Le migrazioni van
 vecchio gira sullo schema nuovo. Funziona quando la release ha solo aggiunto tabelle o colonne
 (la regola per ogni migrazione); se una release ha tolto o rinominato qualcosa, il rollback del codice
 non basta e serve il ripristino di un backup precedente (sezione 8), perdendo i dati ricevuti dopo.
+
+### Aggiornare alla fase 2 (trace)
+
+La fase 2 aggiunge transaction, span e aggregati continui, che usano `timescaledb_toolkit`. Solo il
+superuser può creare l'estensione, quindi va fatto **prima** del rilascio:
+
+1. **Backup Now** sulla risorsa database (sezione 8).
+2. Controlla l'estensione. L'immagine `timescaledb-ha` di solito la crea già all'inizializzazione:
+
+   ```sh
+   docker exec $DB psql -U postgres -d ronda -Atc "select extname from pg_extension"   # timescaledb_toolkit?
+   docker exec $DB psql -U postgres -d ronda -c "create extension if not exists timescaledb_toolkit"
+   ```
+
+3. Rilascia come al solito. Se il passo 2 manca, `web` e `worker` restano `unhealthy` e nel log c'è
+   `the timescaledb_toolkit extension is missing: run deploy/db-setup.sql ...`: crea l'estensione e
+   riavvia la risorsa Compose, la migrazione riparte da sola.
+4. Verifica:
+
+   ```sh
+   docker exec $DB psql -U postgres -d ronda -Atc "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'"   # 6
+   docker exec $DB psql -U postgres -d ronda -Atc "select j.hypertable_name, s.last_run_status, s.total_failures from timescaledb_information.jobs j join timescaledb_information.job_stats s using (job_id) where j.proc_name like 'policy_refresh%'"
+   ```
+
+   Dopo qualche minuto i refresh sono `Success` e senza fallimenti.
+
+Il rollback alla fase 1 resta possibile: la fase 2 aggiunge solo tabelle, `events.trace_id` e lo schema
+`aggregates`, e il codice vecchio torna a contare le transaction come item non gestiti.
+
+**Spazio.** Uno span occupa circa 300 byte con i suoi indici finché il suo chunk non è compresso (il
+primo giorno), circa 30 dopo; gli aggregati al minuto, compressi dopo un giorno, sono dello stesso ordine
+degli span compressi. Con 50 transaction al secondo da 30 span sono circa 40 GB per il giorno corrente e
+4 GB per ognuno dei 6 giorni successivi: tienine conto nel volume.
 
 ## 10. Migrazione da GlitchTip
 

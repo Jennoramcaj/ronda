@@ -53,7 +53,8 @@ legge `X-Forwarded-For`).
   SDK hanno già ricevuto `200`. La perdita si vede in `/metrics`
   (`ronda_ingest_events_dropped_total`) e nei log.
 - **Transaction e span** si scrivono nello stesso batch degli eventi; il buffer conta le righe vere (una
-  transaction con 50 span sono 51 righe), quindi `RONDA_BUFFER_ROWS` deve contenerne almeno 1001.
+  transaction con 50 span sono 51 righe), quindi `RONDA_BUFFER_ROWS` deve contenerne almeno 1001. Un envelope con più righe dell'intero buffer riceve
+  `413`, non `503`: non entrerebbe mai.
   Deduplica per `(trace_id, segment_id, ts)` sulle transaction e `(segment_id, span_id, ts)` sugli span:
   un envelope rimandato ha gli stessi id e timestamp, e gli span di uno v2 rimandato senza il suo
   segmento si riconoscono da soli. Uno span v2 senza `sentry.segment.id` si scarta; gli span v2 scartati

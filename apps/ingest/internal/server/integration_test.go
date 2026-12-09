@@ -417,7 +417,9 @@ func TestIntegrationFreshSchemaHasHypertablesAndPolicies(t *testing.T) {
 			from timescaledb_information.jobs where hypertable_name is not null
 		) s`)
 	want := "client_outcomes 7 days, events 1 day compressed, " +
-		"policy_compression events 1 day, policy_compression spans 1 day, policy_compression transactions 1 day, " +
+		"policy_compression events 1 day, policy_compression issue_counts_1h 7 days, policy_compression issue_counts_1m 1 day, " +
+		"policy_compression span_stats_1h 7 days, policy_compression span_stats_1m 1 day, policy_compression spans 1 day, " +
+		"policy_compression transaction_stats_1h 7 days, policy_compression transaction_stats_1m 1 day, policy_compression transactions 1 day, " +
 		"policy_refresh_continuous_aggregate issue_counts_1h 3 days, policy_refresh_continuous_aggregate issue_counts_1m 03:00:00, " +
 		"policy_refresh_continuous_aggregate span_stats_1h 3 days, policy_refresh_continuous_aggregate span_stats_1m 03:00:00, " +
 		"policy_refresh_continuous_aggregate transaction_stats_1h 3 days, policy_refresh_continuous_aggregate transaction_stats_1m 03:00:00, " +
