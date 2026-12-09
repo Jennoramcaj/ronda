@@ -5,8 +5,10 @@ i dati dagli SDK Sentry ufficiali. Un servizio di ingestion in Go puro, una dash
 Inertia + Vue, un database Postgres con TimescaleDB.
 
 **Stato: fase 1 completa, in attesa del gate** (due settimane in produzione senza eventi persi). Sul
-branch `fase-2`: transaction e span degli SDK, e le viste di performance in stile Nightwatch (richieste e
-route, query, N+1, HTTP in uscita, cache) sopra aggregati continui di TimescaleDB.
+branch `fase-2`, completa: transaction e span degli SDK, le viste di performance in stile Nightwatch
+(richieste e route, query, N+1, HTTP in uscita, cache) sopra aggregati continui di TimescaleDB, e la
+trace con il waterfall dal browser al server e gli errori collegati. Il confronto con Nightwatch che
+chiude la fase è in [`docs/gate-fase-2.md`](docs/gate-fase-2.md).
 L'ingestion riceve eventi e client report dagli SDK Sentry e li raggruppa in issue. La dashboard ha
 account con 2FA facoltativa, organizzazioni, membri, inviti, progetti e chiavi DSN, la lista e il
 dettaglio delle issue, e gli alert su nuove issue e regressioni via email (SMTP) e webhook. Si

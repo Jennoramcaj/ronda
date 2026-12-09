@@ -355,32 +355,47 @@ non basta e serve il ripristino di un backup precedente (sezione 8), perdendo i 
 
 ### Aggiornare alla fase 2 (trace)
 
-La fase 2 aggiunge transaction, span e aggregati continui, che usano `timescaledb_toolkit`. Solo il
-superuser può creare l'estensione, quindi va fatto **prima** del rilascio:
+La fase 2 aggiunge transaction, span, aggregati continui (che usano `timescaledb_toolkit`), le viste di
+performance e la trace. La procedura è stata provata su `compose.local.yml` partendo da un database con
+lo schema e i dati della fase 1 (immagine di `main`, toolkit assente): migrazioni al primo colpo, issue,
+alert e consegne della fase 1 intatti, dati di performance visibili, `restore-test.sh` verde.
 
 1. **Backup Now** sulla risorsa database (sezione 8).
-2. Controlla l'estensione. L'immagine `timescaledb-ha` di solito la crea già all'inizializzazione:
+2. **`db-setup.sql` aggiornato**, come superuser: crea `timescaledb_toolkit` se manca (solo il superuser
+   può), e non tocca il resto. Copia sul server il `deploy/db-setup.sql` della release:
 
    ```sh
-   docker exec $DB psql -U postgres -d ronda -Atc "select extname from pg_extension"   # timescaledb_toolkit?
-   docker exec $DB psql -U postgres -d ronda -c "create extension if not exists timescaledb_toolkit"
+   docker exec -i $DB psql -U postgres -d ronda -v ronda_password='<password-di-ronda>' -f - < db-setup.sql
+   docker exec $DB psql -U postgres -d ronda -Atc "select extname from pg_extension"   # timescaledb_toolkit
    ```
 
-3. Rilascia come al solito. Se il passo 2 manca, `web` e `worker` restano `unhealthy` e nel log c'è
-   `the timescaledb_toolkit extension is missing: run deploy/db-setup.sql ...`: crea l'estensione e
-   riavvia la risorsa Compose, la migrazione riparte da sola.
+3. Rilascia come al solito. `web` e `worker` eseguono 9 migrazioni. Se il passo 2 manca, restano
+   `unhealthy` e nel log c'è `the timescaledb_toolkit extension is missing: run deploy/db-setup.sql ...`:
+   esegui il passo 2 e riavvia la risorsa Compose, la migrazione riparte da sola.
 4. Verifica:
 
    ```sh
    docker exec $DB psql -U postgres -d ronda -Atc "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'"   # 8
    docker exec $DB psql -U postgres -d ronda -Atc "select j.hypertable_name, s.last_run_status, s.total_failures from timescaledb_information.jobs j join timescaledb_information.job_stats s using (job_id) where j.proc_name like 'policy_refresh%'"
+   docker exec $DB psql -U postgres -d ronda -Atc "select id, errors_per_minute, transactions_per_minute from projects"
    ```
 
-   Dopo qualche minuto i refresh sono `Success` e senza fallimenti.
+   I job partono un intervallo dopo la migrazione (un minuto i refresh al minuto, un'ora gli orari): dopo
+   qualche minuto i refresh al minuto sono `Success` e senza fallimenti. `errors_per_minute` ha i valori di
+   `events_per_minute`.
+5. **Limiti dei progetti.** Nelle impostazioni di ogni progetto, `Transactions per minute` (default
+   60.000) sopra il picco di richieste al minuto dell'app: le transaction oltre il limite si scartano e si
+   contano in `client_outcomes` con reason `rate_limited`. `RONDA_IP_PER_MINUTE` vale ora solo per le
+   richieste dei browser: un server Laravel non è più limitato per IP.
+6. **SDK.** Nelle app Laravel `SENTRY_TRACES_SAMPLE_RATE` (per esempio `1.0`, o meno con traffico alto:
+   i conteggi si estrapolano). Per avere le 404 senza route tra le richieste,
+   `SENTRY_TRACE_MISSING_ROUTES_ENABLED=true`. Nelle app JavaScript, `tracePropagationTargets` con il
+   dominio del backend, così la trace va dal browser al server.
 
-Il rollback alla fase 1 resta possibile: la fase 2 aggiunge solo tabelle, `events.trace_id`,
-`projects.n_plus_one_threshold` e lo schema `aggregates`, e il codice vecchio torna a contare le
-transaction come item non gestiti.
+Il rollback alla fase 1 resta possibile: la fase 2 aggiunge solo tabelle e colonne (`events.trace_id`,
+`events.transaction`, `projects.n_plus_one_threshold`, `errors_per_minute`, `transactions_per_minute`) e
+lo schema `aggregates`; `events_per_minute` resta, aggiornata insieme a `errors_per_minute`, e il codice
+vecchio torna a contare le transaction come item non gestiti.
 
 `RONDA_MAX_SPAN_GROUPS` (default 20.000) limita i gruppi di span per progetto: una chiave DSN finita in
 mani sbagliate non può far crescere `span_groups` senza fine. Oltre il tetto gli span nuovi finiscono in

@@ -732,6 +732,11 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   parametri; nell'SQL entrano solo costanti del package (aggregato scelto da `Range`, frammenti delle
   misure, ordinamenti da whitelist). Un gruppo o una trace di un altro progetto rispondono `404` come uno
   inesistente; il nome di una route di un altro progetto mostra "No data in this period".
+- Trace (2C): gli id dei progetti vengono dall'organizzazione della route, mai dalla richiesta; una
+  trace che tocca un'altra organizzazione non ne mostra niente, nemmeno nei conteggi, e una che esiste
+  solo altrove è `404` (test dedicati). I `parent_span_id` vengono dagli SDK: l'albero regge cicli e
+  genitori inesistenti (`FuzzBuildTrace`), e letture e righe sono limitate (200 transaction, 20.000
+  span, 100 errori, 2.000 righe).
 
 ### Dati personali
 - Binding SQL disattivati di default e scrubbing lato server delle chiavi sensibili (`password`,

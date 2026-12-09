@@ -157,6 +157,18 @@ func TestBuildTrace(t *testing.T) {
 			},
 		},
 		{
+			name: "a cycle of parent ids ends",
+			data: TraceData{
+				Transactions: []traceTx{tx(1, 100, hexID(2), 0, 100)}, // the root's parent is its own span
+				Spans:        []traceSpan{sp(1, 100, 2, 100, 7, 10, 5), sp(1, 100, 3, 4, 8, 20, 5), sp(1, 100, 4, 3, 9, 30, 5)},
+			},
+			check: func(t *testing.T, v TraceView) {
+				if len(v.Rows) == 0 || len(v.Rows) > 4 || v.Missing+len(v.Rows) != 4 {
+					t.Errorf("%d rows, %d missing, want the 4 nodes accounted for", len(v.Rows), v.Missing)
+				}
+			},
+		},
+		{
 			name: "errors on their span, or on their transaction",
 			data: TraceData{
 				Transactions: []traceTx{tx(1, 100, "", 0, 100)},
@@ -179,4 +191,35 @@ func TestBuildTrace(t *testing.T) {
 			tt.check(t, BuildTrace("abc", tt.data))
 		})
 	}
+}
+
+// FuzzBuildTrace builds traces whose parent ids come from the input, as
+// they come from the SDKs: cycles, self parents, missing ids. It must end,
+// without panics, with every node drawn or counted as missing.
+func FuzzBuildTrace(f *testing.F) {
+	f.Add([]byte{1, 2, 2, 1, 3, 3, 0, 5})
+	f.Add([]byte{0, 1, 1, 0})
+	f.Fuzz(func(t *testing.T, in []byte) {
+		if len(in) < 2 || len(in) > 400 {
+			return
+		}
+		d := TraceData{Transactions: []traceTx{tx(1, 100, hexID(int64(in[0]%8)+1), 0, 50)}}
+		for i := 1; i+1 < len(in); i += 2 {
+			id, parent := int64(i/2+1), int64(in[i]%8)
+			if in[i+1]%5 == 0 {
+				parent = 100
+			}
+			d.Spans = append(d.Spans, sp(1, 100, id, parent, int64(in[i+1]%3), float64(in[i+1]%40), float64(in[i]%7)))
+		}
+		v := BuildTrace("x", d)
+		drawn := 0
+		for _, r := range all(v.Rows) {
+			if r.Repeat == 0 {
+				drawn++
+			}
+		}
+		if nodes := 1 + v.Spans; drawn+v.Missing != nodes {
+			t.Fatalf("%d drawn + %d missing, %d nodes", drawn, v.Missing, nodes)
+		}
+	})
 }

@@ -291,8 +291,8 @@ func BuildTrace(traceID string, d TraceData) TraceView {
 	}
 
 	v.Start, v.DurationMS = bounds(order)
-	sortTree(roots)
-	b := builder{start: v.Start, budget: MaxWaterfallRows}
+	sortTree(roots, map[*node]bool{})
+	b := builder{start: v.Start, budget: MaxWaterfallRows, drawn: map[*node]bool{}}
 	v.Rows = b.rows(roots, 0)
 	v.Missing = len(order) - b.nodes
 	if d.SpansCapped {
@@ -328,19 +328,25 @@ func bounds(nodes []*node) (time.Time, float64) {
 	return start, float64(end.Sub(start)) / float64(time.Millisecond)
 }
 
-func sortTree(nodes []*node) {
+// sortTree orders siblings by start. Parent ids come from the SDKs: seen
+// stops at a cycle.
+func sortTree(nodes []*node, seen map[*node]bool) {
 	slices.SortStableFunc(nodes, func(a, b *node) int {
 		return cmp.Or(a.start.Compare(b.start), cmp.Compare(a.id, b.id))
 	})
 	for _, n := range nodes {
-		sortTree(n.children)
+		if !seen[n] {
+			seen[n] = true
+			sortTree(n.children, seen)
+		}
 	}
 }
 
 type builder struct {
 	start  time.Time
-	budget int // rows left
-	nodes  int // nodes drawn
+	budget int            // rows left
+	nodes  int            // nodes drawn
+	drawn  map[*node]bool // each node once, even in a cycle of parent ids
 }
 
 // rows draws siblings and their subtrees in order, collapsing runs of one
@@ -389,9 +395,10 @@ func (b *builder) rows(siblings []*node, depth int) []WaterfallRow {
 
 // row draws a node and its subtree.
 func (b *builder) row(n *node, depth int) []WaterfallRow {
-	if b.budget <= 0 {
+	if b.budget <= 0 || b.drawn[n] {
 		return nil
 	}
+	b.drawn[n] = true
 	b.budget--
 	b.nodes++
 	r := b.single(n, depth)
