@@ -18,4 +18,5 @@ var All = []db.Migration{
 	{Name: "2026_12_11_100002_compress_trace_aggregates", Run: compressTraceAggregates},
 	{Name: "2026_12_12_100000_add_query_repeats", Run: addQueryRepeats},
 	{Name: "2026_12_12_100001_recreate_transaction_aggregates", Run: recreateTransactionAggregates, NoTransaction: true},
+	{Name: "2026_12_12_100002_add_daily_aggregates", Run: addDailyAggregates, NoTransaction: true},
 }

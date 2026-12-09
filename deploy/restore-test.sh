@@ -61,11 +61,11 @@ for check in COUNTS HYPERTABLES COMPRESSED POLICIES GRANTS; do
 done
 [ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "client_outcomes,events,query_repeats,spans,transactions" ] \
 	|| fail "hypertables missing"
-# Compression and retention: events, transactions, spans, query_repeats and the 6 aggregates; retention of client_outcomes.
-[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 21 ] \
+# Compression and retention: events, transactions, spans, query_repeats and the 8 aggregates; retention of client_outcomes.
+[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 25 ] \
 	|| fail "compression and retention policies missing"
-[ "$(value $TARGET "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'")" = 6 ] \
-	&& [ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name = 'policy_refresh_continuous_aggregate' and scheduled")" = 6 ] \
+[ "$(value $TARGET "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'")" = 8 ] \
+	&& [ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name = 'policy_refresh_continuous_aggregate' and scheduled")" = 8 ] \
 	|| fail "continuous aggregates or their refresh policies missing"
 [ "$(value $TARGET "select rolcanlogin and has_database_privilege('ronda_ingest', current_database(), 'CONNECT, TEMPORARY') from pg_roles where rolname = 'ronda_ingest'")" = t ] \
 	|| fail "ronda_ingest can't log in to $TARGET"

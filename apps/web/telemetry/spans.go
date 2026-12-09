@@ -24,28 +24,43 @@ var spanSorts = map[string]string{
 	"total_time": "total_time desc",
 	"calls":      "count desc",
 	"avg":        "avg desc",
-	"p95":        "p95 desc",
 }
 
-// QuerySorts are the orders of the query list.
+// QuerySorts are the orders of the query list. Not p95: ordering by it would
+// roll up the sketches of every group.
 var QuerySorts = keys(spanSorts)
 
-// spanGroups lists the groups of spans matching where, slowest in total
-// first, joined to their descriptions; group by adds the columns to keep apart.
+// spanGroups lists the groups of spans matching where, joined to their
+// descriptions, in two steps: sums per group pick the limit rows in order,
+// then only their sketches are rolled up, the costly part (about 10 µs a
+// sketch). Routes are counted by grouping twice: count(distinct) would sort
+// every row.
 func (r Range) spanGroups(ctx context.Context, projectID int64, environment, where, sort string, limit int, args ...any) ([]SpanGroup, error) {
 	filter, fargs := r.within("bucket", projectID, environment)
-	fargs = append(fargs, args...)
+	from := r.totals("span_stats") + ` where` + filter + ` and ` + where
+	scoped := append(fargs, args...)
+	order := orderBy(spanSorts, sort, "total_time")
 	return db.Select[SpanGroup](ctx, `
-		select s.group_hash::text as group_hash, s.op, g.description, s.count, s.errors, s.total_time,
-			s.total_time / nullif(s.count, 0) as avg, s.routes, `+percentiles+`
-		from (
-			select group_hash, op, `+weightedCount+` as count, `+spanErrors+` as errors, `+totalTime+` as total_time,
-				rollup(durations) as sketch, count(distinct segment_name) as routes
-			from `+r.totals("span_stats")+` where`+filter+` and `+where+`
+		with top as (
+			select group_hash, op, sum(count) as count, sum(errors) as errors, sum(total_time) as total_time,
+				sum(total_time) / nullif(sum(count), 0) as avg, count(*) as routes
+			from (
+				select group_hash, op, segment_name, `+weightedCount+` as count, `+spanErrors+` as errors,
+					`+totalTime+` as total_time
+				from `+from+`
+				group by group_hash, op, segment_name
+			) by_route
 			group by group_hash, op
-		) s
-		join span_groups g on g.project_id = ? and g.group_hash = s.group_hash
-		order by `+orderBy(spanSorts, sort, "total_time")+`, s.group_hash limit ?`, append(fargs, projectID, limit)...)
+			order by `+order+`, group_hash limit ?
+		)
+		select t.group_hash::text as group_hash, t.op, g.description, t.count, t.errors, t.total_time, t.avg, t.routes,
+			`+percentiles+`
+		from (
+			select top.*, (select rollup(durations) from `+from+` and group_hash = top.group_hash and op = top.op) as sketch
+			from top
+		) t
+		join span_groups g on g.project_id = ? and g.group_hash = t.group_hash
+		order by `+order+`, t.group_hash`, slices.Concat(scoped, []any{limit}, scoped, []any{projectID})...)
 }
 
 // Queries lists the query groups of a project, at most 100.

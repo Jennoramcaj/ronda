@@ -419,15 +419,15 @@ func TestIntegrationFreshSchemaHasHypertablesAndPolicies(t *testing.T) {
 	want := "client_outcomes 7 days, events 1 day compressed, " +
 		"policy_compression events 1 day, policy_compression issue_counts_1h 7 days, policy_compression issue_counts_1m 1 day, " +
 		"policy_compression query_repeats 1 day, " +
-		"policy_compression span_stats_1h 7 days, policy_compression span_stats_1m 1 day, policy_compression spans 1 day, " +
-		"policy_compression transaction_stats_1h 7 days, policy_compression transaction_stats_1m 1 day, policy_compression transactions 1 day, " +
+		"policy_compression span_stats_1d 7 days, policy_compression span_stats_1h 7 days, policy_compression span_stats_1m 1 day, policy_compression spans 1 day, " +
+		"policy_compression transaction_stats_1d 7 days, policy_compression transaction_stats_1h 7 days, policy_compression transaction_stats_1m 1 day, policy_compression transactions 1 day, " +
 		"policy_refresh_continuous_aggregate issue_counts_1h 3 days, policy_refresh_continuous_aggregate issue_counts_1m 03:00:00, " +
-		"policy_refresh_continuous_aggregate span_stats_1h 3 days, policy_refresh_continuous_aggregate span_stats_1m 03:00:00, " +
-		"policy_refresh_continuous_aggregate transaction_stats_1h 3 days, policy_refresh_continuous_aggregate transaction_stats_1m 03:00:00, " +
+		"policy_refresh_continuous_aggregate span_stats_1d 3 days, policy_refresh_continuous_aggregate span_stats_1h 3 days, policy_refresh_continuous_aggregate span_stats_1m 03:00:00, " +
+		"policy_refresh_continuous_aggregate transaction_stats_1d 3 days, policy_refresh_continuous_aggregate transaction_stats_1h 3 days, policy_refresh_continuous_aggregate transaction_stats_1m 03:00:00, " +
 		"policy_retention client_outcomes 30 days, policy_retention events 30 days, " +
 		"policy_retention issue_counts_1h 395 days, policy_retention issue_counts_1m 30 days, policy_retention query_repeats 30 days, " +
-		"policy_retention span_stats_1h 395 days, policy_retention span_stats_1m 30 days, policy_retention spans 7 days, " +
-		"policy_retention transaction_stats_1h 395 days, policy_retention transaction_stats_1m 30 days, policy_retention transactions 30 days, " +
+		"policy_retention span_stats_1d 395 days, policy_retention span_stats_1h 395 days, policy_retention span_stats_1m 30 days, policy_retention spans 7 days, " +
+		"policy_retention transaction_stats_1d 395 days, policy_retention transaction_stats_1h 395 days, policy_retention transaction_stats_1m 30 days, policy_retention transactions 30 days, " +
 		"query_repeats 1 day compressed, spans 1 day compressed, transactions 1 day compressed"
 	if got != want {
 		t.Errorf("after migrate:fresh:\n got %s\nwant %s", got, want)

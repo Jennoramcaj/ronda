@@ -60,7 +60,7 @@ func truncateTraces(t *testing.T, admin *pgxpool.Pool) {
 
 func refreshAggregates(t *testing.T, admin *pgxpool.Pool) {
 	t.Helper()
-	for _, view := range []string{"transaction_stats_1m", "span_stats_1m", "issue_counts_1m", "transaction_stats_1h", "span_stats_1h", "issue_counts_1h"} {
+	for _, view := range []string{"transaction_stats_1m", "span_stats_1m", "issue_counts_1m", "transaction_stats_1h", "span_stats_1h", "issue_counts_1h", "transaction_stats_1d", "span_stats_1d"} {
 		if _, err := admin.Exec(context.Background(), `call refresh_continuous_aggregate('aggregates.`+view+`', null, null)`); err != nil {
 			t.Fatalf("refreshing %s: %v", view, err)
 		}

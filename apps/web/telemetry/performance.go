@@ -31,12 +31,17 @@ var RangePeriods = map[string]struct{ Period, Bucket time.Duration }{
 	"30d": {30 * 24 * time.Hour, 6 * time.Hour},
 }
 
-// minuteLimit is the longest range read from the per-minute aggregates alone.
-const minuteLimit = 6 * time.Hour
+// minuteLimit is the longest range totaled from the per-minute aggregates,
+// hourLimit from the hourly ones; longer ranges are totaled by day.
+const (
+	minuteLimit = 6 * time.Hour
+	hourLimit   = 24 * time.Hour
+)
 
 // NewRange is the range of a period ending at now: up to 6 hours it starts at
-// a bucket boundary, beyond at an hour boundary, so whole hours come from the
-// hourly aggregates. Its last bucket is partial. An unknown period is 24h.
+// a bucket boundary, up to a day at an hour boundary, beyond at a day
+// boundary (UTC), so its whole hours or days come from the hourly or daily
+// aggregates. Its last bucket is partial. An unknown period is 24h.
 func NewRange(period string, now time.Time) Range {
 	p, ok := RangePeriods[period]
 	if !ok {
@@ -44,10 +49,13 @@ func NewRange(period string, now time.Time) Range {
 	}
 	now = now.UTC()
 	var start time.Time
-	if p.Period <= minuteLimit {
+	switch {
+	case p.Period <= minuteLimit:
 		start = now.Truncate(p.Bucket).Add(p.Bucket - p.Period)
-	} else {
+	case p.Period <= hourLimit:
 		start = now.Truncate(time.Hour).Add(time.Hour - p.Period)
+	default:
+		start = now.Truncate(24 * time.Hour).Add(24*time.Hour - p.Period)
 	}
 	return SeriesRange(period, start, now, p.Bucket)
 }
@@ -62,24 +70,28 @@ func (r Range) Buckets() int {
 	return int((r.End.Sub(r.Start) + r.Bucket() - 1) / r.Bucket())
 }
 
-// totals is the aggregate of a family ("transaction_stats", "span_stats",
-// "issue_counts") that totals over the range read: per minute up to 6 hours,
-// per hour beyond. The hourly aggregates are real-time, so they also cover
-// what their refresh hasn't materialized yet, from the per-minute ones.
+// totals is the aggregate of a family ("transaction_stats", "span_stats")
+// that totals over the range read: per minute up to 6 hours, per hour up to
+// a day, per day beyond. The hourly and daily aggregates are real-time, so
+// they also cover what their refresh hasn't materialized yet, from the level
+// below.
 func (r Range) totals(family string) string {
-	if r.End.Sub(r.Start) <= minuteLimit {
+	switch span := r.End.Sub(r.Start); {
+	case span <= minuteLimit:
+		return "aggregates." + family + "_1m"
+	case span <= hourLimit:
+		return "aggregates." + family + "_1h"
+	}
+	return "aggregates." + family + "_1d"
+}
+
+// series is the aggregate a chart reads: buckets shorter than an hour come
+// from the per-minute aggregates, the others from the hourly ones.
+func (r Range) series(family string) string {
+	if r.Bucket() < time.Hour || r.End.Sub(r.Start) <= minuteLimit {
 		return "aggregates." + family + "_1m"
 	}
 	return "aggregates." + family + "_1h"
-}
-
-// series is the aggregate a chart reads: hourly buckets can't be split, so
-// buckets shorter than an hour come from the per-minute aggregates.
-func (r Range) series(family string) string {
-	if r.Bucket() < time.Hour {
-		return "aggregates." + family + "_1m"
-	}
-	return r.totals(family)
 }
 
 // within filters a table by project, range and environment: on column ts for

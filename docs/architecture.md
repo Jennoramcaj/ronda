@@ -250,8 +250,8 @@ in UI unisce `issue_history` con `first_seen` e `regressed_at` della issue.
 
 Le viste della dashboard non leggono mai le tabelle grezze per i grafici, ma continuous aggregates a
 1 minuto e, sopra questi, aggregati orari per i periodi lunghi (vedi
-[Trace e performance](#trace-e-performance-fase-2)): `transaction_stats_1m`/`_1h`, `span_stats_1m`/`_1h`,
-`issue_counts_1m`/`_1h`. Le viste per route, job, query, HTTP e cache sono filtri per `op` su questi.
+[Trace e performance](#trace-e-performance-fase-2)): `transaction_stats_1m`/`_1h`/`_1d`,
+`span_stats_1m`/`_1h`/`_1d`, `issue_counts_1m`/`_1h`. Le viste per route, job, query, HTTP e cache sono filtri per `op` su questi.
 I percentili (p50, p95, p99) usano `uddsketch` di `timescaledb_toolkit`, quindi l'immagine di
 riferimento è `timescale/timescaledb-ha`, che include il toolkit.
 
@@ -504,7 +504,8 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
   - `span_stats_1m` per (project_id, environment, op, group_hash, segment_op, segment_name): le stesse
     metriche, più hit e letture di cache (`cache_hits`, `cache_lookups`);
   - `issue_counts_1m` per (project_id, fingerprint), dagli `events`;
-  - gli orari (`_1h`) sono aggregati sopra quelli al minuto, con `rollup` degli sketch;
+  - gli orari (`_1h`) sono aggregati sopra quelli al minuto, con `rollup` degli sketch, e dalla 2B i
+    giornalieri (`transaction_stats_1d`, `span_stats_1d`) sopra gli orari;
   - real-time su tutti (gli orari dalla 2B); refresh ogni minuto (ultime 3 ore) e ogni ora (ultimi 3
     giorni): la finestra resta dentro la retention degli span, o un refresh svuoterebbe bucket i cui
     dati grezzi non ci sono più;
@@ -539,18 +540,24 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
   materializzati si perdono; la stessa migrazione rende real-time gli altri aggregati orari.
 - **Lettura degli aggregati: un solo helper** in `apps/web/telemetry` (`Range`) sceglie le sorgenti, e
   nessuna vista sceglie da sola:
-  - periodi fino a 6 ore: solo gli aggregati al minuto (real-time);
-  - periodi più lunghi: gli orari per le ore intere più quelli al minuto per la coda non ancora
+  - totali fino a 6 ore: solo gli aggregati al minuto (real-time);
+  - totali fino a 24 ore: gli orari per le ore intere più quelli al minuto per la coda non ancora
     materializzata, uniti con `rollup` degli sketch e somme dei conteggi. L'unione la fa TimescaleDB:
     dalla 2B gli aggregati orari sono real-time (`materialized_only = false`), quindi una lettura degli
     orari prende i bucket materializzati fino al watermark e calcola il resto dagli aggregati al minuto.
     Un'unione scritta a mano con "l'ultima ora" non basterebbe: il refresh orario (`end_offset` 1 ora,
     ogni ora) lascia indietro fino a due ore intere, che sparirebbero dai periodi lunghi;
+  - totali oltre le 24 ore (7 e 30 giorni): aggregati **giornalieri** (`transaction_stats_1d`,
+    `span_stats_1d`, real-time sopra gli orari, retention 13 mesi, compressi dopo 7 giorni). Li ha
+    aggiunti la misura della 2B: sui 30 giorni di un progetto con 200 route e 3.000 gruppi di span gli
+    orari sono 1,6 milioni di righe, e il rollup di uno sketch costa circa 10 µs;
   - periodi e bucket dei grafici: 1 h → 1 min, 6 h → 5 min, 24 h → 15 min, 7 d → 1 h, 30 d → 6 h. Il
-    periodo finisce adesso e comincia allineato al bucket (fino a 6 ore) o all'ora (oltre), quindi
-    l'ultimo bucket è parziale. Un grafico con bucket più corti di un'ora (24 h a 15 minuti) legge gli
-    aggregati al minuto anche oltre le 6 ore, perché gli orari non si possono dividere: lo decide lo
-    stesso helper, in base al bucket;
+    periodo finisce adesso e comincia allineato al bucket (fino a 6 ore), all'ora (24 ore) o al giorno
+    UTC (oltre), quindi l'ultimo bucket è parziale. I grafici leggono gli aggregati al minuto per
+    bucket più corti di un'ora (24 h a 15 minuti, anche oltre le 6 ore: gli orari non si dividono) e
+    gli orari per gli altri, mai i giornalieri;
+  - negli elenchi dei gruppi di span (query) le somme per gruppo scelgono le righe da mostrare, e solo
+    i loro sketch si sommano: per questo l'elenco delle query non si ordina per p95;
   - i dati grezzi (`transactions`, `spans`, `query_repeats`) solo per gli elenchi limitati: le
     transaction e le esecuzioni più lente (20) e le occorrenze N+1.
 - **Tempo totale e medie pesate:** tempo totale = `sum(duration_sum * weighted_count / count)`, media =
@@ -566,8 +573,8 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
   scartano. Il tetto è morbido: tra due ricariche un progetto può superarlo dei gruppi nuovi di 30
   secondi. `GroupHash` non restituisce mai 0.
 - **Viste:** nella pagina del progetto, schede Issues · Requests · Queries · N+1 · Outgoing HTTP ·
-  Cache. Una scheda compare solo se il progetto ha dati di quel tipo negli aggregati orari degli
-  ultimi 395 giorni (la loro retention) o nell'ultima ora di quelli al minuto, come dice
+  Cache. Una scheda compare solo se il progetto ha dati di quel tipo negli aggregati orari (real-time,
+  quindi fino ad adesso, nella loro retention di 13 mesi) o, per gli N+1, in `query_repeats`, come dice
   [Multi-utente e multi-progetto](#multi-utente-e-multi-progetto). Environment e periodo (1h, 6h, 24h,
   7d, 30d; default 24h) sono condivisi tra le schede e stanno nella query string.
   - Requests: transaction con `op = http.server`, una route è metodo + nome.

@@ -15,8 +15,8 @@ func TestRangeSources(t *testing.T) {
 		{"1h", "_1m", "_1m", time.Date(2026, 12, 9, 9, 38, 0, 0, time.UTC), 60},
 		{"6h", "_1m", "_1m", time.Date(2026, 12, 9, 4, 40, 0, 0, time.UTC), 72},
 		{"24h", "_1h", "_1m", time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC), 95},
-		{"7d", "_1h", "_1h", time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC), 168},
-		{"30d", "_1h", "_1h", time.Date(2026, 11, 9, 11, 0, 0, 0, time.UTC), 120},
+		{"7d", "_1d", "_1h", time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), 155},
+		{"30d", "_1d", "_1h", time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC), 118},
 		{"nonsense", "_1h", "_1m", time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC), 95},
 	} {
 		r := NewRange(c.period, now)
