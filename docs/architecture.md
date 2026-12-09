@@ -577,16 +577,74 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
   quindi fino ad adesso, nella loro retention di 13 mesi) o, per gli N+1, in `query_repeats`, come dice
   [Multi-utente e multi-progetto](#multi-utente-e-multi-progetto). Environment e periodo (1h, 6h, 24h,
   7d, 30d; default 24h) sono condivisi tra le schede e stanno nella query string.
-  - Requests: transaction con `op = http.server`, una route è metodo + nome.
+  - Requests: transaction con `op = http.server`, una route è metodo + nome. Dalla 2C anche negli
+    aggregati degli span, il cui `segment_name` per i segmenti `http.server` è `METODO nome`.
   - Queries: gruppi con `op` che comincia per `db` (non `db.transaction`).
   - N+1: coppie (route, query) di `query_repeats` con `repeats >= soglia`.
   - Outgoing HTTP: `op = http.client`, per host (estratto dalla descrizione normalizzata) e per endpoint.
   - Cache: `op` che comincia per `cache.`; hit rate = `cache_hits / cache_lookups`, per chiave
     normalizzata (tutte le operazioni sulla stessa chiave insieme).
-  - I link alle trace portano a `/orgs/{org}/projects/{project}/traces/{trace_id}`, un segnaposto fino
-    alla 2C.
+  - I link alle trace portano alla pagina della trace dell'organizzazione (2C, sotto).
 - Sparkline e grafici delle issue leggono `issue_counts_1m`/`_1h` con lo stesso helper; gli `events`
   grezzi restano dove servono gli eventi (ultimo evento, vicini, utenti colpiti).
+
+### Trace e correzioni (2C)
+
+- **Rate limit per categoria.** Con le transaction, un server Laravel manda un envelope per richiesta e
+  da un solo IP: i limiti della fase 1 (600 richieste al minuto per IP, `events_per_minute` 1.000 per
+  chiave) lo fermerebbero.
+  - Limiti per progetto, in token bucket separati: `errors_per_minute` (default 1.000), un gettone per
+    item `event`; `transactions_per_minute` (default 60.000), un gettone per item `transaction` e uno
+    per ogni segmento di un item `span` v2. Gli altri item (client report, span senza segmento, item non
+    gestiti) non hanno un limite proprio, ma restano soggetti ai limiti di dimensione.
+  - Si decide item per item, dopo il parsing e prima del buffer: gli item oltre il limite si scartano e
+    gli altri si accettano. `429` solo se tutti gli item dell'envelope sono stati limitati; altrimenti
+    `200`, e `X-Sentry-Rate-Limits` riporta le sole categorie limitate (con scope `project`). Gli scarti
+    si contano in `client_outcomes` con reason `rate_limited`: categoria `error` per un evento,
+    `transaction` per ogni transaction o segmento e `span` per i loro span.
+  - Il limite per IP (`RONDA_IP_PER_MINUTE`) vale solo per le richieste con header `Origin`, cioè dei
+    browser: un server manda da un IP solo tutto il suo traffico.
+  - `events_per_minute` diventa `errors_per_minute`. Le migrazioni sono solo additive tra due release, quindi
+    la "rinomina" è una colonna nuova con i valori copiati; la vecchia resta, scritta insieme alla nuova
+    dalle impostazioni, perché l'immagine della fase 1 la legge ancora in caso di rollback, e si toglie
+    in una release successiva.
+- **Metodo nella chiave degli span:** per i segmenti `http.server` `segment_name` è `METODO nome`, come
+  la route nella chiave delle transaction (anche in `query_repeats`). Gli aggregati degli span si
+  ricreano: GET e POST dello stesso path non si sommano più.
+- **Migrazioni degli aggregati contro i job:** un job di refresh parte appena la sua policy esiste, e un
+  `ALTER` o un `DROP` sulla stessa vista che lo incrocia va in deadlock. Le migrazioni degli aggregati
+  tolgono prima i job delle viste che toccano, poi fanno `ALTER` e `DROP`, poi aggiungono le policy;
+  un'installazione nuova passa al primo colpo.
+- **Trace a livello di organizzazione:** `/orgs/{org}/traces/{trace_id}` raccoglie transaction e span
+  di tutti i progetti dell'organizzazione con quel `trace_id` (frontend → backend). Gli id dei progetti
+  li calcola il server dall'organizzazione della route, mai dall'input; quello che sta in progetti di
+  altre organizzazioni non compare, nemmeno nei conteggi. Un `trace_id` senza transaction né span
+  nell'organizzazione è `404`.
+  - **Indicazione temporale:** i link alle trace portano `?ts=<unix>`, e la ricerca guarda `ts ± 1 h`;
+    senza `ts`, gli ultimi 7 giorni (la retention degli span). Tutte le ricerche (transaction, span,
+    eventi) sono limitate nel tempo, così toccano pochi chunk.
+- **Waterfall costruito nel backend** (`apps/web/telemetry`), Vue disegna soltanto:
+  - albero da `parent_span_id`, anche tra progetti (lo span `http.client` del frontend è il genitore
+    della transaction del backend); le radici delle transaction sono nodi come gli span;
+  - offset e larghezze in millisecondi dall'inizio della trace; un figlio che esce dal genitore
+    (orologi diversi tra servizi) si mostra com'è, senza tagliarlo;
+  - tempo proprio = durata meno l'unione degli intervalli dei figli, ritagliati sul genitore;
+  - uno span il cui genitore non c'è va sotto la radice della sua transaction, marcato "parent missing";
+    una transaction il cui genitore non c'è è una radice della trace;
+  - fratelli consecutivi con lo stesso `group_hash`, 3 o più, diventano una riga "× N" espandibile, con
+    i figli dentro;
+  - al massimo 2.000 righe in ordine di inizio, in profondità; oltre, il numero di quelle mancanti;
+  - un avviso se una transaction ha `spans_dropped > 0`.
+- **Errori collegati:**
+  - gli eventi con quel `trace_id` sono marcatori sullo span di `contexts.trace.span_id` o, se quello
+    span non c'è, sulla radice della loro transaction (o della trace), con link alla issue e all'evento;
+  - `events.transaction`, il nome della transaction dell'evento (troncato a 200), è una colonna estratta
+    da ingest, con indice `(project_id, transaction, ts desc)`: il dettaglio di una route elenca le issue
+    dei suoi eventi nel periodo. Gli eventi già scritti restano senza, nessun backfill;
+  - dal dettaglio di un evento, "View trace" se esiste una transaction con quel `trace_id`.
+- **Vista della transaction:** request, utente, tag e contesti dal `payload` della transaction, con lo
+  stesso normalizzatore di `EventView` (strutture fisse, valori troncati, tutto come testo): le parti
+  comuni si estraggono, non si duplicano.
 
 ## Funzionalità per fasi
 
@@ -634,8 +692,9 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   contro le gzip bomb), 1 MB per singolo item; tutti configurabili.
 - JSON con profondità massima, stringhe troncate, al massimo 100 frame per stack trace e 1.000 span
   per transaction.
-- Rate limit per chiave e per IP (token bucket in memoria) con risposta `429`; origini CORS consentite
-  e filtri in ingresso per i progetti browser.
+- Rate limit per progetto e per categoria, e per IP sulle richieste dei browser (token bucket in
+  memoria, vedi [Trace della 2C](#trace-e-correzioni-2c)); origini CORS consentite e filtri in ingresso
+  per i progetti browser.
 - Richieste in decodifica contemporanee limitate (default 32, oltre → `503`): ogni richiesta può tenere
   in memoria fino a 10 MB di body e gli eventi decodificati.
 
