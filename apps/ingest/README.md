@@ -87,6 +87,12 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `SELECT client_outcomes.(bucket, project_id, category, reason)` | Chiave di `ON CONFLICT` dell'upsert |
 | `SELECT client_outcomes.quantity` | Letto da `DO UPDATE` (`quantity + excluded.quantity`) |
 | `UPDATE client_outcomes.quantity` | `DO UPDATE` dell'upsert |
+| `INSERT transactions` | Scrittura delle transaction dalla tabella di staging, con `spans_dropped` |
+| `SELECT transactions.(project_id, trace_id, segment_id, ts)` | Chiave di `ON CONFLICT DO NOTHING` e `RETURNING` delle transaction inserite davvero, i cui span si scrivono |
+| `INSERT spans` | Scrittura degli span dalla tabella di staging |
+| `SELECT spans.(project_id, segment_id, span_id, ts)` | Chiave di `ON CONFLICT DO NOTHING` (span v2 rimandati) |
+| `INSERT span_groups` | Un gruppo nuovo con la sua descrizione normalizzata |
+| `SELECT span_groups.(project_id, group_hash)` | Chiave di `ON CONFLICT DO NOTHING` |
 
 Non ha altri permessi: niente `DELETE`, niente `TRUNCATE`, niente accesso a utenti, sessioni o code.
 La separazione dei permessi di `web` e `worker` arriva nella fase 1C.

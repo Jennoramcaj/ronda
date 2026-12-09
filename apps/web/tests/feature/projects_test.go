@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
 	"go.laravel.com/queuetest"
 
 	"app/actions"
@@ -133,10 +134,24 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 			`insert into issue_environments (issue_id, environment, first_seen, last_seen, times_seen)
 			 select id, '', now(), now(), 1 from issues where project_id = ?`,
 			`insert into issue_history (issue_id, action) select id, 'resolved' from issues where project_id = ?`,
+			`insert into transactions (ts, received_at, project_id, trace_id, segment_id, name, op, duration_ms, sample_rate, payload)
+			 values (now(), now(), ?, gen_random_uuid(), 1, '/', 'http.server', 10, 1, '{}')`,
+			`insert into spans (ts, project_id, trace_id, segment_id, span_id, op, group_hash, duration_ms, sample_rate)
+			 values (now(), ?, gen_random_uuid(), 1, 2, 'db', 3, 5, 1)`,
+			`insert into span_groups (project_id, group_hash, op, description, first_seen) values (?, 3, 'db', 'select ?', now())`,
 		} {
 			if _, err := db.Exec(ctx, sql, p.ID); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+
+	// A bucket materialized long ago, outside any refresh window.
+	for _, p := range []models.Project{doomed, kept} {
+		if _, err := db.Exec(ctx, `
+			insert into `+materialization(t, client, "transaction_stats_1h")+` (bucket, project_id, op, name, weighted_count, count, errors, duration_sum, durations)
+			select now() - interval '200 days', ?, 'http.server', '/secret-route', 1, 1, 0, 10, uddsketch(200, 0.001, 10.0)`, p.ID); err != nil {
+			t.Fatal(err)
 		}
 	}
 
@@ -149,7 +164,8 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 	}
 	client.Attempt(jobs.DeleteProject{ProjectID: doomed.ID}).AssertSucceeded()
 
-	for _, table := range []string{"events", "client_outcomes", "issues"} {
+	for _, table := range []string{"events", "client_outcomes", "issues", "transactions", "spans", "span_groups",
+		"transaction_stats_1m", "span_stats_1m", "issue_counts_1m", materialization(t, client, "transaction_stats_1h")} {
 		client.AssertDatabaseMissing(table, db.Values{"project_id": doomed.ID})
 		client.AssertDatabaseHas(table, db.Values{"project_id": kept.ID})
 	}
@@ -158,4 +174,17 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 	client.AssertDatabaseCount("issue_history", 1)
 	client.AssertDatabaseMissing("projects", db.Values{"id": doomed.ID})
 	client.Attempt(jobs.DeleteProject{ProjectID: doomed.ID}).AssertSucceeded()
+}
+
+// materialization is the hypertable where a continuous aggregate keeps its
+// materialized buckets.
+func materialization(t *testing.T, client *laraveltest.Client, view string) string {
+	t.Helper()
+	table, err := db.SelectOne[string](client.Context(), `
+		select format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name)
+		from timescaledb_information.continuous_aggregates where view_name = ?`, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return table
 }

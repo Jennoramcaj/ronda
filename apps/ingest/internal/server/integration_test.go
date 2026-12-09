@@ -63,7 +63,8 @@ func integration(t *testing.T) (*pgxpool.Pool, string) {
 	}
 	t.Cleanup(admin.Close)
 	// Each test starts from empty tables.
-	_, err = admin.Exec(context.Background(), `truncate organizations, projects, project_keys, issues, issue_activity, events, client_outcomes restart identity cascade`)
+	_, err = admin.Exec(context.Background(), `truncate organizations, projects, project_keys, issues, issue_activity, events, client_outcomes,
+		transactions, spans, span_groups restart identity cascade`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,14 @@ func setup(base string) error {
 
 	// migrate, then migrate:fresh: the second run checks that dropping and
 	// recreating the schema rebuilds hypertables and their policies.
+	// migrate:fresh drops views with DROP VIEW, which TimescaleDB refuses for
+	// continuous aggregates, so they go first, as in development (CLAUDE.md).
 	for _, command := range []string{"migrate", "migrate:fresh"} {
+		if command == "migrate:fresh" {
+			if err := dropContinuousAggregates(ctx, adminURL); err != nil {
+				return err
+			}
+		}
 		cmd := exec.Command("go", "run", ".", command, "--force")
 		cmd.Dir = filepath.Join("..", "..", "..", "web")
 		cmd.Env = append(os.Environ(), "DATABASE_URL="+adminURL)
@@ -105,7 +113,33 @@ func setup(base string) error {
 			return &migrateError{err, string(out)}
 		}
 	}
-	return nil
+
+	// A background refresh racing a test's truncate fails it with "tuple
+	// concurrently updated": tests refresh the aggregates themselves.
+	admin, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		return err
+	}
+	defer admin.Close(ctx)
+	_, err = admin.Exec(ctx, `select alter_job(job_id, scheduled => false) from timescaledb_information.jobs
+		where proc_name = 'policy_refresh_continuous_aggregate'`)
+	return err
+}
+
+func dropContinuousAggregates(ctx context.Context, url string) error {
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	_, err = conn.Exec(ctx, `do $$
+		declare v record;
+		begin
+			for v in select view_schema, view_name from timescaledb_information.continuous_aggregates loop
+				execute format('drop materialized view if exists %I.%I cascade', v.view_schema, v.view_name);
+			end loop;
+		end $$`)
+	return err
 }
 
 type migrateError struct {
@@ -388,11 +422,19 @@ func TestIntegrationFreshSchemaHasHypertablesAndPolicies(t *testing.T) {
 			join timescaledb_information.hypertables h using (hypertable_schema, hypertable_name)
 			where not h.compression_enabled
 			union all
-			select proc_name || ' ' || hypertable_name || ' ' || coalesce(config->>'compress_after', config->>'drop_after')
+			select proc_name || ' ' || hypertable_name || ' ' || coalesce(config->>'compress_after', config->>'drop_after', config->>'start_offset')
 			from timescaledb_information.jobs where hypertable_name is not null
 		) s`)
-	want := "client_outcomes 7 days, events 1 day compressed, policy_compression events 1 day, " +
-		"policy_retention client_outcomes 30 days, policy_retention events 30 days"
+	want := "client_outcomes 7 days, events 1 day compressed, " +
+		"policy_compression events 1 day, policy_compression spans 1 day, policy_compression transactions 1 day, " +
+		"policy_refresh_continuous_aggregate issue_counts_1h 3 days, policy_refresh_continuous_aggregate issue_counts_1m 03:00:00, " +
+		"policy_refresh_continuous_aggregate span_stats_1h 3 days, policy_refresh_continuous_aggregate span_stats_1m 03:00:00, " +
+		"policy_refresh_continuous_aggregate transaction_stats_1h 3 days, policy_refresh_continuous_aggregate transaction_stats_1m 03:00:00, " +
+		"policy_retention client_outcomes 30 days, policy_retention events 30 days, " +
+		"policy_retention issue_counts_1h 395 days, policy_retention issue_counts_1m 30 days, " +
+		"policy_retention span_stats_1h 395 days, policy_retention span_stats_1m 30 days, policy_retention spans 7 days, " +
+		"policy_retention transaction_stats_1h 395 days, policy_retention transaction_stats_1m 30 days, policy_retention transactions 30 days, " +
+		"spans 1 day compressed, transactions 1 day compressed"
 	if got != want {
 		t.Errorf("after migrate:fresh:\n got %s\nwant %s", got, want)
 	}

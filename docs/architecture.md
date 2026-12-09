@@ -237,8 +237,8 @@ in UI unisce `issue_history` con `first_seen` e `regressed_at` della issue.
 |----------------|--------------------|
 | `events`       | ts, received_at, project_id, event_id, fingerprint, level, platform, environment, release, title, culprit, trace_id, utente e tag (`jsonb`), evento ripulito (`jsonb`); unico `(project_id, event_id, ts)` |
 | `client_outcomes` | bucket al minuto, project_id, category, reason, quantity (upsert per chiave) |
-| `transactions` | ts, received_at, project_id, environment, release, trace_id, segment_id (span_id della radice), name, source, op, status, http_method, http_status, duration_ms, sample_rate, spans_dropped, user (`jsonb`), payload (`jsonb`: la transaction ripulita **senza** gli span) |
-| `spans`        | ts, project_id, environment, trace_id, segment_id, span_id, parent_span_id, op, group_hash (`bigint`), segment_name, segment_op, status, duration_ms, http_status, cache_hit; nessuna descrizione grezza |
+| `transactions` | ts, received_at, project_id, environment, release, trace_id, segment_id (span_id della radice), name, source, op, status, http_method, http_status, duration_ms, sample_rate, spans_dropped, user (`jsonb`), payload (`jsonb`: la transaction ripulita **senza** gli span); unico `(project_id, trace_id, segment_id, ts)` |
+| `spans`        | ts, project_id, environment, trace_id, segment_id, span_id, parent_span_id, op, group_hash (`bigint`), segment_name, segment_op, status, duration_ms, sample_rate (della transaction, per i conteggi pesati), http_status, cache_hit; nessuna descrizione grezza; unico `(project_id, segment_id, span_id, ts)` |
 | `span_groups`  | (project_id, group_hash) → op, descrizione normalizzata, first_seen: la descrizione di ogni gruppo, una volta sola (tabella normale) |
 | `check_ins`    | ts, project_id, monitor, stato, durata |
 | `logs`         | ts, project_id, livello, testo, attributi (`jsonb`), trace_id |
@@ -315,8 +315,11 @@ lasciano l'organizzazione senza owner.
 
 Cancellare un progetto revoca subito tutte le sue chiavi e imposta `projects.deletion_requested_at`:
 da quel momento il progetto è nascosto in UI e ingest rifiuta le sue chiavi entro il ricaricamento della
-cache. Un job in coda (`jobs.DeleteProject`) cancella `events`, `client_outcomes`, `issues` (con
-`issue_activity`, `issue_environments` e `issue_history` in cascata) e infine il progetto. Il job è idempotente: se fallisce a metà, il retry
+cache. Un job in coda (`jobs.DeleteProject`) cancella `events`, `client_outcomes`, `transactions`,
+`spans`, `span_groups`, le righe del progetto nelle tabelle di materializzazione degli aggregati continui
+(un refresh ricalcolerebbe solo i bucket della sua finestra: quelli più vecchi terrebbero nomi e conteggi
+fino alla retention), `issues` (con `issue_activity`, `issue_environments` e `issue_history` in
+cascata) e infine il progetto. Il job è idempotente: se fallisce a metà, il retry
 riparte da dove era arrivato.
 
 ### Account e accesso
@@ -487,14 +490,20 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
   `transactions.spans_dropped` conta gli scartati. Profondità, stringhe e scrubbing come per gli eventi.
 - **Aggregati continui** (TimescaleDB, `uddsketch` del toolkit):
   - `transaction_stats_1m` per (project_id, environment, op, name): conteggio pesato
-    `sum(1/sample_rate)`, conteggio grezzo, errori (`http_status >= 500` o `status` diverso da `ok`),
+    `sum(1/sample_rate)`, conteggio grezzo, errori (con un `http_status`, solo i 5xx: un 404 ha `status = not_found` ma
+    non è un guasto; senza, `status` presente e diverso da `ok`),
     somma delle durate, `uddsketch` delle durate;
   - `span_stats_1m` per (project_id, environment, op, group_hash, segment_op, segment_name): le stesse
-    metriche, più gli hit di cache;
+    metriche, più hit e letture di cache (`cache_hits`, `cache_lookups`);
   - `issue_counts_1m` per (project_id, fingerprint), dagli `events`;
   - gli orari (`_1h`) sono aggregati sopra quelli al minuto, con `rollup` degli sketch;
-  - real-time solo su quelli al minuto; refresh ogni minuto e ogni ora;
-  - retention: span 7 giorni, transaction 30, aggregati al minuto 30, orari 13 mesi.
+  - real-time solo su quelli al minuto; refresh ogni minuto (ultime 3 ore) e ogni ora (ultimi 3
+    giorni): la finestra resta dentro la retention degli span, o un refresh svuoterebbe bucket i cui
+    dati grezzi non ci sono più;
+  - retention: span 7 giorni, transaction 30, aggregati al minuto 30, orari 13 mesi; `span_groups`
+    non scade (una riga per gruppo, serve agli orari);
+  - `migrate:fresh` del framework fa `DROP VIEW`, che TimescaleDB rifiuta sugli aggregati continui: in
+    sviluppo si eliminano prima (`CLAUDE.md`).
 - **`events.trace_id`**, dal contesto della trace, collega gli errori alle trace (2C).
 - **Estensione `timescaledb_toolkit`:** la crea il superuser con `deploy/db-setup.sql`; la migrazione
   degli aggregati fallisce con un messaggio chiaro se manca. In produzione va creata a mano prima di

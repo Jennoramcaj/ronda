@@ -13,4 +13,6 @@ var All = []db.Migration{
 	{Name: "2026_12_08_100000_add_account_tables", Run: addAccountTables},
 	{Name: "2026_12_09_100000_add_issue_views_tables", Run: addIssueViewsTables},
 	{Name: "2026_12_10_100000_add_alert_tables", Run: addAlertTables},
+	{Name: "2026_12_11_100000_add_trace_tables", Run: addTraceTables},
+	{Name: "2026_12_11_100001_add_trace_aggregates", Run: addTraceAggregates, NoTransaction: true},
 }

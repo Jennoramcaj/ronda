@@ -39,6 +39,8 @@ docker compose -f deploy/compose.dev.yml up -d --wait
 
 # apps/web
 cd apps/web && laravel migrate     # oppure go run . migrate
+# migrate:fresh fa DROP VIEW, che TimescaleDB rifiuta sui continuous aggregate: prima eliminali
+psql postgres://postgres:postgres@127.0.0.1:5433/ronda -c "select format('drop materialized view if exists %I cascade;', view_name) from timescaledb_information.continuous_aggregates" -At | psql postgres://postgres:postgres@127.0.0.1:5433/ronda
 cd apps/web && npm run types:check && npm run check && npm run build
 
 # Dashboard: http://localhost:8000 (il primo account registrato è l'admin dell'istanza).

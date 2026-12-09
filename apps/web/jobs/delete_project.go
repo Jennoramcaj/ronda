@@ -10,10 +10,16 @@ import (
 
 // DeleteProject deletes a project whose deletion was requested, with its
 // telemetry and issues. Each step is idempotent, so a retry resumes where a
-// failed attempt stopped. events and client_outcomes have no foreign key to
-// projects, so they are deleted here explicitly; issue_activity,
-// issue_environments and issue_history go with their issues, alert_rules and
-// alert_deliveries with the project.
+// failed attempt stopped. Telemetry tables have no foreign key to projects,
+// so they are deleted here explicitly; issue_activity, issue_environments and
+// issue_history go with their issues, alert_rules and alert_deliveries with
+// the project.
+//
+// Deleting raw rows only invalidates the continuous aggregates: a refresh
+// recomputes the buckets inside its window (the last hours), while older
+// buckets would keep the project's names and counts until their retention.
+// So the project's rows are deleted from each aggregate's materialization
+// hypertable too, which the owner role can write.
 type DeleteProject struct {
 	ProjectID int64
 }
@@ -37,10 +43,38 @@ func (j DeleteProject) Handle(ctx context.Context) error {
 	for _, sql := range []string{
 		`delete from events where project_id = ?`,
 		`delete from client_outcomes where project_id = ?`,
+		`delete from transactions where project_id = ?`,
+		`delete from spans where project_id = ?`,
+		`delete from span_groups where project_id = ?`,
+	} {
+		if _, err := db.Exec(ctx, sql, j.ProjectID); err != nil {
+			return err
+		}
+	}
+	if err := deleteFromAggregates(ctx, j.ProjectID); err != nil {
+		return err
+	}
+	for _, sql := range []string{
 		`delete from issues where project_id = ?`,
 		`delete from projects where id = ?`,
 	} {
 		if _, err := db.Exec(ctx, sql, j.ProjectID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteFromAggregates(ctx context.Context, projectID int64) error {
+	tables, err := db.Select[string](ctx, `
+		select format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name)
+		from timescaledb_information.continuous_aggregates
+		where view_schema = current_schema()`)
+	if err != nil {
+		return err
+	}
+	for _, table := range tables {
+		if _, err := db.Exec(ctx, `delete from `+table+` where project_id = ?`, projectID); err != nil {
 			return err
 		}
 	}
