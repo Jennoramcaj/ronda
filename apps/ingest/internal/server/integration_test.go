@@ -101,19 +101,31 @@ func setup(base string) error {
 	// The continuous aggregates live in their own schema, out of the search
 	// path, so migrate:fresh doesn't try DROP VIEW on them: they go with the
 	// hypertables they read.
+	// A background job (refresh, compression, retention) racing a drop, an
+	// ALTER or a test's truncate fails it with "tuple concurrently updated" or
+	// a deadlock: jobs are
+	// unscheduled after each command, which is retried when one got in the
+	// way, and tests refresh the aggregates themselves.
+	const unschedule = `select alter_job(job_id, scheduled => false) from timescaledb_information.jobs where job_id >= 1000`
 	for _, command := range []string{"migrate", "migrate:fresh"} {
-		cmd := exec.Command("go", "run", ".", command, "--force")
-		cmd.Dir = filepath.Join("..", "..", "..", "web")
-		cmd.Env = append(os.Environ(), "DATABASE_URL="+adminURL)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return &migrateError{err, string(out)}
+		for attempt := 0; ; attempt++ {
+			cmd := exec.Command("go", "run", ".", command, "--force")
+			cmd.Dir = filepath.Join("..", "..", "..", "web")
+			cmd.Env = append(os.Environ(), "DATABASE_URL="+adminURL)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				break
+			}
+			if attempt == 5 || !strings.Contains(string(out), "tuple concurrently") && !strings.Contains(string(out), "deadlock detected") {
+				return &migrateError{err, string(out)}
+			}
+			time.Sleep(time.Second)
+		}
+		if err := whileJobsRun(ctx, adminURL, unschedule); err != nil {
+			return err
 		}
 	}
-
-	// A background job (refresh, compression, retention) racing a test's
-	// truncate fails it with "tuple concurrently updated": tests refresh the
-	// aggregates themselves.
-	return whileJobsRun(ctx, adminURL, `select alter_job(job_id, scheduled => false) from timescaledb_information.jobs where job_id >= 1000`)
+	return nil
 }
 
 // whileJobsRun runs sql, again while it fails because a background job is

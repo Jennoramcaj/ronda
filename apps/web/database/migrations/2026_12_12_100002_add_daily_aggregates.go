@@ -34,12 +34,14 @@ func addDailyAggregates(ctx context.Context) error {
 		group by 1, project_id, environment, op, group_hash, segment_op, segment_name
 		with no data`,
 	}
+	// Compression set before the policies: a refresh job starts as soon as its
+	// policy exists, and an ALTER racing it deadlocks.
 	for _, view := range []string{"transaction_stats_1d", "span_stats_1d"} {
 		statements = append(statements,
-			`select add_continuous_aggregate_policy('aggregates.`+view+`', start_offset => interval '3 days', end_offset => interval '1 hour', schedule_interval => interval '1 hour', if_not_exists => true)`,
-			`select add_retention_policy('aggregates.`+view+`', interval '395 days', if_not_exists => true)`,
 			`alter materialized view aggregates.`+view+` set (timescaledb.compress = true,
 				timescaledb.compress_segmentby = 'project_id', timescaledb.compress_orderby = 'bucket desc')`,
+			`select add_continuous_aggregate_policy('aggregates.`+view+`', start_offset => interval '3 days', end_offset => interval '1 hour', schedule_interval => interval '1 hour', if_not_exists => true)`,
+			`select add_retention_policy('aggregates.`+view+`', interval '395 days', if_not_exists => true)`,
 			`select add_compression_policy('aggregates.`+view+`', compress_after => interval '7 days', if_not_exists => true)`)
 	}
 	for _, sql := range statements {
