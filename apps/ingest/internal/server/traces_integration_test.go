@@ -121,6 +121,11 @@ func TestIntegrationDuplicateTracesLeaveTheAggregatesAlone(t *testing.T) {
 	if n := query[int64](t, admin, `select count(*) from events where trace_id is null`); n != 0 {
 		t.Errorf("%d Laravel events without trace_id", n)
 	}
+	// The route of a request's error, as its transaction names it.
+	if n := query[int64](t, admin, `select count(*) from events e join transactions x
+		on x.project_id = e.project_id and x.trace_id = e.trace_id and x.name = e.transaction`); n == 0 {
+		t.Error("no event names the transaction of its trace")
+	}
 	// An error and the transaction of the same request share the trace.
 	if n := query[int64](t, admin, `select count(*) from events e join transactions x using (project_id, trace_id)`); n == 0 {
 		t.Error("no event joins a transaction by trace_id")

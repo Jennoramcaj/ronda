@@ -43,7 +43,7 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 var columns = map[string][]string{
 	"projects":           {"id", "errors_per_minute", "transactions_per_minute", "allowed_origins"},
 	"project_keys":       {"project_id", "public_key", "revoked_at"},
-	"events":             {"ts", "received_at", "project_id", "event_id", "fingerprint", "level", "platform", "environment", "release", "title", "culprit", "trace_id", "user", "tags", "payload"},
+	"events":             {"ts", "received_at", "project_id", "event_id", "fingerprint", "level", "platform", "environment", "release", "title", "culprit", "trace_id", "transaction", "user", "tags", "payload"},
 	"transactions":       transactionColumns,
 	"spans":              spanColumns,
 	"span_groups":        {"project_id", "group_hash", "op", "description", "first_seen"},
@@ -165,6 +165,7 @@ type Row struct {
 	Release          string // empty is NULL
 	Title, Culprit   string
 	TraceID          [16]byte        // zero is NULL
+	Transaction      string          // empty is NULL
 	User             json.RawMessage // nil is NULL
 	Tags             map[string]string
 	Payload          []byte
@@ -197,7 +198,7 @@ type Result struct {
 }
 
 var stagingColumns = []string{"ts", "received_at", "project_id", "event_id", "fingerprint", "fingerprint_parts",
-	"level", "platform", "environment", "release", "title", "culprit", "trace_id", "user", "tags", "payload"}
+	"level", "platform", "environment", "release", "title", "culprit", "trace_id", "transaction", "user", "tags", "payload"}
 
 // Write stores a batch in one transaction (docs/architecture.md,
 // "Elaborazione nell'ingestion"): events through a staging table without
@@ -228,7 +229,7 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		create temp table staging (
 			ts timestamptz, received_at timestamptz, project_id bigint, event_id uuid, fingerprint char(32),
 			fingerprint_parts jsonb, level text, platform text, environment text, release text, title text,
-			culprit text, trace_id uuid, "user" jsonb, tags jsonb, payload jsonb, inserted boolean not null default false
+			culprit text, trace_id uuid, transaction text, "user" jsonb, tags jsonb, payload jsonb, inserted boolean not null default false
 		) on commit drop`)
 	if err != nil {
 		return err
@@ -252,7 +253,7 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		tags, _ := json.Marshal(r.Tags)
 		src = append(src, []any{r.TS, r.ReceivedAt, r.ProjectID, r.EventID, r.Fingerprint, json.RawMessage(parts),
 			r.Level, r.Platform, nullable(r.Environment), nullable(r.Release), r.Title, r.Culprit,
-			nullableID(r.TraceID), nullableJSON(r.User), json.RawMessage(tags), json.RawMessage(r.Payload)})
+			nullableID(r.TraceID), nullable(r.Transaction), nullableJSON(r.User), json.RawMessage(tags), json.RawMessage(r.Payload)})
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"staging"}, stagingColumns, pgx.CopyFromRows(src)); err != nil {
 		return err
@@ -261,9 +262,9 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 	tag, err := tx.Exec(ctx, `
 		with ins as (
 			insert into events (ts, received_at, project_id, event_id, fingerprint, level, platform, environment,
-			                    release, title, culprit, trace_id, "user", tags, payload)
+			                    release, title, culprit, trace_id, transaction, "user", tags, payload)
 			select ts, received_at, project_id, event_id, fingerprint, level, platform, environment,
-			       release, title, culprit, trace_id, "user", tags, payload
+			       release, title, culprit, trace_id, transaction, "user", tags, payload
 			from staging
 			on conflict (project_id, event_id, ts) do nothing
 			returning project_id, event_id, ts

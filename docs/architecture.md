@@ -646,6 +646,12 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
     da ingest, con indice `(project_id, transaction, ts desc)`: il dettaglio di una route elenca le issue
     dei suoi eventi nel periodo. Gli eventi già scritti restano senza, nessun backfill;
   - dal dettaglio di un evento, "View trace" se esiste una transaction con quel `trace_id`.
+- **Indici per la trace** (misurati con `EXPLAIN ANALYZE` su 4 progetti, 1,4 milioni di transaction e
+  14 milioni di span in 7 giorni, compressi dopo un giorno): bastano le chiavi uniche. `(project_id,
+  trace_id, segment_id, ts)` serve le transaction di una trace e `(project_id, segment_id, span_id, ts)`
+  gli span dei loro segmenti (1–2 ms con `ts ± 1 h`). Sui chunk compressi i batch si scelgono con
+  `project_id` e i min/max di `ts` e `segment_id` (0,5 ms). Gli eventi di una trace usano
+  `events_project_id_trace_id_index`. Senza `ts`, i 7 giorni costano 50 ms per le transaction.
 - **Vista della transaction:** request, utente, tag e contesti dal `payload` della transaction, con lo
   stesso normalizzatore di `EventView` (strutture fisse, valori troncati, tutto come testo): le parti
   comuni si estraggono, non si duplicano.

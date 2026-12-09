@@ -52,7 +52,7 @@ func ParseSpans(payload []byte, dscSampleRate string, lim Limits) (txs []*Transa
 	}
 
 	// Segments first, so the spans of a segment in the same item know its op.
-	segmentOps := map[uint64]string{}
+	segments := map[uint64]*Transaction{}
 	for _, c := range all {
 		if c.m["is_segment"] != true {
 			continue
@@ -66,7 +66,7 @@ func ParseSpans(payload []byte, dscSampleRate string, lim Limits) (txs []*Transa
 		if t.Payload, err = json.Marshal(c.m); err != nil {
 			return nil, nil, 0, err
 		}
-		segmentOps[t.SegmentID] = t.Op
+		segments[t.SegmentID] = t
 		txs = append(txs, t)
 	}
 	for _, c := range all {
@@ -79,7 +79,9 @@ func ParseSpans(payload []byte, dscSampleRate string, lim Limits) (txs []*Transa
 			dropped++
 			continue
 		}
-		s.SegmentOp = segmentOps[s.SegmentID]
+		if t, ok := segments[s.SegmentID]; ok {
+			s.SegmentOp, s.SegmentName = t.Op, t.SegmentName()
+		}
 		spans = append(spans, s)
 	}
 	return txs, spans, dropped, nil

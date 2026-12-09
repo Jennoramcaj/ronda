@@ -533,6 +533,7 @@ func (s *Server) row(payload []byte, headerEventID string, projectID int64, rece
 		Title:            e.Title,
 		Culprit:          e.Culprit,
 		TraceID:          e.TraceID,
+		Transaction:      e.Transaction,
 		User:             e.User,
 		Tags:             e.Tags,
 		Payload:          e.Payload,

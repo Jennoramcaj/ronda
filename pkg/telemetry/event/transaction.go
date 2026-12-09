@@ -44,6 +44,16 @@ type Repeat struct {
 	TotalDurationMS float64
 }
 
+// SegmentName is how the spans and query repeats of a transaction name it:
+// for an http.server transaction the method and the name, like a route of
+// the transaction aggregates ("GET /users/{id}"), else the name.
+func (t *Transaction) SegmentName() string {
+	if t.Op == "http.server" && t.HTTPMethod != "" {
+		return limit(t.HTTPMethod+" "+t.Name, 500)
+	}
+	return t.Name
+}
+
 // Span is one span below a segment. Its description is only in normalized
 // form, as the group it belongs to.
 type Span struct {
@@ -178,7 +188,7 @@ func transactionSpans(raw []any, t *Transaction, lim Limits) ([]Span, int) {
 		s := Span{
 			Start: c.start, DurationMS: c.durationMS, Environment: t.Environment, TraceID: t.TraceID,
 			SegmentID: t.SegmentID, SpanID: c.spanID, ParentSpanID: parent, Op: op,
-			SegmentName: t.Name, SegmentOp: t.Op, SampleRate: t.SampleRate, Status: limit(str(c.m["status"]), 32),
+			SegmentName: t.SegmentName(), SegmentOp: t.Op, SampleRate: t.SampleRate, Status: limit(str(c.m["status"]), 32),
 			HTTPStatus: integer(data["http.response.status_code"]),
 		}
 		s.Description = normalize.Description(op, description)

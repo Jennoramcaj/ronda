@@ -19,6 +19,7 @@ type Event struct {
 	Environment string
 	Release     string
 	TraceID     [16]byte        // zero when the event has no trace context
+	Transaction string          // the transaction the event happened in, "" when none
 	User        json.RawMessage // nil when absent
 	Tags        map[string]string
 	Title       string
@@ -48,6 +49,7 @@ func Parse(payload []byte, envelopeEventID string, lim Limits) (*Event, error) {
 		Platform:    limit(str(m["platform"]), 32),
 		Environment: limit(str(m["environment"]), 200),
 		Release:     limit(str(m["release"]), 200),
+		Transaction: limit(str(m["transaction"]), 200),
 		Tags:        tags(m["tags"]),
 		Timestamp:   timestamp(m["timestamp"]),
 	}

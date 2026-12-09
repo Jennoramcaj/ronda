@@ -50,10 +50,10 @@ func storeEvent(t *testing.T, client *laraveltest.Client, projectID int64, fixtu
 
 	if _, err := db.Exec(ctx, `
 		insert into events (ts, received_at, project_id, event_id, fingerprint, level, platform, environment, release,
-		                    title, culprit, "user", tags, payload)
-		values (?, ?, ?, ?::uuid, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?, ?::jsonb, '{}', ?::jsonb)`,
+		                    title, culprit, trace_id, transaction, "user", tags, payload)
+		values (?, ?, ?, ?::uuid, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?, nullif(?, '')::uuid, nullif(?, ''), ?::jsonb, '{}', ?::jsonb)`,
 		ts, ts, projectID, eventID, e.Fingerprint, e.Level, e.Platform, env, e.Release, e.Title, e.Culprit,
-		nullableJSON(e.User), string(e.Payload)); err != nil {
+		traceText(e.TraceID), e.Transaction, nullableJSON(e.User), string(e.Payload)); err != nil {
 		t.Fatal(err)
 	}
 	parts, _ := json.Marshal(e.FingerprintParts)
@@ -194,4 +194,12 @@ func storeTrace(t *testing.T, client *laraveltest.Client, projectID int64, fixtu
 		}
 	}
 	return storedTrace{TraceID: uuidText(trace), SegmentID: segmentID, Tx: tx}
+}
+
+// traceText is a trace id as hex, or "" for none.
+func traceText(id [16]byte) string {
+	if id == [16]byte{} {
+		return ""
+	}
+	return hex.EncodeToString(id[:])
 }

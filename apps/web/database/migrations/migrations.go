@@ -21,4 +21,5 @@ var All = []db.Migration{
 	{Name: "2026_12_12_100002_add_daily_aggregates", Run: addDailyAggregates, NoTransaction: true},
 	{Name: "2026_12_13_100000_add_category_rate_limits", Run: addCategoryRateLimits},
 	{Name: "2026_12_13_100001_recreate_span_aggregates", Run: recreateSpanAggregates, NoTransaction: true},
+	{Name: "2026_12_13_100002_add_event_transaction", Run: addEventTransaction},
 }
