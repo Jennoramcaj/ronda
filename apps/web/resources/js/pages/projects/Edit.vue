@@ -19,7 +19,14 @@ interface Key {
 }
 
 const props = defineProps<{
-    project: { name: string; slug: string; platform: string; allowed_origins: string[]; events_per_minute: number };
+    project: {
+        name: string;
+        slug: string;
+        platform: string;
+        allowed_origins: string[];
+        events_per_minute: number;
+        n_plus_one_threshold: number;
+    };
     keys: Key[];
     canManage: boolean;
 }>();
@@ -62,6 +69,15 @@ function destroy() {
                 :default-value="project.events_per_minute"
                 hint="Ingest answers 429 above this rate, so SDKs slow down."
                 :error="errors.events_per_minute"
+                required
+            />
+            <TextField
+                label="N+1 threshold"
+                name="n_plus_one_threshold"
+                type="number"
+                :default-value="project.n_plus_one_threshold"
+                hint="A query repeated at least this many times in one request is an N+1 (2 to 100)."
+                :error="errors.n_plus_one_threshold"
                 required
             />
             <fieldset class="flex flex-col gap-2">

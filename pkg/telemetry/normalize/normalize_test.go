@@ -113,6 +113,14 @@ func TestURL(t *testing.T) {
 		"POST https://example.com":                                                             "POST https://example.com",
 		"/users/me/settings":                                                                   "/users/me/settings",
 		"/assets/deadbeefcafe/app.js":                                                          "/assets/deadbeefcafe/app.js",
+		"GET https://api.example.com/users/jane.doe@example.com/orders":                        "GET https://api.example.com/users/{email}/orders",
+		"GET https://api.example.com/users/jane%40example.com":                                 "GET https://api.example.com/users/{email}",
+		"GET https://user:secret@api.example.com/v1/me":                                        "GET https://api.example.com/v1/me",
+		"/reset/eyJhbGciOiJIUzI1NiJ9xQ3vZ8kLmN2pR7tY":                                          "/reset/{token}",
+		"/files/aGVsbG8gd29ybGQgMTIzNDU2Nzg5MA==.pdf":                                          "/files/{token}.pdf",
+		"/docs/getting-started-with-laravel":                                                   "/docs/getting-started-with-laravel",
+		"/oauth/callback":                                                                      "/oauth/callback",
+		"POST https://user:secret@example.com":                                                 "POST https://example.com",
 	}
 	for in, want := range tests {
 		if got := URL(in); got != want {
@@ -129,6 +137,8 @@ func TestCacheKey(t *testing.T) {
 		"sandbox:authors":                                 "sandbox:authors",
 		"laravel_cache/users/7|v2":                        "laravel_cache/users/{id}|v2",
 		"user:1:a, user:2:a":                              "user:{id}:a, user:{id}:a",
+		"session:jane.doe@example.com:cart":               "session:{email}:cart",
+		"token|Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5":              "token|{token}",
 	}
 	for in, want := range tests {
 		if got := CacheKey(in); got != want {
@@ -153,6 +163,29 @@ func TestDescriptionByOp(t *testing.T) {
 	if got := Description("db.sql.query", strings.Repeat("select a from t; ", 1000)); len(got) > MaxLength {
 		t.Errorf("not cut: %d bytes", len(got))
 	}
+}
+
+// FuzzNormalizeURL checks that URLs and cache keys of any shape normalize
+// to a bounded, stable form: normalizing again changes nothing.
+func FuzzNormalizeURL(f *testing.F) {
+	for _, s := range []string{
+		"GET https://user:pw@api.example.com/users/jane@example.com/42?x=1#y",
+		"/files/aGVsbG8gd29ybGQgMTIzNDU2Nzg5MA==.pdf",
+		"user:9f1c2e8a-4b5d-4e6f-8a7b-0c1d2e3f4a5b:2026-12-09|v2, a/b",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		for name, fn := range map[string]func(string) string{"URL": URL, "CacheKey": CacheKey} {
+			got := fn(s)
+			if len(got) > MaxLength {
+				t.Fatalf("%s(%q) is %d bytes", name, s, len(got))
+			}
+			if again := fn(got); again != got && len(got) < MaxLength {
+				t.Fatalf("%s not idempotent:\n in  %q\n out %q\n out %q", name, s, got, again)
+			}
+		}
+	})
 }
 
 func FuzzNormalizeSQL(f *testing.F) {

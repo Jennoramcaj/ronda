@@ -29,6 +29,7 @@ type Project struct {
 	Platform            Platform   `json:"platform"`
 	EventsPerMinute     int64      `json:"events_per_minute" db:",default"`
 	AllowedOrigins      TextArray  `json:"allowed_origins" db:",default"`
+	NPlusOneThreshold   int64      `json:"n_plus_one_threshold" db:",default"`
 	DeletionRequestedAt *time.Time `json:"-"`
 	CreatedAt           time.Time  `json:"-"`
 	UpdatedAt           time.Time  `json:"-"`

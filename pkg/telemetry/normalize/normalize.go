@@ -4,6 +4,7 @@
 package normalize
 
 import (
+	"cmp"
 	"hash/fnv"
 	"regexp"
 	"slices"
@@ -282,12 +283,22 @@ var (
 	uuidSegment = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	hexSegment  = regexp.MustCompile(`^[0-9a-fA-F]{12,}$`)
 	dateSegment = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+	// An email, its @ maybe percent-encoded.
+	emailSegment = regexp.MustCompile(`(?i)^[^@\s/]+(?:@|%40)[^@\s/]+\.[a-z]{2,}$`)
+	// Tokens and base64 hashes: long, letters and digits mixed.
+	tokenSegment = regexp.MustCompile(`^[A-Za-z0-9_+=-]{20,}$`)
+	letter       = regexp.MustCompile(`[A-Za-z]`)
+	digit        = regexp.MustCompile(`[0-9]`)
 )
 
-// segment replaces a variable path or key segment: numbers, UUIDs and long
-// hexadecimal ids become {id}, dates become {date}. An extension stays:
-// 42.json becomes {id}.json.
+// segment replaces a variable path or key segment: emails become {email},
+// numbers, UUIDs and long hexadecimal ids {id}, dates {date}, and long tokens
+// with letters and digits {token}. An extension stays: 42.json becomes
+// {id}.json.
 func segment(s string) string {
+	if emailSegment.MatchString(s) {
+		return "{email}"
+	}
 	stem, ext := s, ""
 	if i := strings.LastIndexByte(s, '.'); i > 0 {
 		stem, ext = s[:i], s[i:]
@@ -299,6 +310,8 @@ func segment(s string) string {
 		return "{id}" + ext
 	case dateSegment.MatchString(stem):
 		return "{date}" + ext
+	case tokenSegment.MatchString(stem) && letter.MatchString(stem) && digit.MatchString(stem):
+		return "{token}" + ext
 	}
 	return s
 }
@@ -327,9 +340,13 @@ func URL(s string) string {
 		rest := s[i+3:]
 		j := strings.IndexByte(rest, '/')
 		if j < 0 {
-			return truncate(method + s)
+			j = len(rest)
 		}
-		prefix, path = s[:i+3]+rest[:j], rest[j:]
+		host := rest[:j]
+		if at := strings.LastIndexByte(host, '@'); at >= 0 {
+			host = host[at+1:] // credentials
+		}
+		prefix, path = s[:i+3]+host, rest[j:]
 	}
 	parts := strings.Split(path, "/")
 	for i, p := range parts {
@@ -367,6 +384,12 @@ func CacheKey(s string) string {
 	return truncate(strings.Join(keys, ", "))
 }
 
+// IsQuery tells whether a span op is a database query: db and db.*, but not
+// db.transaction (begin and commit).
+func IsQuery(op string) bool {
+	return (op == "db" || strings.HasPrefix(op, "db.")) && op != "db.transaction"
+}
+
 // Description normalizes the description of a span by its op: SQL for
 // database queries, URLs for outgoing requests and resources, keys for cache
 // operations. Other descriptions are only cut to MaxLength.
@@ -386,12 +409,13 @@ func Description(op, description string) string {
 
 // GroupHash identifies a group of spans: the FNV-1a 64 hash of the op and the
 // normalized description, as the signed integer Postgres stores in a bigint.
+// It is never 0, the group of the spans past a project's group limit.
 func GroupHash(op, normalized string) int64 {
 	h := fnv.New64a()
 	h.Write([]byte(op))
 	h.Write([]byte{0})
 	h.Write([]byte(normalized))
-	return int64(h.Sum64())
+	return cmp.Or(int64(h.Sum64()), 1)
 }
 
 func truncate(s string) string {

@@ -22,6 +22,7 @@ type Config struct {
 	MaxItems             int   // RONDA_MAX_ITEMS per envelope
 
 	KeyRefresh      time.Duration // RONDA_KEY_REFRESH: how long a revoked key keeps working
+	MaxSpanGroups   int64         // RONDA_MAX_SPAN_GROUPS: span groups per project, checked at each key refresh
 	EventsRetention time.Duration // RONDA_EVENTS_RETENTION: older event timestamps use the receive time
 
 	FlushInterval  time.Duration // RONDA_FLUSH_INTERVAL
@@ -47,6 +48,7 @@ func FromEnv() (Config, error) {
 		MaxItemBytes:         r.int("RONDA_MAX_ITEM_BYTES", 1<<20),
 		MaxItems:             r.int("RONDA_MAX_ITEMS", 100),
 		KeyRefresh:           r.duration("RONDA_KEY_REFRESH", 30*time.Second),
+		MaxSpanGroups:        int64(r.int("RONDA_MAX_SPAN_GROUPS", 20000)),
 		EventsRetention:      r.duration("RONDA_EVENTS_RETENTION", 30*24*time.Hour),
 		FlushInterval:        r.duration("RONDA_FLUSH_INTERVAL", 500*time.Millisecond),
 		FlushRows:            r.int("RONDA_FLUSH_ROWS", 1000),
@@ -76,6 +78,9 @@ func FromEnv() (Config, error) {
 	// A transaction with the most spans must fit, or its envelope gets 503 forever.
 	if maxTrace := event.DefaultLimits.MaxSpans + 1; r.err == nil && c.BufferRows < maxTrace {
 		r.err = fmt.Errorf("RONDA_BUFFER_ROWS (%d) must hold a transaction with its spans (%d rows)", c.BufferRows, maxTrace)
+	}
+	if r.err == nil && c.MaxSpanGroups < 1 {
+		r.err = fmt.Errorf("RONDA_MAX_SPAN_GROUPS (%d) must be at least 1", c.MaxSpanGroups)
 	}
 	return c, r.err
 }

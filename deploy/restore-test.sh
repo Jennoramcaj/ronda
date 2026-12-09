@@ -25,6 +25,7 @@ COUNTS="select (select count(*) from events) || ' events, ' || (select count(*) 
   || (select count(*) from users) || ' users, ' || (select count(*) from alert_channels) || ' channels, '
   || (select count(*) from client_outcomes) || ' outcomes, ' || (select count(*) from transactions) || ' transactions, '
   || (select count(*) from spans) || ' spans, ' || (select count(*) from span_groups) || ' span groups, '
+  || (select count(*) from query_repeats) || ' query repeats, '
   || (select count(*) from aggregates.transaction_stats_1h) || ' hourly transaction stats, '
   || (select count(*) from aggregates.span_stats_1h) || ' hourly span stats'"
 HYPERTABLES="select string_agg(hypertable_name || ':' || compression_enabled, ',' order by hypertable_name)
@@ -58,10 +59,10 @@ for check in COUNTS HYPERTABLES COMPRESSED POLICIES GRANTS; do
 	[ "$before" = "$after" ] || fail "$check differs: $before / $after"
 	echo "    $check: $after"
 done
-[ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "client_outcomes,events,spans,transactions" ] \
+[ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "client_outcomes,events,query_repeats,spans,transactions" ] \
 	|| fail "hypertables missing"
-# Compression and retention: events, transactions, spans and the 6 aggregates; retention of client_outcomes.
-[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 19 ] \
+# Compression and retention: events, transactions, spans, query_repeats and the 6 aggregates; retention of client_outcomes.
+[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 21 ] \
 	|| fail "compression and retention policies missing"
 [ "$(value $TARGET "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'")" = 6 ] \
 	&& [ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name = 'policy_refresh_continuous_aggregate' and scheduled")" = 6 ] \
@@ -98,7 +99,8 @@ sleep 2
 after=$(value $TARGET "select count(*) from transactions")
 # The fixture may already be in the copy: resent, it is a duplicate.
 [ "$after" -ge "$before" ] && [ "$(value $TARGET "select count(*) from spans s join span_groups g using (project_id, group_hash) where s.project_id = $PROJECT")" -gt 0 ] \
-	|| fail "transactions $before -> $after, or no span joins its group"
+	&& [ "$(value $TARGET "select count(*) from query_repeats where project_id = $PROJECT")" -gt 0 ] \
+	|| fail "transactions $before -> $after, or no span joins its group, or no N+1 row"
 echo "    transactions $before -> $after"
 
 echo "OK: $TARGET is a working copy of $SOURCE"

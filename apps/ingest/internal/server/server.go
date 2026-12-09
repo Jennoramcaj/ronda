@@ -265,7 +265,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 
 	// Parse everything before buffering anything, so a bad item rejects the whole request.
 	var rows []store.Row
-	trace := store.Trace{ProjectID: projectID, ReceivedAt: received}
+	trace := store.Trace{ProjectID: projectID, ReceivedAt: received, GroupLimited: project.SpanGroups >= s.cfg.MaxSpanGroups}
 	outcomes := map[store.OutcomeKey]int64{}
 	for _, it := range items {
 		switch it.Type {

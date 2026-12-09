@@ -38,7 +38,7 @@ func testConfig() config.Config {
 		MaxBodyBytes: 1 << 20, MaxDecompressedBytes: 10 << 20, MaxItemBytes: 1 << 20, MaxItems: 100,
 		KeyRefresh: time.Minute, EventsRetention: 30 * 24 * time.Hour,
 		FlushInterval: time.Hour, FlushRows: 1000, BufferRows: 10000, BufferBytes: 64 << 20, WriteRetries: 0,
-		IPPerMinute: 10000, RateLimitKeys: 1000, MaxConcurrent: 4,
+		IPPerMinute: 10000, RateLimitKeys: 1000, MaxConcurrent: 4, MaxSpanGroups: 20000,
 	}
 }
 

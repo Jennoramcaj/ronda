@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -145,6 +146,37 @@ func TestLaravelNPlusOneRepeatsAGroup(t *testing.T) {
 	}
 	if most < 12 {
 		t.Errorf("most repeated query: %d times, want at least 12 (one per author)", most)
+	}
+}
+
+func TestRepeatsCountQueriesOfAStaticTransaction(t *testing.T) {
+	tx, err := ParseTransaction(fixtureItem1(t, "transaction", "n-plus-one-transaction.envelope").payload, "1", Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The posts of each of the 12 authors, and the session read twice.
+	i := slices.IndexFunc(tx.Repeats, func(r Repeat) bool { return r.Count == 12 })
+	if len(tx.Repeats) != 2 || i < 0 {
+		t.Fatalf("repeats = %+v, want a group run 12 times and one twice", tx.Repeats)
+	}
+	var sum float64
+	for _, s := range tx.Spans {
+		if s.GroupHash == tx.Repeats[i].GroupHash {
+			sum += s.DurationMS
+		}
+	}
+	if sum != tx.Repeats[i].TotalDurationMS {
+		t.Errorf("total duration %v, want %v", tx.Repeats[i].TotalDurationMS, sum)
+	}
+
+	tx, err = ParseTransaction(fixtureItem1(t, "transaction", "queries-transaction.envelope").payload, "1", Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range tx.Repeats {
+		if r.Count >= 5 {
+			t.Errorf("queries: %+v is over the default threshold", r)
+		}
 	}
 }
 
@@ -313,9 +345,19 @@ func FuzzParseTransaction(f *testing.F) {
 			t.Fatalf("bad transaction: %+v", tx)
 		}
 		for _, s := range tx.Spans {
-			if s.SpanID == 0 || len(s.Description) > 4<<10 || !utf8.ValidString(s.Description) {
+			if s.SpanID == 0 || s.GroupHash == 0 || len(s.Description) > 4<<10 || !utf8.ValidString(s.Description) {
 				t.Fatalf("bad span: %+v", s)
 			}
+		}
+		total := 0
+		for _, r := range tx.Repeats {
+			if r.Count < 2 || r.GroupHash == 0 {
+				t.Fatalf("bad repeat: %+v", r)
+			}
+			total += r.Count
+		}
+		if total > len(tx.Spans) {
+			t.Fatalf("%d repeats from %d spans", total, len(tx.Spans))
 		}
 	})
 }

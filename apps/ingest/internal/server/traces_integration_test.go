@@ -53,7 +53,7 @@ func traceCounts(t *testing.T, admin *pgxpool.Pool) string {
 
 func truncateTraces(t *testing.T, admin *pgxpool.Pool) {
 	t.Helper()
-	if _, err := admin.Exec(context.Background(), `truncate transactions, spans, span_groups`); err != nil {
+	if _, err := admin.Exec(context.Background(), `truncate transactions, spans, span_groups, query_repeats`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -280,5 +280,106 @@ func TestIntegrationPercentilesFromTheSketches(t *testing.T) {
 	}
 	if got := query[string](t, admin, `select sum(count) || ' ' || sum(weighted_count) from aggregates.transaction_stats_1h`); got != "30000 30000" {
 		t.Errorf("hourly counts: %s", got)
+	}
+}
+
+func laravelFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	return readFile(t, filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", name))
+}
+
+// The N+1 of a static transaction is counted at ingest, once per transaction.
+func TestIntegrationQueryRepeats(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	send := func(name string) {
+		if got := h.do(t, request{key: keyA, body: laravelFixture(t, name)}).StatusCode; got != 200 {
+			t.Fatalf("%s: %d", name, got)
+		}
+		h.buf.Flush(context.Background())
+	}
+	repeats := `select coalesce(string_agg(r.repeats || ' ' || x.name || ' ' || g.description, '; ' order by r.repeats desc), '')
+		from query_repeats r join span_groups g using (project_id, group_hash)
+		join transactions x on x.project_id = r.project_id and x.segment_id = r.segment_id and x.ts = r.ts
+		where r.repeats >= 5`
+
+	send("queries-transaction.envelope")
+	if got := query[string](t, admin, repeats); got != "" {
+		t.Errorf("queries: %s, want no repeat over the default threshold", got)
+	}
+
+	send("n-plus-one-transaction.envelope")
+	want := "12 /scenarios/n-plus-one select * from `posts` where `posts`.`author_id` = ? and `posts`.`author_id` is not null"
+	if got := query[string](t, admin, repeats); got != want {
+		t.Errorf("n-plus-one: %s\nwant %s", got, want)
+	}
+	total := query[float64](t, admin, `select total_duration_ms from query_repeats where repeats = 12`)
+	if sum := query[float64](t, admin, `select sum(s.duration_ms) from spans s join query_repeats r using (project_id, segment_id, group_hash) where r.repeats = 12`); total != sum {
+		t.Errorf("total_duration_ms %v, the spans sum to %v", total, sum)
+	}
+
+	before := query[int64](t, admin, `select count(*) from query_repeats`)
+	send("n-plus-one-transaction.envelope")
+	if after := query[int64](t, admin, `select count(*) from query_repeats`); after != before {
+		t.Errorf("resending the transaction: %d rows, before %d", after, before)
+	}
+}
+
+// Past the span group limit, new groups go to group 0 and are counted.
+func TestIntegrationSpanGroupLimit(t *testing.T) {
+	h, admin, db, keys := integrationHarness(t)
+	ctx := context.Background()
+	send := func(name string) {
+		if got := h.do(t, request{key: keyA, body: laravelFixture(t, name)}).StatusCode; got != 200 {
+			t.Fatalf("%s: %d", name, got)
+		}
+		h.buf.Flush(ctx)
+	}
+	send("queries-transaction.envelope")
+	groups := query[int64](t, admin, `select count(*) from span_groups`)
+	known := query[int64](t, admin, `select count(*) from spans`)
+
+	h.srv.cfg.MaxSpanGroups = groups
+	if err := keys.Load(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	send("n-plus-one-transaction.envelope")
+
+	got := query[string](t, admin, `
+		select (select count(*) from span_groups where group_hash <> 0) || ' ' ||
+		       (select description from span_groups where group_hash = 0) || ' ' ||
+		       (select count(*) from spans where group_hash = 0) || ' ' ||
+		       (select coalesce(sum(quantity), 0) from client_outcomes where reason = 'span_group_limit' and category = 'span') || ' ' ||
+		       (select count(*) from query_repeats r where not exists (
+		           select 1 from span_groups g where g.project_id = r.project_id and g.group_hash = r.group_hash))`)
+	moved := query[int64](t, admin, `select count(*) from spans where group_hash = 0`)
+	if moved == 0 {
+		t.Fatalf("no span went to group 0: %s", got)
+	}
+	want := fmt.Sprintf("%d (group limit reached) %d %d 0", groups, moved, moved)
+	if got != want {
+		t.Errorf("groups, group 0, its spans, outcomes, orphan repeats: %s, want %s", got, want)
+	}
+	// Spans of groups already known keep theirs.
+	if n := query[int64](t, admin, `select count(*) from spans where group_hash <> 0`); n <= known {
+		t.Errorf("%d spans in known groups, want more than the %d of the first transaction", n, known)
+	}
+}
+
+// Emails and credentials in outgoing URLs never reach span_groups.
+func TestIntegrationNoEmailInSpanGroups(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	now := h.srv.now().Unix()
+	payload := fmt.Sprintf(`{"start_timestamp":%d,"timestamp":%d,"transaction":"/users","transaction_info":{"source":"route"},`+
+		`"contexts":{"trace":{"trace_id":"551a2d277976493292612be7aaaef7a2","span_id":"b742618269424ef0","op":"http.server","status":"ok"}},"spans":[`+
+		`{"span_id":"a742618269424ef0","parent_span_id":"b742618269424ef0","op":"http.client","description":"GET https://bob:hunter2@api.example.com/users/jane.doe@example.com?token=abc","start_timestamp":%d,"timestamp":%d},`+
+		`{"span_id":"c742618269424ef0","parent_span_id":"b742618269424ef0","op":"cache.get","description":"profile:jane.doe@example.com","start_timestamp":%d,"timestamp":%d}]}`,
+		now, now+1, now, now+1, now, now+1)
+	if got := h.do(t, request{key: keyA, body: []byte("{}\n{\"type\":\"transaction\"}\n" + payload + "\n")}).StatusCode; got != 200 {
+		t.Fatal(got)
+	}
+	h.buf.Flush(context.Background())
+	got := query[string](t, admin, `select string_agg(description, ' | ' order by description) from span_groups`)
+	if want := "GET https://api.example.com/users/{email} | profile:{email}"; got != want {
+		t.Errorf("span_groups: %s, want %s", got, want)
 	}
 }

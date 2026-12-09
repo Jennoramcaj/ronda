@@ -39,7 +39,7 @@ Variabili d'ambiente, con i default: `RONDA_INGEST_ADDR` (`127.0.0.1:8090`), `RO
 `RONDA_EVENTS_RETENTION` (`720h`), `RONDA_FLUSH_INTERVAL` (`500ms`), `RONDA_FLUSH_ROWS` (1000),
 `RONDA_BUFFER_ROWS` (10000), `RONDA_BUFFER_BYTES` (64 MB), `RONDA_WRITE_RETRIES` (3),
 `RONDA_SHUTDOWN_TIMEOUT` (`15s`), `RONDA_MAX_CONCURRENT` (32), `RONDA_IP_PER_MINUTE` (600),
-`RONDA_RATE_LIMIT_KEYS` (100000), `RONDA_TRUSTED_PROXIES` (CIDR separati da virgola; solo da questi si
+`RONDA_RATE_LIMIT_KEYS` (100000), `RONDA_MAX_SPAN_GROUPS` (20000), `RONDA_TRUSTED_PROXIES` (CIDR separati da virgola; solo da questi si
 legge `X-Forwarded-For`).
 
 ## Limiti noti
@@ -59,6 +59,11 @@ legge `X-Forwarded-For`).
   un envelope rimandato ha gli stessi id e timestamp, e gli span di uno v2 rimandato senza il suo
   segmento si riconoscono da soli. Uno span v2 senza `sentry.segment.id` si scarta; gli span v2 scartati
   (non validi o oltre i 1000) si contano in `client_outcomes` con reason `span_limit_or_invalid`.
+- **N+1 e tetto sui gruppi.** Per ogni item `transaction` le query (`db.*`) ripetute almeno 2 volte vanno
+  in `query_repeats`, nello stesso batch; gli span v2 non ne producono. Un progetto con almeno
+  `RONDA_MAX_SPAN_GROUPS` gruppi in `span_groups` (contati a ogni ricarica delle chiavi, quindi il tetto
+  è morbido di 30 secondi) non ne crea di nuovi: i suoi span di gruppi sconosciuti vanno nel gruppo 0,
+  "(group limit reached)", e si contano in `client_outcomes` con reason `span_group_limit`.
 - **Item non gestiti** (session, check-in, log, profile, replay, span in un formato diverso da v2, tipi
   sconosciuti): accettati e contati in `client_outcomes` con reason `unsupported_item`, non salvati.
 - **`/metrics` è pubblico** come il resto di ingest: espone solo contatori aggregati.
@@ -104,7 +109,9 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `INSERT spans` | Scrittura degli span dalla tabella di staging |
 | `SELECT spans.(project_id, segment_id, span_id, ts)` | Chiave di `ON CONFLICT DO NOTHING`: gli span di una transaction o di un item v2 rimandati non si duplicano |
 | `INSERT span_groups` | Un gruppo nuovo con la sua descrizione normalizzata |
-| `SELECT span_groups.(project_id, group_hash)` | Chiave di `ON CONFLICT DO NOTHING` |
+| `SELECT span_groups.(project_id, group_hash)` | Chiave di `ON CONFLICT DO NOTHING`; numero di gruppi per progetto alla ricarica delle chiavi; gruppi già noti nel tetto e nelle ripetizioni |
+| `INSERT query_repeats` | Le query ripetute almeno 2 volte in una transaction statica (N+1) |
+| `SELECT query_repeats.(project_id, segment_id, group_hash, ts)` | Chiave di `ON CONFLICT DO NOTHING`: una transaction rimandata non duplica le sue ripetizioni |
 
 Non ha altri permessi: niente `DELETE`, niente `TRUNCATE`, niente accesso a utenti, sessioni o code.
 La separazione dei permessi di `web` e `worker` arriva nella fase 1C.

@@ -37,8 +37,9 @@ func CreateProject(ctx context.Context, org *models.Organization, name string, p
 
 // ProjectSettings are the ingestion settings of a project.
 type ProjectSettings struct {
-	AllowedOrigins  []string
-	EventsPerMinute int64
+	AllowedOrigins    []string
+	EventsPerMinute   int64
+	NPlusOneThreshold int64
 }
 
 // UpdateProjectSettings stores the settings, with origins deduplicated and sorted.
@@ -46,8 +47,9 @@ func UpdateProjectSettings(ctx context.Context, project *models.Project, setting
 	origins := slices.Clone(settings.AllowedOrigins)
 	slices.Sort(origins)
 	return model.Update(ctx, project, db.Values{
-		"allowed_origins":   models.TextArray(slices.Compact(origins)),
-		"events_per_minute": settings.EventsPerMinute,
+		"allowed_origins":      models.TextArray(slices.Compact(origins)),
+		"events_per_minute":    settings.EventsPerMinute,
+		"n_plus_one_threshold": settings.NPlusOneThreshold,
 	})
 }
 

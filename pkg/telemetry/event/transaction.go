@@ -33,6 +33,15 @@ type Transaction struct {
 	Payload      []byte          // the cleaned transaction, without its spans
 	Spans        []Span
 	SpansDropped int
+	Repeats      []Repeat // queries repeated in this transaction, only from a transaction item
+}
+
+// Repeat is a query group run more than once by one transaction: the N+1
+// candidates of docs/architecture.md, "Viste di performance".
+type Repeat struct {
+	GroupHash       int64
+	Count           int
+	TotalDurationMS float64
 }
 
 // Span is one span below a segment. Its description is only in normalized
@@ -118,6 +127,7 @@ func ParseTransaction(payload []byte, dscSampleRate string, lim Limits) (*Transa
 	}
 
 	t.Spans, t.SpansDropped = transactionSpans(rawSpans, t, lim)
+	t.Repeats = repeats(t.Spans)
 	if t.Payload, err = json.Marshal(m); err != nil {
 		return nil, err
 	}
@@ -179,6 +189,32 @@ func transactionSpans(raw []any, t *Transaction, lim Limits) ([]Span, int) {
 		out = append(out, s)
 	}
 	return out, dropped
+}
+
+// repeats counts the query groups among a transaction's spans and keeps
+// those run at least twice, ordered by group.
+func repeats(spans []Span) []Repeat {
+	byGroup := map[int64]*Repeat{}
+	for _, s := range spans {
+		if !normalize.IsQuery(s.Op) {
+			continue
+		}
+		r := byGroup[s.GroupHash]
+		if r == nil {
+			r = &Repeat{GroupHash: s.GroupHash}
+			byGroup[s.GroupHash] = r
+		}
+		r.Count++
+		r.TotalDurationMS += s.DurationMS
+	}
+	var out []Repeat
+	for _, r := range byGroup {
+		if r.Count >= 2 {
+			out = append(out, *r)
+		}
+	}
+	slices.SortFunc(out, func(a, b Repeat) int { return cmp.Compare(a.GroupHash, b.GroupHash) })
+	return out
 }
 
 // sampleRate prefers the envelope's dynamic sampling context, then the

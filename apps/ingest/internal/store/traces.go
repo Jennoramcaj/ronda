@@ -3,12 +3,23 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
+// GroupLimitDescription is the description of group 0, where the spans of new
+// groups go once a project is at its span group limit.
+const GroupLimitDescription = "(group limit reached)"
+
+// GroupLimitReason counts those spans in client_outcomes.
+const GroupLimitReason = "span_group_limit"
+
 var transactionColumns = []string{"ts", "received_at", "project_id", "environment", "release", "trace_id", "segment_id",
 	"name", "source", "op", "status", "http_method", "http_status", "duration_ms", "sample_rate", "spans_dropped", "user", "payload"}
+
+var repeatColumns = []string{"ts", "project_id", "environment", "segment_op", "segment_name", "trace_id", "segment_id",
+	"group_hash", "repeats", "total_duration_ms", "sample_rate"}
 
 var spanColumns = []string{"ts", "project_id", "environment", "trace_id", "segment_id", "span_id", "parent_span_id", "op",
 	"group_hash", "segment_name", "segment_op", "status", "duration_ms", "sample_rate", "http_status", "cache_hit"}
@@ -18,7 +29,10 @@ var spanColumns = []string{"ts", "project_id", "environment", "trace_id", "segme
 // (trace_id, segment_id, ts) for a transaction, (segment_id, span_id, ts)
 // for a span, so the spans of a resent transaction are skipped one by one
 // and a span v2 sent again without its segment is too. A new span group
-// stores its normalized description once.
+// stores its normalized description once. For a project at its span group
+// limit, spans of groups not stored yet go to group 0 and are counted in
+// client_outcomes, and their query repeats are dropped. Query repeats are
+// keyed by (segment_id, group_hash, ts), so a resent transaction adds none.
 func writeTraces(ctx context.Context, tx pgx.Tx, traces []Trace, res *Result) error {
 	_, err := tx.Exec(ctx, `
 		create temp table transaction_staging (
@@ -31,17 +45,30 @@ func writeTraces(ctx context.Context, tx pgx.Tx, traces []Trace, res *Result) er
 			parent_span_id bigint, op text, group_hash bigint, segment_name text, segment_op text, status text,
 			duration_ms double precision, sample_rate double precision, http_status smallint, cache_hit boolean,
 			description text
+		) on commit drop;
+		create temp table repeat_staging (
+			ts timestamptz, project_id bigint, environment text, segment_op text, segment_name text, trace_id uuid,
+			segment_id bigint, group_hash bigint, repeats integer, total_duration_ms double precision,
+			sample_rate double precision
 		) on commit drop`)
 	if err != nil {
 		return err
 	}
 
-	var txRows, spanRows [][]any
+	var txRows, spanRows, repeatRows [][]any
+	limited := map[int64]time.Time{} // project at its group limit -> when its spans arrived
 	for _, t := range traces {
+		if t.GroupLimited {
+			limited[t.ProjectID] = t.ReceivedAt
+		}
 		for _, x := range t.Transactions {
 			txRows = append(txRows, []any{x.Start, t.ReceivedAt, t.ProjectID, nullable(x.Environment), nullable(x.Release),
 				x.TraceID, int64(x.SegmentID), x.Name, nullable(x.Source), x.Op, nullable(x.Status), nullable(x.HTTPMethod),
 				nullableInt(x.HTTPStatus), x.DurationMS, x.SampleRate, x.SpansDropped, nullableJSON(x.User), json.RawMessage(x.Payload)})
+			for _, r := range x.Repeats {
+				repeatRows = append(repeatRows, []any{x.Start, t.ProjectID, nullable(x.Environment), x.Op, x.Name, x.TraceID,
+					int64(x.SegmentID), r.GroupHash, r.Count, r.TotalDurationMS, x.SampleRate})
+			}
 		}
 		for _, s := range t.Spans {
 			var parent any
@@ -74,6 +101,11 @@ func writeTraces(ctx context.Context, tx pgx.Tx, traces []Trace, res *Result) er
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"span_staging"}, append(spanColumns, "description"), pgx.CopyFromRows(spanRows)); err != nil {
 		return err
 	}
+	if len(limited) > 0 {
+		if err := limitGroups(ctx, tx, limited, res); err != nil {
+			return err
+		}
+	}
 	tag, err := tx.Exec(ctx, `
 		insert into spans (`+columnList(spanColumns)+`)
 		select `+columnList(spanColumns)+` from span_staging
@@ -90,7 +122,57 @@ func writeTraces(ctx context.Context, tx pgx.Tx, traces []Trace, res *Result) er
 		from span_staging
 		order by project_id, group_hash, ts
 		on conflict (project_id, group_hash) do nothing`)
-	return err
+	if err != nil || len(repeatRows) == 0 {
+		return err
+	}
+
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"repeat_staging"}, repeatColumns, pgx.CopyFromRows(repeatRows)); err != nil {
+		return err
+	}
+	// After span_groups: a repeat whose group never made it there was over the limit.
+	tag, err = tx.Exec(ctx, `
+		insert into query_repeats (`+columnList(repeatColumns)+`)
+		select `+columnList(repeatColumns)+` from repeat_staging r
+		where exists (select 1 from span_groups g where g.project_id = r.project_id and g.group_hash = r.group_hash)
+		on conflict (project_id, segment_id, group_hash, ts) do nothing`)
+	if err != nil {
+		return err
+	}
+	res.Repeats = tag.RowsAffected()
+	return nil
+}
+
+// limitGroups moves the spans of new groups of projects at their limit to
+// group 0 and counts them, per project, at the minute they arrived.
+func limitGroups(ctx context.Context, tx pgx.Tx, limited map[int64]time.Time, res *Result) error {
+	ids := make([]int64, 0, len(limited))
+	for id := range limited {
+		ids = append(ids, id)
+	}
+	rows, err := tx.Query(ctx, `
+		with moved as (
+			update span_staging s set group_hash = 0, description = $2
+			where s.project_id = any($1) and s.group_hash <> 0
+			  and not exists (select 1 from span_groups g where g.project_id = s.project_id and g.group_hash = s.group_hash)
+			returning s.project_id
+		)
+		select project_id, count(*) from moved group by project_id`, ids, GroupLimitDescription)
+	if err != nil {
+		return err
+	}
+	outcomes := map[OutcomeKey]int64{}
+	for rows.Next() {
+		var id, n int64
+		if err := rows.Scan(&id, &n); err != nil {
+			return err
+		}
+		outcomes[OutcomeKey{Bucket: limited[id].Truncate(time.Minute), ProjectID: id, Category: "span", Reason: GroupLimitReason}] = n
+		res.GroupLimited += n
+	}
+	if err := rows.Err(); err != nil || len(outcomes) == 0 {
+		return err
+	}
+	return writeOutcomes(ctx, tx, outcomes)
 }
 
 // columnList quotes column names, all constants of this package.

@@ -47,6 +47,7 @@ var columns = map[string][]string{
 	"transactions":       transactionColumns,
 	"spans":              spanColumns,
 	"span_groups":        {"project_id", "group_hash", "op", "description", "first_seen"},
+	"query_repeats":      repeatColumns,
 	"issues":             {"id", "project_id", "fingerprint", "fingerprint_parts", "title", "culprit", "level", "platform", "status", "first_seen", "last_seen", "times_seen", "first_release", "last_release", "resolved_at", "regressed_at", "created_at", "updated_at"},
 	"issue_environments": {"issue_id", "environment", "first_seen", "last_seen", "times_seen"},
 	"issue_activity":     {"issue_id", "kind", "environments"},
@@ -94,6 +95,7 @@ type Project struct {
 	ID              int64
 	EventsPerMinute int
 	AllowedOrigins  []string
+	SpanGroups      int64 // when the keys were loaded
 }
 
 // Keys returns the active DSN keys with their project.
@@ -109,6 +111,24 @@ func (s *Store) Keys(ctx context.Context) (map[string]Project, error) {
 			return nil, err
 		}
 		projects[p.ID] = p
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	rows, err = s.pool.Query(ctx, `select project_id, count(*) from span_groups group by project_id`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, groups int64
+		if err := rows.Scan(&id, &groups); err != nil {
+			return nil, err
+		}
+		if p, ok := projects[id]; ok {
+			p.SpanGroups = groups
+			projects[id] = p
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -162,6 +182,7 @@ type Trace struct {
 	ReceivedAt   time.Time
 	Transactions []*event.Transaction // their Spans are moved to Spans
 	Spans        []event.Span
+	GroupLimited bool // the project was at its span group limit when the keys were loaded
 }
 
 // Rows counts the rows a trace adds: buffer limits are in rows.
@@ -171,6 +192,7 @@ func (t Trace) Rows() int { return len(t.Transactions) + len(t.Spans) }
 type Result struct {
 	Inserted, NewIssues, Regressed int64
 	Transactions, Spans            int64
+	Repeats, GroupLimited          int64 // query_repeats rows written; spans moved to group 0
 }
 
 var stagingColumns = []string{"ts", "received_at", "project_id", "event_id", "fingerprint", "fingerprint_parts",

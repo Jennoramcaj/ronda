@@ -16,4 +16,6 @@ var All = []db.Migration{
 	{Name: "2026_12_11_100000_add_trace_tables", Run: addTraceTables},
 	{Name: "2026_12_11_100001_add_trace_aggregates", Run: addTraceAggregates, NoTransaction: true},
 	{Name: "2026_12_11_100002_compress_trace_aggregates", Run: compressTraceAggregates},
+	{Name: "2026_12_12_100000_add_query_repeats", Run: addQueryRepeats},
+	{Name: "2026_12_12_100001_recreate_transaction_aggregates", Run: recreateTransactionAggregates, NoTransaction: true},
 }
