@@ -5,6 +5,7 @@ import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import Badge from '@/components/Badge.vue';
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
+import ProjectNav from '@/components/ProjectNav.vue';
 import DataTable from '@/components/DataTable.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
 import SelectField from '@/components/SelectField.vue';
@@ -19,6 +20,7 @@ import {
     levelTones,
     type Point,
 } from '@/types/issues';
+import type { Tabs } from '@/types/performance';
 
 // ECharts is large: it loads with the deferred sparklines, after the list.
 const Sparkline = defineAsyncComponent(() => import('@/components/Sparkline.vue'));
@@ -26,6 +28,7 @@ const Sparkline = defineAsyncComponent(() => import('@/components/Sparkline.vue'
 const props = defineProps<{
     project: { name: string; slug: string; platform: string };
     started: boolean;
+    tabs: Tabs;
     dsn?: string;
     filters?: IssueFilters;
     issues?: CursorPage<IssueRow>;
@@ -108,15 +111,13 @@ const environmentOptions = computed(() => [
 
 <template>
     <Head :title="project.name" />
-    <div class="flex items-center justify-between">
-        <h1 class="flex items-center gap-2 text-xl font-semibold">
-            {{ project.name }} <Badge>{{ project.platform }}</Badge>
-        </h1>
-        <span class="flex gap-4 text-sm">
-            <Link :href="`${base}/alerts`" class="underline">Alerts</Link>
-            <Link :href="`${base}/settings`" class="underline">Settings</Link>
-        </span>
-    </div>
+    <ProjectNav
+        :project="project"
+        :tabs="tabs"
+        active="issues"
+        :environment="filters?.environment"
+        :period="['24h', '7d', '30d'].includes(filters?.period ?? '') ? filters?.period : undefined"
+    />
 
     <template v-if="!started">
         <Card title="No events yet">

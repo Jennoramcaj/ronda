@@ -1,0 +1,185 @@
+// The props of the performance views, as apps/web/telemetry sends them.
+
+export interface PerformanceFilters {
+    environment: string;
+    period: string;
+    sort: string;
+}
+
+export interface Range {
+    period: string;
+    start: string;
+    end: string;
+    step: number;
+}
+
+export interface Tabs {
+    requests: boolean;
+    queries: boolean;
+    n_plus_one: boolean;
+    outgoing_http: boolean;
+    cache: boolean;
+}
+
+export interface Stats {
+    count: number;
+    errors: number;
+    total_time: number;
+    avg: number | null;
+    p50: number | null;
+    p95: number | null;
+    p99: number | null;
+}
+
+export interface StatPoint {
+    t: string;
+    count: number;
+    errors: number;
+    p50: number | null;
+    p95: number | null;
+    status_2xx: number;
+    status_3xx: number;
+    status_4xx: number;
+    status_5xx: number;
+}
+
+export interface Route {
+    method: string;
+    name: string;
+}
+
+export interface RouteRow extends Route, Stats {
+    error_rate: number;
+}
+
+export interface SpanGroup extends Stats {
+    group_hash: string;
+    op: string;
+    description: string;
+    routes: number;
+}
+
+export interface RouteSpans {
+    queries: SpanGroup[];
+    outgoing_http: SpanGroup[];
+    cache: SpanGroup[];
+}
+
+export interface GroupRoute extends Stats {
+    segment_op: string;
+    segment_name: string;
+}
+
+export interface SlowTransaction {
+    ts: string;
+    trace_id: string;
+    duration_ms: number;
+    http_status: number | null;
+    environment: string;
+}
+
+export interface SlowSpan {
+    ts: string;
+    trace_id: string;
+    duration_ms: number;
+    segment_name: string;
+    environment: string;
+}
+
+export interface RepeatRow {
+    segment_op: string;
+    segment_name: string;
+    group_hash: string;
+    description: string;
+    occurrences: number;
+    avg_repeats: number;
+    max_repeats: number;
+    total_time: number;
+    last_seen: string;
+    trace_id: string;
+}
+
+export interface Host extends Stats {
+    host: string;
+    error_rate: number;
+    endpoints: SpanGroup[];
+}
+
+export interface CacheKey {
+    key: string;
+    reads: number;
+    writes: number;
+    deletes: number;
+    hits: number;
+    lookups: number;
+    hit_rate: number | null;
+    total_time: number;
+}
+
+export interface TraceTransaction {
+    ts: string;
+    name: string;
+    op: string;
+    http_method: string;
+    http_status: number | null;
+    status: string;
+    duration_ms: number;
+    environment: string;
+}
+
+export const periods = [
+    { value: '1h', label: 'Last hour' },
+    { value: '6h', label: 'Last 6 hours' },
+    { value: '24h', label: 'Last 24 hours' },
+    { value: '7d', label: 'Last 7 days' },
+    { value: '30d', label: 'Last 30 days' },
+];
+
+/** A path with the shared environment and period, plus extra query values. */
+export function withFilters(
+    path: string,
+    filters: Pick<PerformanceFilters, 'environment' | 'period'>,
+    extra: Record<string, string> = {},
+): string {
+    const query = new URLSearchParams();
+    for (const [k, v] of Object.entries({ environment: filters.environment, period: filters.period, ...extra })) {
+        if (v) {
+            query.set(k, v);
+        }
+    }
+    const s = query.toString();
+    return s ? `${path}?${s}` : path;
+}
+
+/** 0.42 ms, 12 ms, 1.4 s, 2.1 min. */
+export function duration(ms: number | null | undefined): string {
+    if (ms == null) {
+        return '—';
+    }
+    if (ms === 0) {
+        return '0 ms';
+    }
+    if (ms < 1) {
+        return `${ms.toFixed(2)} ms`;
+    }
+    if (ms < 1000) {
+        return `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`;
+    }
+    if (ms < 60_000) {
+        return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
+    }
+    return `${(ms / 60_000).toFixed(1)} min`;
+}
+
+/** Weighted counts are fractional with sampling: whole numbers, compact past 10,000. */
+export function count(n: number): string {
+    return Math.round(n).toLocaleString('en', n >= 10_000 ? { notation: 'compact', maximumFractionDigits: 1 } : {});
+}
+
+export function percent(ratio: number | null | undefined): string {
+    if (ratio == null) {
+        return '—';
+    }
+    const p = ratio * 100;
+    return `${p > 0 && p < 0.1 ? '<0.1' : p.toFixed(p < 10 ? 1 : 0)}%`;
+}

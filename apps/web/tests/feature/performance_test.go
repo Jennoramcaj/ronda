@@ -107,7 +107,7 @@ func TestPerformanceViewsMatchTheRawRows(t *testing.T) {
 	c, p := w.client, w.project.ID
 	env := url.Values{"period": {"24h"}, "environment": {"production"}}
 
-	page := w.as.Get(w.base + "/requests?" + env.Encode()).AssertOK()
+	page := w.as.Get(w.base + "/requests?" + env.Encode()).AssertOK().AssertInertia("performance/Requests")
 	r := page.Prop[telemetry.Range]("range")
 	if r.Period != "24h" || !r.Start.Equal(c.Now().UTC().Truncate(time.Hour).Add(-23*time.Hour)) {
 		t.Fatalf("range = %+v", r)
@@ -196,7 +196,7 @@ func TestPerformanceDetails(t *testing.T) {
 	w := newPerfWorld(t)
 	c, p := w.client, w.project.ID
 	route := url.Values{"period": {"24h"}, "method": {"GET"}, "name": {"/scenarios/n-plus-one"}}
-	page := w.as.Get(w.base + "/requests/route?" + route.Encode()).AssertOK()
+	page := w.as.Get(w.base + "/requests/route?" + route.Encode()).AssertOK().AssertInertia("performance/Route")
 	stats := page.Prop[telemetry.Stats]("stats")
 	r := page.Prop[telemetry.Range]("range")
 	near(t, "route requests", stats.Count, rawFloat(t, c, `select count(*) from transactions where project_id = ? and name = '/scenarios/n-plus-one' and ts >= ? and ts < ?`, p, r.Start, r.End))
@@ -216,7 +216,7 @@ func TestPerformanceDetails(t *testing.T) {
 	}
 
 	group := spans.Queries[i].GroupHash
-	query := w.as.Get(w.base + "/queries/" + group + "?period=24h").AssertOK()
+	query := w.as.Get(w.base + "/queries/" + group + "?period=24h").AssertOK().AssertInertia("performance/Query")
 	if got := query.Prop[telemetry.Stats]("stats"); got.Count != 36 {
 		t.Errorf("query calls = %v, want 36", got.Count)
 	}
@@ -235,7 +235,7 @@ func TestPerformanceDetails(t *testing.T) {
 	w.as.Get(w.base + "/queries/x").AssertNotFound()
 
 	// The trace placeholder: its transactions, only in this project.
-	trace := w.as.Get(w.base + "/traces/" + w.traces[0].TraceID).AssertOK()
+	trace := w.as.Get(w.base + "/traces/" + w.traces[0].TraceID).AssertOK().AssertInertia("performance/Trace")
 	if got := trace.Prop[[]telemetry.TraceTransaction]("transactions"); len(got) != 1 || got[0].Name != "/scenarios/n-plus-one" {
 		t.Errorf("trace = %+v", got)
 	}
