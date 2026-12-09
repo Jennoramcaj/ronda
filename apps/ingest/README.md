@@ -15,6 +15,10 @@ RONDA_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/ronda go tes
 # lanciato dentro la rete Docker per non misurare il port forwarding; il progetto deve avere un
 # events_per_minute alto e ingest un RONDA_IP_PER_MINUTE alto
 go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 800 -spans 30 -duration 120s
+# dati per provare le viste: una fixture con i suoi span (-spans -1); le durate variano attorno ai 200 ms;
+# più repliche insieme restano sotto RONDA_IP_PER_MINUTE (600 di default)
+go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 1 -spans -1 -duration 10m \
+  -fixture fixtures/envelopes/sentry.php.laravel/4.31.0/cache-transaction.envelope
 ```
 
 ## Endpoint

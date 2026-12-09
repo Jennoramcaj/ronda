@@ -2,7 +2,8 @@
 // to measure how many it sustains (docs/deploy.md). Development only: it
 // takes the transaction of a fixture envelope as a template and sends it
 // again and again with a new event_id, trace_id, span ids and timestamps,
-// and as many spans as asked (the fixture's, repeated).
+// and as many spans as asked (the fixture's, repeated; -1 keeps them as they
+// are). Durations vary around 200 ms, so charts and percentiles have a shape.
 //
 //	go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 1 -key <public key> -rate 200 -spans 30 -duration 60s
 package main
@@ -17,6 +18,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
+	mrand "math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
@@ -32,11 +35,11 @@ func main() {
 	key := flag.String("key", "", "public DSN key")
 	fixture := flag.String("fixture", "fixtures/envelopes/sentry.php.laravel/4.31.0/n-plus-one-transaction.envelope", "envelope with a transaction item")
 	rate := flag.Int("rate", 100, "transactions per second")
-	spans := flag.Int("spans", 30, "spans per transaction")
+	spans := flag.Int("spans", 30, "spans per transaction; -1 sends the fixture's own")
 	duration := flag.Duration("duration", 30*time.Second, "how long to send")
 	workers := flag.Int("workers", 32, "concurrent requests")
 	flag.Parse()
-	if *key == "" || *rate <= 0 || *spans < 0 {
+	if *key == "" || *rate <= 0 || *spans < -1 {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -117,7 +120,7 @@ loop:
 	wg.Wait()
 	secs := time.Since(start).Seconds()
 	fmt.Printf("total: sent %d, ok %d (%.0f tx/s, %.0f rows/s), 503/429 %d, other %d, not sent %d\n",
-		sent.Load(), ok.Load(), float64(ok.Load())/secs, float64(ok.Load())*float64(*spans+1)/secs,
+		sent.Load(), ok.Load(), float64(ok.Load())/secs, float64(ok.Load())*float64(len(tmpl.spans)+1)/secs,
 		unavailable.Load(), other.Load(), late.Load())
 	if e := firstErr.Load(); e != nil {
 		fmt.Println("first other:", e)
@@ -153,6 +156,9 @@ func template(path string, n int) (*tmpl, error) {
 		if len(raw) == 0 && n > 0 {
 			return nil, fmt.Errorf("%s: the transaction has no spans to repeat", path)
 		}
+		if n < 0 {
+			n = len(raw)
+		}
 		t := &tmpl{tx: tx}
 		for j := range n {
 			t.spans = append(t.spans, raw[j%len(raw)].(map[string]any))
@@ -162,12 +168,13 @@ func template(path string, n int) (*tmpl, error) {
 	return nil, fmt.Errorf("%s: no transaction item", path)
 }
 
-// envelope builds a new transaction ending at now: 200 ms long, its spans
-// one after the other inside it.
+// envelope builds a new transaction ending at now, about 200 ms long (log-
+// normal), its spans one after the other inside it, of random lengths.
 func (t *tmpl) envelope(now time.Time) []byte {
 	traceID, rootID := id(16), id(8)
 	end := float64(now.UnixMicro()) / 1e6
-	start := end - 0.2
+	length := 0.2 * math.Exp(0.6*mrand.NormFloat64())
+	start := end - length
 
 	tx := make(map[string]any, len(t.tx)+1)
 	for k, v := range t.tx {
@@ -187,16 +194,23 @@ func (t *tmpl) envelope(now time.Time) []byte {
 	delete(trace, "parent_span_id")
 	tx["contexts"] = map[string]any{"trace": trace}
 
-	step := 0.2 / float64(max(1, len(t.spans)))
+	weights, total := make([]float64, len(t.spans)), 0.0
+	for i := range weights {
+		weights[i] = mrand.ExpFloat64()
+		total += weights[i]
+	}
 	spans := make([]any, len(t.spans))
+	at := start
 	for i, s := range t.spans {
 		c := make(map[string]any, len(s))
 		for k, v := range s {
 			c[k] = v
 		}
+		next := at + length*weights[i]/total
 		c["span_id"], c["parent_span_id"], c["trace_id"] = id(8), rootID, traceID
-		c["start_timestamp"], c["timestamp"] = start+float64(i)*step, start+float64(i+1)*step
+		c["start_timestamp"], c["timestamp"] = at, next
 		spans[i] = c
+		at = next
 	}
 	tx["spans"] = spans
 
