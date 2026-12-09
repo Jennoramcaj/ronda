@@ -1,0 +1,109 @@
+# Ronda's pipeline: tests, the image in this project's registry, and a manual deploy on Coolify.
+#
+# Written for a runner with the Docker executor: jobs run in the images below, Postgres runs as a
+# service, and the build job uses Docker-in-Docker (privileged runner). With another executor:
+#   - shell executor: drop `image:` and `services:`, install Go, Node and Docker on the host, start
+#     TimescaleDB yourself and point DATABASE_URL at it, and build with the host's Docker;
+#   - Kubernetes executor, or no privileged runner: replace the build job's docker:dind with an
+#     unprivileged builder such as Kaniko or BuildKit rootless, keeping the same tags.
+#
+# Variables to set in Settings → CI/CD → Variables, protected and masked:
+#   COOLIFY_WEBHOOK  the resource's deploy webhook (Coolify → resource → Webhooks)
+#   COOLIFY_TOKEN    a Coolify API token with the deploy permission
+
+stages: [test, build, deploy]
+
+variables:
+  GO_IMAGE: golang:1.27.4-bookworm
+  NODE_IMAGE: node:22.23.5-bookworm-slim
+  TIMESCALE_IMAGE: timescale/timescaledb-ha:pg17.12-ts2.32.2-r634.1
+  GOPATH: $CI_PROJECT_DIR/.go
+  GOFLAGS: -mod=readonly
+
+.go-cache: &go-cache
+  key:
+    files: [go.work.sum, apps/web/go.sum, apps/ingest/go.sum]
+  paths: [.go/pkg/mod]
+
+.npm-cache: &npm-cache
+  key:
+    files: [apps/web/package-lock.json]
+  paths: [.npm]
+
+go:
+  stage: test
+  image: $GO_IMAGE
+  services:
+    - name: $TIMESCALE_IMAGE
+      alias: db
+  variables:
+    POSTGRES_PASSWORD: postgres
+    POSTGRES_DB: ronda
+    # apps/web tests and ingest's integration tests (which create their own databases).
+    DATABASE_URL: postgres://postgres:postgres@db:5432/ronda?sslmode=disable
+    RONDA_TEST_DATABASE_URL: postgres://postgres:postgres@db:5432/ronda?sslmode=disable
+    APP_ENV: testing
+  cache: *go-cache
+  script:
+    - export APP_KEY=$(cd apps/web && go run . key:generate --show)
+    - test -z "$(gofmt -l apps/web apps/ingest pkg | grep -v node_modules)" || (gofmt -l apps/web apps/ingest pkg; exit 1)
+    - go vet app/... ronda/...
+    - go test app/... ronda/... -count=1
+
+frontend:
+  stage: test
+  image: $NODE_IMAGE
+  cache: *npm-cache
+  script:
+    - cd apps/web
+    - npm ci --cache ../../.npm --no-audit --no-fund
+    - npm run types:check
+    - npm run check
+    - npm run build
+
+govulncheck:
+  stage: test
+  image: $GO_IMAGE
+  cache: *go-cache
+  script:
+    - go install golang.org/x/vuln/cmd/govulncheck@latest
+    - for m in apps/web apps/ingest pkg/telemetry; do (cd $m && $GOPATH/bin/govulncheck ./...) || exit 1; done
+
+npm-audit:
+  stage: test
+  image: $NODE_IMAGE
+  script:
+    - cd apps/web
+    - npm audit --audit-level=low
+
+build-image:
+  stage: build
+  image: docker:27
+  services:
+    - docker:27-dind
+  variables:
+    DOCKER_TLS_CERTDIR: /certs
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker build -f deploy/Dockerfile --build-arg VERSION=$CI_COMMIT_SHORT_SHA -t $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA .
+    - docker push $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        docker tag $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA $CI_REGISTRY_IMAGE:latest
+        docker push $CI_REGISTRY_IMAGE:latest
+      fi
+  rules:
+    - if: $CI_COMMIT_BRANCH
+
+deploy:
+  stage: deploy
+  image: curlimages/curl:8.11.1
+  # Coolify pulls RONDA_IMAGE (latest, which this pipeline just pushed) and restarts the services.
+  script:
+    - curl --fail --silent --show-error --max-time 60 -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  environment:
+    name: production
+  resource_group: production
