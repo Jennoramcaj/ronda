@@ -6,6 +6,7 @@ import App from './App.vue';
 import About from './pages/About.vue';
 import Broken from './pages/Broken.vue';
 import Home from './pages/Home.vue';
+import Items from './pages/Items.vue';
 
 const router = createRouter({
     history: createWebHistory(),
@@ -13,6 +14,7 @@ const router = createRouter({
         { path: '/', name: 'home', component: Home },
         { path: '/about', name: 'about', component: About },
         { path: '/broken', name: 'broken', component: Broken },
+        { path: '/items', name: 'items', component: Items },
     ],
 });
 

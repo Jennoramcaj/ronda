@@ -185,8 +185,8 @@ func promote(w io.Writer, from, to string, all bool) (bool, error) {
 }
 
 type pick struct {
-	name, src string
-	size      int
+	name, src, op string
+	size          int
 }
 
 // pickEnvelopes names the envelopes of one scenario, given in arrival order.
@@ -214,11 +214,23 @@ func pickEnvelopes(scenario string, envelopes []string, all bool) ([]pick, error
 			return nil, fmt.Errorf("%s: %w", src, err)
 		}
 		key, types := itemSet(env)
+		op := transactionOp(env)
+		key = op + "|" + key
 		if b := best[key]; b == nil {
-			best[key] = &pick{scenario + "-" + types, src, len(data)}
+			best[key] = &pick{scenario + "-" + types, src, op, len(data)}
 		} else if len(data) > b.size { // ties keep the first to arrive
 			b.src, b.size = src, len(data)
 		}
+	}
+
+	// A scenario whose transactions have different ops, such as a request and the
+	// queue job it dispatches, keeps one of each, named after the op.
+	ops := map[string]map[string]bool{}
+	for _, p := range best {
+		if ops[p.name] == nil {
+			ops[p.name] = map[string]bool{}
+		}
+		ops[p.name][p.op] = true
 	}
 
 	// Sets that differ only by content type share a name: number the later ones.
@@ -226,6 +238,9 @@ func pickEnvelopes(scenario string, envelopes []string, all bool) ([]pick, error
 	seen := map[string]int{}
 	for _, key := range slices.Sorted(maps.Keys(best)) {
 		p := *best[key]
+		if len(ops[p.name]) > 1 && p.op != "" {
+			p.name += "-" + p.op
+		}
 		if seen[p.name]++; seen[p.name] > 1 {
 			p.name = fmt.Sprintf("%s-%d", p.name, seen[p.name])
 		}
@@ -253,6 +268,30 @@ func itemSet(env *envelope.Envelope) (key, name string) {
 		return "", "empty"
 	}
 	return strings.Join(slices.Sorted(maps.Keys(keys)), ","), strings.Join(slices.Sorted(maps.Keys(names)), "+")
+}
+
+// transactionOp is the op of the first transaction item of env (contexts.trace.op), or "".
+func transactionOp(env *envelope.Envelope) string {
+	for _, it := range env.Items {
+		if it.Type != "transaction" {
+			continue
+		}
+		var t struct {
+			Contexts struct {
+				Trace struct {
+					Op string `json:"op"`
+				} `json:"trace"`
+			} `json:"contexts"`
+		}
+		_ = json.Unmarshal(it.Payload, &t)
+		return strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' {
+				return r
+			}
+			return '-'
+		}, strings.ToLower(t.Contexts.Trace.Op))
+	}
+	return ""
 }
 
 func metaPath(path string) string {

@@ -1,5 +1,5 @@
 {
-  "bytes": 60781,
+  "bytes": 60776,
   "decoded": true,
   "encoding": "gzip",
   "headers": {
@@ -28,5 +28,5 @@
   "method": "POST",
   "path": "/api/1/envelope/",
   "query": {},
-  "receivedAt": "2026-12-07T16:38:43.09964Z"
+  "receivedAt": "2026-12-09T11:45:39.624626Z"
 }

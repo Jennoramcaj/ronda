@@ -5,7 +5,9 @@ Gli envelope reali inviati dagli SDK Sentry sono la base dei test di parser, nor
 ci sono fixture per tutti gli item usati nelle fasi 1 e 2: `event`, `transaction` e `client_report` da
 sentry-laravel; gli stessi più `span` v2 dall'SDK JavaScript. Lo verifica il test di contratto, che
 controlla anche il formato di ogni item `span` v2 (`version: 2`, numero di `items` uguale a
-`item_count`, `span_id`, `trace_id`, `start_timestamp`, `end_timestamp` su ogni span):
+`item_count`, `span_id`, `trace_id`, `start_timestamp`, `end_timestamp` su ogni span) e di ogni
+`transaction` (`contexts.trace` con `span_id`, `op` e `status`; ogni span con `span_id`,
+`parent_span_id`, `op`, `start_timestamp` e `timestamp`):
 
 ```sh
 go test ./pkg/telemetry/envelope -run Phase0 -v    # si salta finché fixtures/envelopes/ è vuota
@@ -56,7 +58,10 @@ scenario → item ricevuti → OK/MISSING ed esce con codice ≠ 0 se manca un i
   raggruppa gli envelope per insieme di tipi di item (per `span` e `log` conta anche il
   `content_type`) e di ogni gruppo tiene il più grande, a parità il primo arrivato:
   `<scenario>-<tipi>.envelope`, con i tipi in ordine alfabetico uniti da `+`
-  (`sample-rate-client_report`, `error-component-span`, `queue-job-transaction`). Con `--all` li tiene
+  (`sample-rate-client_report`, `error-component-span`, `cache-transaction`). Le transaction contano
+  anche l'`op` di `contexts.trace`: se uno scenario ne ha con op diversi (la richiesta e il job che
+  mette in coda), ne tiene una per op con l'op nel nome (`queue-job-transaction-http.server`,
+  `queue-job-transaction-queue.process`). Con `--all` li tiene
   tutti, numerati in ordine di arrivo (`queue-job-1`, `queue-job-2`). Ogni `.envelope` ha accanto il
   suo `.meta.json`; lo scenario `unsorted` non viene mai promosso. Ogni cartella
   `<sdk>/<versione>` promossa viene sostituita per intero: ripromuovi sempre tutti gli scenari di
@@ -72,11 +77,17 @@ scenario → item ricevuti → OK/MISSING ed esce con codice ≠ 0 se manca un i
 | `capture-message` | `\Sentry\captureMessage()` | `event`, `transaction` |
 | `user-context` | `setUser` sullo scope (utente finto) + eccezione | `event`, `transaction` |
 | `custom-fingerprint` | `setFingerprint` + eccezione | `event`, `transaction` |
-| `queries` | 3 query Eloquent diverse | `transaction` |
-| `n-plus-one` | 12 autori, `posts` caricati in un ciclo | `transaction` |
+| `queries` | 3 query Eloquent diverse (MySQL) | `transaction` |
+| `queries-pgsql` | le stesse query e una con placeholder sulla connessione `pgsql` | `transaction` |
+| `slow-query` | `select sleep(0.3)` su MySQL | `transaction` |
+| `n-plus-one` | 12 autori, `posts` caricati in un ciclo (MySQL) | `transaction` |
 | `http-client` | `Http::get` verso una route della stessa app | 2 × `transaction` |
+| `http-client-ids` | 3 `Http::get` con id numerico, UUID ed esadecimale nel path e una query string | 4 × `transaction` |
 | `cache` | miss, put, hit | `transaction` |
+| `cache-keys` | chiavi con id numerico, UUID e data | `transaction` |
 | `queue-job` | dispatch (driver `database`) + `queue:work --stop-when-empty` | 2 × `transaction` |
+| `queue-job-failed` | job che fallisce, ritentato una volta e poi segnato come fallito | `event`, 3 × `transaction` |
+| `console-command` | `artisan sandbox:digest`, che apre la sua transaction (`console.command`) | `transaction` |
 | `scheduler` | `schedule:run` di un comando con `->sentryMonitor()` | 2 × `check_in` |
 | `log` | `Log::info`/`warning` sul canale `sentry_logs` | `log`, `transaction` |
 | `before-send-discard` | eccezione non gestita scartata da `before_send` | `client_report` (`before_send`, `error`), `transaction` |
@@ -99,6 +110,14 @@ Configurazione rilevante (letta dal `vendor/` della versione installata):
   `host.docker.internal`, che con Docker Desktop e OrbStack su macOS arriva al `127.0.0.1` dell'host.
 - `artisan serve` gira con `--no-reload`: serve per `PHP_CLI_SERVER_WORKERS=4` e per far arrivare
   `SENTRY_TRACES_SAMPLE_RATE` al server.
+- Il database principale è MySQL (`mysql:8.4.13`), come nelle app in produzione: l'SQL di SQLite non è
+  rappresentativo. `queries-pgsql` usa un Postgres separato (`postgres:17.12-alpine`), non il database
+  di sviluppo di Ronda. Eloquent scrive nell'SQL, senza binding, gli interi dell'eager loading
+  (`in (1)`) e i `limit`.
+- sentry-laravel 4.31 crea transaction solo per i comandi schedulati (`console.command.scheduled`); per
+  un comando lanciato a mano registra solo breadcrumb e scope. `console-command` apre la transaction nel
+  comando, come farebbe un'app che vuole tracciarli, e sentry-php la lascia senza `status`.
+- Le descrizioni `http.client` di sentry-laravel hanno metodo e URL senza query string.
 
 ### Scenari Vue (`tools/sandbox/vue`)
 
@@ -110,7 +129,13 @@ Configurazione rilevante (letta dal `vendor/` della versione installata):
 | `navigation` | da `/` a `/about` con `traceLifecycle: 'static'` | `transaction` |
 | `pageload-stream` | apre `/` con il default dell'SDK (`stream`) | `span` |
 | `navigation-stream` | da `/` a `/about` con il default (`stream`) | `span` |
+| `fetch` | apre `/items`, che fa due `fetch` con id numerico e UUID nel path, `traceLifecycle: 'static'` | `transaction` |
+| `fetch-stream` | lo stesso con il default (`stream`) | `span` |
 | `sample-rate` | 20 caricamenti con `tracesSampleRate=0.25` | `transaction` (+ `client_report` opzionale) |
+
+In streaming gli span `http.client` si chiamano solo `GET <host>`: path e URL stanno negli attributi
+`url.full` e `url.path`, e l'op in `sentry.op`. La query string non arriva perché la sandbox spegne
+`dataCollection.urlQueryParams`.
 
 `@sentry/vue` 11 ha `traceLifecycle: 'stream'` come default: gli span arrivano come item `span`
 (`application/vnd.sentry.items.span.v2+json`) e non come `transaction`. Per questo gli scenari di
@@ -196,6 +221,6 @@ Aggiorna questa tabella quando le fixture entrano nel repo.
 
 | SDK | Versione | Scenari coperti | Note |
 |---|---|---|---|
-| sentry-laravel | 4.31.0 (sentry-php 4.39.0, PHP 8.6) | tutti i 14 della tabella | catturate nel container; manca il `client_report` per `sample_rate` (limite dell'SDK) |
-| sentry-javascript (vue) | 11.23.0 | tutti i 7 della tabella | `span` v2 anche in `static`: span INP `ui.interaction.click` |
+| sentry-laravel | 4.31.0 (sentry-php 4.39.0, PHP 8.6) | tutti i 21 della tabella | catturate nel container con MySQL e Postgres; manca il `client_report` per `sample_rate` (limite dell'SDK) |
+| sentry-javascript (vue) | 11.23.0 | tutti i 9 della tabella | `span` v2 anche in `static`: span INP `ui.interaction.click` |
 | sentry-react-native | — | — | sandbox pronta, non ancora catturata |

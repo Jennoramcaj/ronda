@@ -1,3 +1,3 @@
-{"sent_at":"2026-12-07T16:39:20.304Z","sdk":{"name":"sentry.javascript.vue","version":"11.23.0"}}
+{"sent_at":"2026-12-09T11:46:49.960Z","sdk":{"name":"sentry.javascript.vue","version":"11.23.0"}}
 {"type":"session"}
-{"sid":"7ae511fe812d4daabb1032dd86a0657d","init":false,"started":"2026-12-07T16:39:20.223Z","timestamp":"2026-12-07T16:39:20.304Z","status":"unhandled","errors":1,"attrs":{"release":"ronda-sandbox-vue@1.0.0","environment":"sandbox"}}
+{"sid":"51c82d77a2224c07b90b3d423a9c9e20","init":false,"started":"2026-12-09T11:46:49.882Z","timestamp":"2026-12-09T11:46:49.960Z","status":"unhandled","errors":1,"attrs":{"release":"ronda-sandbox-vue@1.0.0","environment":"sandbox"}}

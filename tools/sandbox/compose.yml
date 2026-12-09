@@ -11,8 +11,9 @@ services:
       dockerfile_inline: |
         FROM php:8.6.0-cli-trixie
         # mbstring is required by Laravel and not compiled into the official image.
-        RUN apt-get update && apt-get install -y --no-install-recommends unzip libonig-dev \
-            && docker-php-ext-install mbstring \
+        # pdo_mysql and pdo_pgsql for the databases of production apps (SQLite is not representative).
+        RUN apt-get update && apt-get install -y --no-install-recommends unzip libonig-dev libpq-dev \
+            && docker-php-ext-install mbstring pdo_mysql pdo_pgsql \
             && rm -rf /var/lib/apt/lists/*
         COPY --from=composer:2.11.3 /usr/bin/composer /usr/bin/composer
     hostname: sandbox
@@ -24,9 +25,50 @@ services:
       SENTRY_LARAVEL_DSN: ${SANDBOX_DSN:-http://public@host.docker.internal:8099/1}
       SENTRY_TRACES_SAMPLE_RATE: ${SANDBOX_TRACES_SAMPLE_RATE:-1.0}
       PHP_CLI_SERVER_WORKERS: 4
+      # MySQL is the main connection; the queries-pgsql scenario uses the pgsql connection.
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: sandbox
+      DB_USERNAME: sandbox
+      DB_PASSWORD: sandbox
+      PGSQL_HOST: pgsql
+      PGSQL_DATABASE: sandbox
+      PGSQL_USERNAME: sandbox
+      PGSQL_PASSWORD: sandbox
+    depends_on:
+      mysql:
+        condition: service_healthy
+      pgsql:
+        condition: service_healthy
     ports:
       - 127.0.0.1:${SANDBOX_PORT:-8001}:8001
     command: php artisan serve --host=0.0.0.0 --port=8001 --no-reload
+
+  mysql:
+    image: mysql:8.4.13
+    environment:
+      MYSQL_DATABASE: sandbox
+      MYSQL_USER: sandbox
+      MYSQL_PASSWORD: sandbox
+      MYSQL_ROOT_PASSWORD: sandbox-root
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-usandbox", "-psandbox"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  pgsql:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_DB: sandbox
+      POSTGRES_USER: sandbox
+      POSTGRES_PASSWORD: sandbox
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sandbox -d sandbox"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
 
 volumes:
   vendor:

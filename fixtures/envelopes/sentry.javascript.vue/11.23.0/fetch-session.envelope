@@ -1,0 +1,3 @@
+{"sent_at":"2026-12-09T11:46:57.778Z","sdk":{"name":"sentry.javascript.vue","version":"11.23.0"}}
+{"type":"session"}
+{"sid":"07181bad209f49f89da00867f679f9e3","init":true,"started":"2026-12-09T11:46:57.751Z","timestamp":"2026-12-09T11:46:57.751Z","status":"ok","errors":0,"attrs":{"release":"ronda-sandbox-vue@1.0.0","environment":"sandbox"}}

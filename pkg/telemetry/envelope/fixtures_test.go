@@ -68,6 +68,11 @@ func TestFixturesMeetPhase0Gate(t *testing.T) {
 				}
 				typ = "span v2"
 			}
+			if it.Type == "transaction" {
+				if err := checkTransaction(it); err != nil {
+					t.Errorf("%s: transaction item: %v", f, err)
+				}
+			}
 			types[sdk][typ] = true
 		}
 	}
@@ -123,6 +128,60 @@ func checkSpanV2(it Item) error {
 		}
 	}
 	return nil
+}
+
+// checkTransaction checks the transaction contract of phase 2: the root span
+// in contexts.trace and every child span with the fields a trace needs.
+func checkTransaction(it Item) error {
+	var p struct {
+		Contexts struct {
+			Trace map[string]json.RawMessage `json:"trace"`
+		} `json:"contexts"`
+		Spans []map[string]json.RawMessage `json:"spans"`
+	}
+	if err := json.Unmarshal(it.Payload, &p); err != nil {
+		return err
+	}
+	trace := p.Contexts.Trace
+	required := []string{"span_id", "op", "status"}
+	// sentry-php leaves status unset on a transaction the app starts by hand
+	// (the console-command scenario): parsers must not rely on it.
+	if string(trace["op"]) == `"console.command"` {
+		required = required[:2]
+	}
+	for _, field := range required {
+		if v, ok := trace[field]; !ok || string(v) == "null" {
+			return fmt.Errorf("contexts.trace has no %s", field)
+		}
+	}
+	for i, span := range p.Spans {
+		for _, field := range []string{"span_id", "parent_span_id", "op", "start_timestamp", "timestamp"} {
+			if v, ok := span[field]; !ok || string(v) == "null" {
+				return fmt.Errorf("span %d has no %s", i, field)
+			}
+		}
+	}
+	return nil
+}
+
+func TestCheckTransaction(t *testing.T) {
+	const span = `{"span_id":"b","parent_span_id":"a","op":"db.sql.query","start_timestamp":1,"timestamp":2}`
+	for _, tt := range []struct {
+		name, payload string
+		ok            bool
+	}{
+		{"valid", `{"contexts":{"trace":{"span_id":"a","op":"http.server","status":"ok"}},"spans":[` + span + `]}`, true},
+		{"no status", `{"contexts":{"trace":{"span_id":"a","op":"http.server"}},"spans":[]}`, false},
+		{"manual command without status", `{"contexts":{"trace":{"span_id":"a","op":"console.command"}},"spans":[]}`, true},
+		{"no span_id", `{"contexts":{"trace":{"op":"http.server","status":"ok"}}}`, false},
+		{"span without parent", `{"contexts":{"trace":{"span_id":"a","op":"x","status":"ok"}},"spans":[{"span_id":"b","op":"x","start_timestamp":1,"timestamp":2}]}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := checkTransaction(Item{Type: "transaction", Payload: []byte(tt.payload)}); (err == nil) != tt.ok {
+				t.Fatalf("err = %v, want ok = %v", err, tt.ok)
+			}
+		})
+	}
 }
 
 func TestCheckSpanV2(t *testing.T) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -192,5 +193,38 @@ func write(t *testing.T, path, data string) {
 	}
 	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A request and the queue job it dispatches are both transactions: promote keeps
+// one of each, named after their op, instead of only the larger.
+func TestPromoteKeepsOneTransactionPerOp(t *testing.T) {
+	from, to := t.TempDir(), t.TempDir()
+	dir := filepath.Join(from, "sentry.php.laravel", "4.31.0", "queue-job")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tx := func(op, pad string) string {
+		return "{}\n{\"type\":\"transaction\"}\n{\"contexts\":{\"trace\":{\"op\":\"" + op + "\"}},\"pad\":\"" + pad + "\"}\n"
+	}
+	for i, body := range []string{tx("http.server", "large"), tx("queue.process", ""), tx("queue.process", "larger one")} {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("2026-%d-transaction.envelope", i)), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := promote(io.Discard, from, to, false); err != nil || !ok {
+		t.Fatalf("promote = %v, %v", ok, err)
+	}
+	got, _ := filepath.Glob(filepath.Join(to, "*", "*", "*.envelope"))
+	var names []string
+	for _, g := range got {
+		names = append(names, filepath.Base(g))
+	}
+	if strings.Join(names, " ") != "queue-job-transaction-http.server.envelope queue-job-transaction-queue.process.envelope" {
+		t.Fatalf("promoted %v", names)
+	}
+	data, _ := os.ReadFile(filepath.Join(to, "sentry.php.laravel", "4.31.0", "queue-job-transaction-queue.process.envelope"))
+	if !strings.Contains(string(data), "larger one") {
+		t.Errorf("kept the smaller queue.process envelope: %s", data)
 	}
 }

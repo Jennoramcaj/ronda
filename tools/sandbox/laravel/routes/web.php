@@ -1,10 +1,12 @@
 <?php
 
+use App\Jobs\FlakyDigest;
 use App\Jobs\PublishDigest;
 use App\Models\Author;
 use App\Models\Post;
 use App\Sentry\BeforeSend;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
@@ -80,6 +82,47 @@ Route::prefix('scenarios')->group(function () {
     });
 
     Route::get('http-target', fn () => ['ok' => true]);
+    Route::get('http-target/{id}', fn (string $id) => ['id' => $id]);
+
+    // The same queries on the Postgres connection: its SQL differs from MySQL's (quoting, placeholders).
+    Route::get('queries-pgsql', function () {
+        return [
+            'authors' => Author::on('pgsql')->count(),
+            'latest' => Post::on('pgsql')->latest()->limit(5)->pluck('title'),
+            'first' => Author::on('pgsql')->with('posts')->first()?->name,
+            'search' => DB::connection('pgsql')->select('select id from posts where title ilike ? and id > ? order by id limit 3', ['%a%', 1]),
+        ];
+    });
+
+    // Slow on purpose: SLEEP keeps the query running for 300 ms.
+    Route::get('slow-query', function () {
+        return DB::select('select sleep(0.3) as slept, count(*) as posts from posts where title like ?', ['%a%']);
+    });
+
+    // Outgoing requests with ids and query strings in the URL, which normalization must remove.
+    Route::get('http-client-ids', function () {
+        return [
+            Http::timeout(5)->get(url('/scenarios/http-target/12345'), ['page' => 2])->json(),
+            Http::timeout(5)->get(url('/scenarios/http-target/9f1c2e8a-4b5d-4e6f-8a7b-0c1d2e3f4a5b'), ['ref' => 'mail'])->json(),
+            Http::timeout(5)->get(url('/scenarios/http-target/a3f9b2c4d5e6f708'), ['v' => 1])->json(),
+        ];
+    });
+
+    // Cache keys with ids: numeric, uuid and a date.
+    Route::get('cache-keys', function () {
+        Cache::put('user:42:profile', ['name' => 'Sandbox'], 60);
+        $profile = Cache::get('user:42:profile');
+        $views = Cache::get('post:9f1c2e8a-4b5d-4e6f-8a7b-0c1d2e3f4a5b:views');
+        $totals = Cache::remember('report:2026-12-09:totals', 60, fn () => Post::count());
+
+        return compact('profile', 'views', 'totals');
+    });
+
+    Route::get('queue-job-failed', function () {
+        FlakyDigest::dispatch();
+
+        return 'dispatched';
+    });
 
     Route::get('cache', function () {
         Cache::forget('sandbox:authors');

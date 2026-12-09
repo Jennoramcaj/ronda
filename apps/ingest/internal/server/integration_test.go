@@ -24,6 +24,8 @@ import (
 
 	"ronda/ingest/internal/projects"
 	"ronda/ingest/internal/store"
+	"ronda/telemetry/envelope"
+	"ronda/telemetry/event"
 )
 
 // Integration tests run when RONDA_TEST_DATABASE_URL points at a Postgres
@@ -183,27 +185,27 @@ func TestIntegrationFixturesBecomeIssues(t *testing.T) {
 		t.Fatalf("%d events dropped", d)
 	}
 
-	// 5 Laravel events and 2 Vue events; transactions, spans, logs, sessions and check-ins are not stored.
-	if n := query[int64](t, admin, `select count(*) from events where project_id = 1`); n != 5 {
-		t.Errorf("Laravel events: %d, want 5", n)
+	// 6 Laravel events (the failing queue job adds one) and 2 Vue events; transactions, spans, logs, sessions and check-ins are not stored.
+	if n := query[int64](t, admin, `select count(*) from events where project_id = 1`); n != 6 {
+		t.Errorf("Laravel events: %d, want 6", n)
 	}
 	if n := query[int64](t, admin, `select count(*) from events where project_id = 2`); n != 2 {
 		t.Errorf("Vue events: %d, want 2", n)
 	}
-	if n := query[int64](t, admin, `select count(*) from issues where project_id = 1`); n != 5 {
-		t.Errorf("Laravel issues: %d, want 5", n)
+	if n := query[int64](t, admin, `select count(*) from issues where project_id = 1`); n != 6 {
+		t.Errorf("Laravel issues: %d, want 6", n)
 	}
 	if n := query[int64](t, admin, `select count(*) from issues where project_id = 2`); n != 2 {
 		t.Errorf("Vue issues: %d, want 2", n)
 	}
-	if n := query[int64](t, admin, `select count(*) from issue_activity where kind = 'new'`); n != 7 {
-		t.Errorf("new issues in the outbox: %d, want 7", n)
+	if n := query[int64](t, admin, `select count(*) from issue_activity where kind = 'new'`); n != 8 {
+		t.Errorf("new issues in the outbox: %d, want 8", n)
 	}
 	if parts := query[string](t, admin, `select fingerprint_parts::text from issues where title like 'UnexpectedValueException%'`); parts != `["sandbox", "custom-fingerprint"]` {
 		t.Errorf("custom fingerprint parts: %s", parts)
 	}
-	if n := query[int64](t, admin, `select count(*) from events e join issues i using (project_id, fingerprint)`); n != 7 {
-		t.Errorf("events joined to their issue: %d, want 7", n)
+	if n := query[int64](t, admin, `select count(*) from events e join issues i using (project_id, fingerprint)`); n != 8 {
+		t.Errorf("events joined to their issue: %d, want 8", n)
 	}
 
 	// Client reports: before_send from Laravel, sample_rate from Vue.
@@ -217,14 +219,14 @@ func TestIntegrationFixturesBecomeIssues(t *testing.T) {
 	// SDK retries: the same envelopes again change nothing.
 	sendFixtures(t, h, "sentry.php.laravel", 1, keyA)
 	sendFixtures(t, h, "sentry.javascript.vue", 2, keyB)
-	if n := query[int64](t, admin, `select count(*) from events`); n != 7 {
-		t.Errorf("events after resending: %d, want 7", n)
+	if n := query[int64](t, admin, `select count(*) from events`); n != 8 {
+		t.Errorf("events after resending: %d, want 8", n)
 	}
-	if n := query[int64](t, admin, `select sum(times_seen) from issues`); n != 7 {
-		t.Errorf("times_seen after resending: %d, want 7", n)
+	if n := query[int64](t, admin, `select sum(times_seen) from issues`); n != 8 {
+		t.Errorf("times_seen after resending: %d, want 8", n)
 	}
-	if n := query[int64](t, admin, `select count(*) from issue_activity`); n != 7 {
-		t.Errorf("outbox after resending: %d, want 7", n)
+	if n := query[int64](t, admin, `select count(*) from issue_activity`); n != 8 {
+		t.Errorf("outbox after resending: %d, want 8", n)
 	}
 }
 
@@ -241,7 +243,7 @@ func TestIntegrationResolvedIssueRegresses(t *testing.T) {
 	}
 
 	// The same error again, as a new event.
-	again := bytes.Replace(body, []byte("eed64f439ef8442c94686461f5bff4c8"), []byte("eed64f439ef8442c94686461f5bff4c9"), 1)
+	again := bytes.Replace(body, []byte(fixtureEventID(t)), []byte(fixtureEventID(t)[:31]+"9"), 1)
 	if bytes.Equal(again, body) {
 		t.Fatal("event id not found in the fixture")
 	}
@@ -419,9 +421,10 @@ func TestIntegrationTimestampsIgnoreTheSessionTimeZone(t *testing.T) {
 	}
 	h.buf.Flush(context.Background())
 
-	// The fixture's own timestamp: 1796661523.095254.
-	if ts := query[string](t, admin, `select to_char(ts at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') from events`); ts != "2026-12-07 16:38:43.095254" {
-		t.Errorf("events.ts = %s UTC", ts)
+	// The fixture's own timestamp, whatever the session's time zone.
+	want := fixtureTimestamp(t, readFile(t, file)).UTC().Format("2006-01-02 15:04:05.000000")
+	if ts := query[string](t, admin, `select to_char(ts at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') from events`); ts != want {
+		t.Errorf("events.ts = %s UTC, want %s", ts, want)
 	}
 	if !query[bool](t, admin, `select i.first_seen = e.ts and i.last_seen = e.ts from issues i join events e using (project_id, fingerprint)`) {
 		t.Error("issue first_seen/last_seen differ from the event time")
@@ -486,7 +489,7 @@ func TestIntegrationBatchIsOneTransaction(t *testing.T) {
 	}
 	t.Cleanup(func() { admin.Exec(context.Background(), `grant update (times_seen) on issues to ronda_ingest`) })
 
-	again := bytes.Replace(body, []byte("eed64f439ef8442c94686461f5bff4c8"), []byte("eed64f439ef8442c94686461f5bff4ca"), 1)
+	again := bytes.Replace(body, []byte(fixtureEventID(t)), []byte(fixtureEventID(t)[:31]+"a"), 1)
 	if got := h.do(t, request{key: keyA, body: again}).StatusCode; got != 200 {
 		t.Fatal(got)
 	}
@@ -513,7 +516,7 @@ func TestIntegrationContentEncodings(t *testing.T) {
 	for i, enc := range []string{"gzip", "deflate", "br", "zstd"} {
 		// A distinct event id per encoding, so each one is a new event.
 		id := []byte("eed64f439ef8442c94686461f5bff4d" + strconv.Itoa(i))
-		event := bytes.Replace(body, []byte("eed64f439ef8442c94686461f5bff4c8"), id, 1)
+		event := bytes.Replace(body, []byte(fixtureEventID(t)), id, 1)
 		if got := h.do(t, request{key: keyA, body: compress(t, enc, event), header: map[string]string{"Content-Encoding": enc}}).StatusCode; got != 200 {
 			t.Errorf("%s: %d", enc, got)
 		}
@@ -631,7 +634,7 @@ func TestIntegrationDroppedBatchesShowInMetrics(t *testing.T) {
 func laravelEvent(t *testing.T, last, env string) []byte {
 	t.Helper()
 	file := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "unhandled-exception-event.envelope")
-	body := bytes.Replace(readFile(t, file), []byte("eed64f439ef8442c94686461f5bff4c8"), []byte("eed64f439ef8442c94686461f5bff4"+last), 1)
+	body := bytes.Replace(readFile(t, file), []byte(fixtureEventID(t)), []byte(fixtureEventID(t)[:30]+last), 1)
 	if env != "" {
 		body = bytes.ReplaceAll(body, []byte(`"environment":"sandbox"`), []byte(`"environment":`+env))
 	}
@@ -833,4 +836,39 @@ func TestIntegrationNewIssueAlertReachesMailpit(t *testing.T) {
 			t.Errorf("the email doesn't contain %q:\n%s", want, message.Text)
 		}
 	}
+}
+
+// fixtureEventID is the event_id of the unhandled exception fixture, in its
+// envelope header: tests derive other events from it.
+func fixtureEventID(t *testing.T) string {
+	t.Helper()
+	file := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "unhandled-exception-event.envelope")
+	header, _, _ := bytes.Cut(readFile(t, file), []byte("\n"))
+	var h struct {
+		EventID string `json:"event_id"`
+	}
+	if err := json.Unmarshal(header, &h); err != nil || len(h.EventID) != 32 {
+		t.Fatalf("no event_id in the fixture header: %v", err)
+	}
+	return h.EventID
+}
+
+// fixtureTimestamp is the timestamp of the first event item of an envelope.
+func fixtureTimestamp(t *testing.T, body []byte) time.Time {
+	t.Helper()
+	env, err := envelope.Parse(body, envelope.Limits{MaxItems: 100, MaxItemSize: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range env.Items {
+		if it.Type == "event" {
+			e, err := event.Parse(it.Payload, env.Header.EventID, event.DefaultLimits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return e.Timestamp
+		}
+	}
+	t.Fatal("no event item")
+	return time.Time{}
 }

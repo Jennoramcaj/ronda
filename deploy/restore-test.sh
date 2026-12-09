@@ -76,7 +76,9 @@ for _ in $(seq 30); do docker exec "$PROBE" ronda-ingest healthcheck >/dev/null 
 docker exec "$PROBE" ronda-ingest healthcheck || fail "ingest on $TARGET is not ready"
 before=$(value $TARGET "select count(*) from events")
 ID=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-sed "s/eed64f439ef8442c94686461f5bff4c8/$ID/" fixtures/envelopes/sentry.php.laravel/4.31.0/unhandled-exception-event.envelope |
+FIXTURE=fixtures/envelopes/sentry.php.laravel/4.31.0/unhandled-exception-event.envelope
+FIXTURE_ID=$(head -1 "$FIXTURE" | sed -n 's/.*"event_id":"\([0-9a-f]*\)".*/\1/p')
+sed "s/$FIXTURE_ID/$ID/" "$FIXTURE" |
 	curl -sf -o /dev/null -X POST --data-binary @- "http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused the event"
 sleep 2
 after=$(value $TARGET "select count(*) from events")

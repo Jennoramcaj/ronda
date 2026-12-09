@@ -181,6 +181,14 @@ try {
             await page.waitForURL(`${WEB}/about`);
         });
         await leave(page);
+
+        // fetch: a pageload with two requests to the sandbox, with ids and query strings in their URLs.
+        page = await browser.newPage();
+        await scenario(`fetch${suffix}`, [item], [], async () => {
+            await page.goto(`${WEB}/items${query}`);
+            await page.waitForFunction(() => document.querySelectorAll('#items li').length === 2);
+        });
+        await leave(page);
     }
 
     await scenario('sample-rate', ['transaction'], ['client_report'], async () => {

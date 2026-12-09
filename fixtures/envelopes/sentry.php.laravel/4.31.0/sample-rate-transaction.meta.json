@@ -1,5 +1,5 @@
 {
-  "bytes": 10943,
+  "bytes": 10713,
   "decoded": true,
   "encoding": "gzip",
   "headers": {
@@ -13,7 +13,7 @@
       "gzip"
     ],
     "Content-Length": [
-      "2852"
+      "2857"
     ],
     "Content-Type": [
       "application/x-sentry-envelope"
@@ -28,5 +28,5 @@
   "method": "POST",
   "path": "/api/1/envelope/",
   "query": {},
-  "receivedAt": "2026-12-07T16:39:12.853862Z"
+  "receivedAt": "2026-12-09T11:46:25.970666Z"
 }
