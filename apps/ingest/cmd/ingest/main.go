@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -19,7 +21,18 @@ import (
 	"ronda/ingest/internal/store"
 )
 
+// version is the tag or commit of the build, set at link time with
+// -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck())
+	}
+	if os.Getenv("RONDA_LOG_FORMAT") == "json" {
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	}
+	slog.Info("ingest starting", "version", version)
 	if err := run(); err != nil {
 		slog.Error("ingest stopped", "error", err)
 		os.Exit(1)
@@ -120,4 +133,33 @@ func every(ctx context.Context, d time.Duration, f func()) {
 			f()
 		}
 	}
+}
+
+// healthcheck asks the local ingest for /healthz, for the container's
+// healthcheck: the image has no shell or curl. It exits 0 when ingest is ready.
+func healthcheck() int {
+	addr := os.Getenv("RONDA_INGEST_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8090"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "RONDA_INGEST_ADDR:", err)
+		return 1
+	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	client := http.Client{Timeout: 3 * time.Second}
+	res, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		fmt.Fprintln(os.Stderr, "/healthz answered", res.Status)
+		return 1
+	}
+	return 0
 }

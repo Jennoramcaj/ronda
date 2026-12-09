@@ -1,0 +1,144 @@
+package commands
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"strconv"
+	"syscall"
+	"time"
+
+	"go.laravel.com/cache"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+
+	"app/support/version"
+)
+
+// The container's processes (docs/architecture.md, "Processi"). Laravel Go
+// can't run a command from another one's code, so these run the same binary
+// with `migrate --force`, then replace themselves with the long-running
+// command: the container's main process then gets SIGTERM directly and stops
+// the framework's way. With web and worker starting together, the
+// framework's migration lock runs each migration once.
+
+// StartWeb migrates and serves the dashboard.
+type StartWeb struct{}
+
+func (*StartWeb) Name() string        { return "ronda:web" }
+func (*StartWeb) Description() string { return "Migrate the database, then serve the dashboard" }
+
+func (*StartWeb) Run(ctx context.Context, c *console.Console) error {
+	return migrateThenExec(ctx, "web", "serve")
+}
+
+// StartWorker migrates and runs the queue worker, where the alert ticks run.
+type StartWorker struct{}
+
+func (*StartWorker) Name() string { return "ronda:worker" }
+func (*StartWorker) Description() string {
+	return "Migrate the database, then run the queue worker and its ticks"
+}
+
+func (*StartWorker) Run(ctx context.Context, c *console.Console) error {
+	return migrateThenExec(ctx, "worker", "queue:work")
+}
+
+func migrateThenExec(ctx context.Context, process, command string) error {
+	slog.InfoContext(ctx, "ronda starting", "process", process, "version", version.Version)
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	migrate := exec.CommandContext(ctx, self, "migrate", "--force")
+	migrate.Stdout, migrate.Stderr = os.Stdout, os.Stderr
+	if err := migrate.Run(); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	return syscall.Exec(self, []string{self, command}, os.Environ())
+}
+
+// HeartbeatKey is where the worker's tick writes the time it last ran.
+const HeartbeatKey = "ronda:worker:heartbeat"
+
+// HeartbeatMaxAge is how old the heartbeat may be before the worker counts as stuck.
+const HeartbeatMaxAge = 2 * time.Minute
+
+func heartbeat(ctx context.Context) error {
+	return cache.Put(ctx, HeartbeatKey, date.Now(ctx).Unix(), 10*time.Minute)
+}
+
+// Healthcheck is the container healthcheck: there is no shell or curl in the image.
+type Healthcheck struct {
+	web, worker bool
+}
+
+func (*Healthcheck) Name() string { return "ronda:healthcheck" }
+func (*Healthcheck) Description() string {
+	return "Check the database and the web server or the worker"
+}
+
+func (h *Healthcheck) Flags(flags *flag.FlagSet) {
+	flags.BoolVar(&h.web, "web", false, "Check the web server's /healthz")
+	flags.BoolVar(&h.worker, "worker", false, "Check that the worker's ticks ran in the last 2 minutes")
+}
+
+func (h *Healthcheck) Run(ctx context.Context, c *console.Console) error {
+	if h.web == h.worker {
+		return errors.New("pass --web or --worker")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := db.SelectOne[int](ctx, "select 1"); err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	if h.web {
+		return checkWeb(ctx)
+	}
+	at, ok, err := cache.Get[int64](ctx, HeartbeatKey)
+	if err != nil {
+		return fmt.Errorf("heartbeat: %w", err)
+	}
+	if !ok {
+		return errors.New("the worker has written no heartbeat yet")
+	}
+	if age := date.Now(ctx).Sub(time.Unix(at, 0)); age > HeartbeatMaxAge {
+		return fmt.Errorf("the worker's last heartbeat is %s old", age.Round(time.Second))
+	}
+	return nil
+}
+
+// checkWeb asks the local server for /healthz with APP_URL's host, the only
+// one a production server answers.
+func checkWeb(ctx context.Context) error {
+	cfg := config.From(ctx)
+	port := cfg.Server.Port
+	if port == 0 {
+		port = 8000
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port))+"/healthz", nil)
+	if err != nil {
+		return err
+	}
+	if u, err := url.Parse(cfg.App.URL); err == nil && u.Host != "" {
+		req.Host = u.Host
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("web: %w", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("web: /healthz answered %d", res.StatusCode)
+	}
+	return nil
+}

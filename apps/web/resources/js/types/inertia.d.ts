@@ -28,6 +28,7 @@ declare module '@inertiajs/core' {
     export interface InertiaConfig {
         sharedPageProps: {
             name: string;
+            version: string;
             status: string | null;
             auth: {
                 user: AuthUser | null;

@@ -17,6 +17,8 @@ var Ticks = []laravel.Tick{
 	{Name: "alerts.outbox", Every: 10 * time.Second, Jitter: 2 * time.Second, When: inWorker, Run: processOutbox},
 	{Name: "alerts.deliver", Every: 10 * time.Second, Jitter: 2 * time.Second, When: inWorker, Run: deliverAlerts},
 	{Name: "alerts.prune", Every: time.Hour, Jitter: 5 * time.Minute, When: inWorker, Run: actions.PruneDeliveries},
+	// The worker's healthcheck reads this heartbeat (ronda:healthcheck --worker).
+	{Name: "worker.heartbeat", Every: 30 * time.Second, Immediately: true, When: inWorker, Run: heartbeat},
 }
 
 // Per tick: at most this many deliveries, within this time.

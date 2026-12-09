@@ -100,5 +100,8 @@ const projects = computed(() => page.props.projects ?? []);
                 <slot />
             </main>
         </div>
+        <footer class="mx-auto max-w-6xl px-4 pb-6 text-xs text-gray-500 dark:text-gray-500">
+            {{ $page.props.name }} {{ $page.props.version }}
+        </footer>
     </div>
 </template>

@@ -24,7 +24,13 @@ import (
 	"app/routes"
 	"app/services"
 	"app/support/smtp"
+	"app/support/version"
 )
+
+// trustedProxies are the networks whose X-Forwarded-* headers are trusted
+// (RONDA_TRUSTED_PROXIES): Configure reads the environment, and Middleware,
+// which gets only the configuration, applies them.
+var trustedProxies []string
 
 func Options() laravel.Options {
 	return laravel.Options{
@@ -32,9 +38,14 @@ func Options() laravel.Options {
 			Web:      routes.Web,
 			API:      routes.API,
 			Channels: routes.Channels,
+			Bare:     routes.Health,
 			Health:   "/up",
 		},
+		Configure: func(cfg *config.Config, env *config.Env) {
+			trustedProxies = env.List("RONDA_TRUSTED_PROXIES")
+		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+			m.Proxies = trustedProxies
 			headers := middleware.SecurityHeaders{}
 			if cfg.App.Env == config.Local {
 				headers.ViteDevServer = "http://localhost:5173"
@@ -90,6 +101,7 @@ func register(app *laravel.Registrar) error {
 func share(r *web.Request) (inertia.Props, error) {
 	props := inertia.Props{
 		"name":      config.From(r).App.Name,
+		"version":   version.Version,
 		"status":    r.Session().Get("status"),
 		"auth.user": nil,
 	}
