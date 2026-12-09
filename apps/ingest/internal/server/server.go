@@ -50,8 +50,13 @@ type Server struct {
 }
 
 // unsupportedReason marks, in client_outcomes, items ingest accepts and does
-// not store yet (transactions, spans, sessions, logs...).
-const unsupportedReason = "unsupported_item"
+// not store yet (sessions, logs...), and span items in a format it doesn't
+// read. droppedSpanReason counts the spans of a span v2 item that were
+// invalid or past the limit; a transaction counts its own in spans_dropped.
+const (
+	unsupportedReason = "unsupported_item"
+	droppedSpanReason = "span_limit_or_invalid"
+)
 
 // itemCategories maps item types to Sentry data categories; other types are
 // counted under their own name.
@@ -113,6 +118,8 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 		{"ronda_ingest_events_written_total", "Events written to the database.", s.buf.Written.Load()},
 		{"ronda_ingest_events_dropped_total", "Events lost in batches dropped after every write attempt failed.", s.buf.Dropped.Load()},
 		{"ronda_ingest_batches_dropped_total", "Batches dropped after every write attempt failed.", s.buf.DroppedBatches.Load()},
+		{"ronda_ingest_trace_rows_written_total", "Transactions and spans written to the database, duplicates included.", s.buf.TraceRowsWritten.Load()},
+		{"ronda_ingest_trace_rows_dropped_total", "Transactions and spans lost in batches dropped after every write attempt failed.", s.buf.TraceRowsDropped.Load()},
 	} {
 		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s counter\n%s %d\n", m.name, m.help, m.name, m.name, m.value)
 	}
@@ -235,7 +242,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 
 	received := s.now().UTC()
 	var items []envelope.Item
-	var headerEventID string
+	var headerEventID, sampleRate string
 	if isEnvelope {
 		env, err := envelope.Parse(body, envelope.Limits{MaxItems: s.cfg.MaxItems, MaxItemSize: s.cfg.MaxItemBytes})
 		if err != nil {
@@ -247,7 +254,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 			}
 			return
 		}
-		items, headerEventID = env.Items, env.Header.EventID
+		items, headerEventID, sampleRate = env.Items, env.Header.EventID, env.Header.SampleRate()
 	} else {
 		if len(body) > s.cfg.MaxItemBytes {
 			fail(w, http.StatusRequestEntityTooLarge, "event too large")
@@ -258,6 +265,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 
 	// Parse everything before buffering anything, so a bad item rejects the whole request.
 	var rows []store.Row
+	trace := store.Trace{ProjectID: projectID, ReceivedAt: received}
 	outcomes := map[store.OutcomeKey]int64{}
 	for _, it := range items {
 		switch it.Type {
@@ -268,6 +276,29 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				return
 			}
 			rows = append(rows, row)
+		case "transaction":
+			tx, err := event.ParseTransaction(it.Payload, sampleRate, event.DefaultLimits)
+			if err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			s.shift(tx.Start, received, []*event.Transaction{tx}, tx.Spans)
+			trace.Transactions = append(trace.Transactions, tx)
+			trace.Spans = append(trace.Spans, tx.Spans...)
+			tx.Spans = nil
+		case "span":
+			// Only span v2 containers; older single spans are counted as unsupported.
+			txs, spans, dropped, err := event.ParseSpans(it.Payload, sampleRate, event.DefaultLimits)
+			if err != nil {
+				unsupported(it, projectID, received, outcomes)
+				continue
+			}
+			s.shift(earliest(txs, spans), received, txs, spans)
+			trace.Transactions = append(trace.Transactions, txs...)
+			trace.Spans = append(trace.Spans, spans...)
+			if dropped > 0 {
+				outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: "span", Reason: droppedSpanReason}] += int64(dropped)
+			}
 		case "client_report":
 			if err := clientReport(it.Payload, projectID, received, outcomes); err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
@@ -280,6 +311,12 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 
 	for _, row := range rows {
 		if err := s.buf.AddEvent(row); err != nil {
+			unavailable(w, err)
+			return
+		}
+	}
+	if trace.Rows() > 0 {
+		if err := s.buf.AddTrace(trace); err != nil {
 			unavailable(w, err)
 			return
 		}
@@ -406,6 +443,7 @@ func (s *Server) row(payload []byte, headerEventID string, projectID int64, rece
 		Release:          e.Release,
 		Title:            e.Title,
 		Culprit:          e.Culprit,
+		TraceID:          e.TraceID,
 		User:             e.User,
 		Tags:             e.Tags,
 		Payload:          e.Payload,
@@ -419,6 +457,36 @@ func (s *Server) eventTime(ts, received time.Time) time.Time {
 		return received
 	}
 	return ts
+}
+
+// shift moves transactions and spans by the correction eventTime makes to
+// start, so a trace whose clock is off keeps its shape.
+func (s *Server) shift(start, received time.Time, txs []*event.Transaction, spans []event.Span) {
+	d := s.eventTime(start, received).Sub(start)
+	if d == 0 {
+		return
+	}
+	for _, t := range txs {
+		t.Start = t.Start.Add(d)
+	}
+	for i := range spans {
+		spans[i].Start = spans[i].Start.Add(d)
+	}
+}
+
+func earliest(txs []*event.Transaction, spans []event.Span) time.Time {
+	var first time.Time
+	for _, t := range txs {
+		if first.IsZero() || t.Start.Before(first) {
+			first = t.Start
+		}
+	}
+	for _, sp := range spans {
+		if first.IsZero() || sp.Start.Before(first) {
+			first = sp.Start
+		}
+	}
+	return first
 }
 
 const maxOutcomesPerReport = 100
@@ -512,6 +580,7 @@ func (s *Server) trusted(addr netip.Addr) bool {
 func (s *Server) LogStats() {
 	slog.Info("ingest stats",
 		"events_written", s.buf.Written.Load(), "events_dropped", s.buf.Dropped.Load(),
+		"trace_rows_written", s.buf.TraceRowsWritten.Load(), "trace_rows_dropped", s.buf.TraceRowsDropped.Load(),
 		"ip_buckets", s.ipLimit.Len(), "key_buckets", s.keyLimit.Len())
 }
 

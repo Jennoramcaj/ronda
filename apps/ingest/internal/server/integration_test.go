@@ -98,14 +98,10 @@ func setup(base string) error {
 
 	// migrate, then migrate:fresh: the second run checks that dropping and
 	// recreating the schema rebuilds hypertables and their policies.
-	// migrate:fresh drops views with DROP VIEW, which TimescaleDB refuses for
-	// continuous aggregates, so they go first, as in development (CLAUDE.md).
+	// The continuous aggregates live in their own schema, out of the search
+	// path, so migrate:fresh doesn't try DROP VIEW on them: they go with the
+	// hypertables they read.
 	for _, command := range []string{"migrate", "migrate:fresh"} {
-		if command == "migrate:fresh" {
-			if err := dropContinuousAggregates(ctx, adminURL); err != nil {
-				return err
-			}
-		}
 		cmd := exec.Command("go", "run", ".", command, "--force")
 		cmd.Dir = filepath.Join("..", "..", "..", "web")
 		cmd.Env = append(os.Environ(), "DATABASE_URL="+adminURL)
@@ -114,31 +110,26 @@ func setup(base string) error {
 		}
 	}
 
-	// A background refresh racing a test's truncate fails it with "tuple
-	// concurrently updated": tests refresh the aggregates themselves.
-	admin, err := pgx.Connect(ctx, adminURL)
-	if err != nil {
-		return err
-	}
-	defer admin.Close(ctx)
-	_, err = admin.Exec(ctx, `select alter_job(job_id, scheduled => false) from timescaledb_information.jobs
-		where proc_name = 'policy_refresh_continuous_aggregate'`)
-	return err
+	// A background job (refresh, compression, retention) racing a test's
+	// truncate fails it with "tuple concurrently updated": tests refresh the
+	// aggregates themselves.
+	return whileJobsRun(ctx, adminURL, `select alter_job(job_id, scheduled => false) from timescaledb_information.jobs where job_id >= 1000`)
 }
 
-func dropContinuousAggregates(ctx context.Context, url string) error {
+// whileJobsRun runs sql, again while it fails because a background job is
+// updating the same catalog rows.
+func whileJobsRun(ctx context.Context, url, sql string) error {
 	conn, err := pgx.Connect(ctx, url)
 	if err != nil {
 		return err
 	}
 	defer conn.Close(ctx)
-	_, err = conn.Exec(ctx, `do $$
-		declare v record;
-		begin
-			for v in select view_schema, view_name from timescaledb_information.continuous_aggregates loop
-				execute format('drop materialized view if exists %I.%I cascade', v.view_schema, v.view_name);
-			end loop;
-		end $$`)
+	for range 50 {
+		if _, err = conn.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "tuple concurrently") {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	return err
 }
 
@@ -634,10 +625,15 @@ func TestIntegrationUnsupportedItemsAndReportsAreCounted(t *testing.T) {
 		select string_agg(x, ', ' order by x) from (
 			select project_id || ' ' || category || ' ' || reason || ' ' || sum(quantity) as x
 			from client_outcomes group by project_id, category, reason) o`)
-	want := "1 span event_processor 5, 1 transaction event_processor 1, 1 transaction unsupported_item 1, " +
-		"2 future_category brand new reason 3, 2 hologram unsupported_item 1, 2 span unsupported_item 13"
+	// Transactions and spans are stored since phase 2: only the client
+	// reports and the unknown item remain.
+	want := "1 span event_processor 5, 1 transaction event_processor 1, " +
+		"2 future_category brand new reason 3, 2 hologram unsupported_item 1"
 	if got != want {
 		t.Errorf("client_outcomes:\n got %s\nwant %s", got, want)
+	}
+	if got := query[string](t, admin, `select (select count(*) from transactions) || ' ' || (select count(*) from spans)`); got != "2 28" {
+		t.Errorf("transactions and spans: %s, want 2 28 (16 Laravel spans, 12 Vue spans below their segment)", got)
 	}
 	if n := query[int64](t, admin, `select count(*) from events`); n != 0 {
 		t.Errorf("%d events stored from unsupported items", n)

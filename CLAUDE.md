@@ -14,7 +14,7 @@ fasi successive.
 
 ```
 apps/web/            Laravel Go (module `app`): dashboard Inertia + Vue e worker. Ha il suo CLAUDE.md/AGENTS.md
-apps/ingest/         Go puro (module `ronda/ingest`): cmd/ingest e internal/ per dominio; cmd/recorder e cmd/fixtures solo sviluppo
+apps/ingest/         Go puro (module `ronda/ingest`): cmd/ingest e internal/ per dominio; cmd/recorder, cmd/fixtures e cmd/replay solo sviluppo
 pkg/telemetry/       Go puro (module `ronda/telemetry`): envelope, event (parsing, scrubbing, fingerprint)
 fixtures/            envelope reali degli SDK (vedi fixtures/README.md)
 tools/sandbox/       app sandbox e runner di cattura delle fixture: codice di test, mai in build o immagini
@@ -39,8 +39,6 @@ docker compose -f deploy/compose.dev.yml up -d --wait
 
 # apps/web
 cd apps/web && laravel migrate     # oppure go run . migrate
-# migrate:fresh fa DROP VIEW, che TimescaleDB rifiuta sui continuous aggregate: prima eliminali
-psql postgres://postgres:postgres@127.0.0.1:5433/ronda -c "select format('drop materialized view if exists %I cascade;', view_name) from timescaledb_information.continuous_aggregates" -At | psql postgres://postgres:postgres@127.0.0.1:5433/ronda
 cd apps/web && npm run types:check && npm run check && npm run build
 
 # Dashboard: http://localhost:8000 (il primo account registrato è l'admin dell'istanza).

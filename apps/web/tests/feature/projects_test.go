@@ -165,7 +165,7 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 	client.Attempt(jobs.DeleteProject{ProjectID: doomed.ID}).AssertSucceeded()
 
 	for _, table := range []string{"events", "client_outcomes", "issues", "transactions", "spans", "span_groups",
-		"transaction_stats_1m", "span_stats_1m", "issue_counts_1m", materialization(t, client, "transaction_stats_1h")} {
+		"aggregates.transaction_stats_1m", "aggregates.span_stats_1m", "aggregates.issue_counts_1m", materialization(t, client, "transaction_stats_1h")} {
 		client.AssertDatabaseMissing(table, db.Values{"project_id": doomed.ID})
 		client.AssertDatabaseHas(table, db.Values{"project_id": kept.ID})
 	}

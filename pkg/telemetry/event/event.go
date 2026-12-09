@@ -18,6 +18,7 @@ type Event struct {
 	Platform    string
 	Environment string
 	Release     string
+	TraceID     [16]byte        // zero when the event has no trace context
 	User        json.RawMessage // nil when absent
 	Tags        map[string]string
 	Title       string
@@ -55,6 +56,7 @@ func Parse(payload []byte, envelopeEventID string, lim Limits) (*Event, error) {
 	} else if id, ok := parseID(envelopeEventID); ok {
 		e.ID = id
 	}
+	e.TraceID, _ = parseID(str(path(m, "contexts", "trace", "trace_id")))
 	if !levels[e.Level] {
 		e.Level = "error"
 	}

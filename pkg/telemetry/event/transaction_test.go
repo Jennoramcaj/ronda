@@ -72,7 +72,7 @@ func TestFixtureTransactions(t *testing.T) {
 				t.Error("payload carries the spans or is not JSON")
 			}
 			for _, s := range tx.Spans {
-				if s.SpanID == 0 || s.ParentSpanID == 0 || s.Op == "" || s.SegmentID != tx.SegmentID || s.SegmentOp != tx.Op {
+				if s.SpanID == 0 || s.ParentSpanID == 0 || s.Op == "" || s.SegmentID != tx.SegmentID || s.SegmentOp != tx.Op || s.SampleRate != tx.SampleRate {
 					t.Errorf("incomplete span: %+v", s)
 				}
 			}
@@ -245,7 +245,7 @@ func TestFixtureSpans(t *testing.T) {
 				}
 			}
 			for _, s := range ss {
-				if s.SpanID == 0 || s.SegmentID == 0 || s.Op == "" {
+				if s.SpanID == 0 || s.SegmentID == 0 || s.Op == "" || s.SampleRate <= 0 {
 					t.Errorf("incomplete span: %+v", s)
 				}
 			}
@@ -290,6 +290,10 @@ func TestSpanWithoutItsSegment(t *testing.T) {
 	if s.SegmentID != 0xb742618269424ef0 || s.SegmentName != "/home" || s.SegmentOp != "" || s.Description != "select ?" {
 		t.Errorf("span: %+v", s)
 	}
+	orphan := strings.Replace(payload, `"sentry.segment.id"`, `"other"`, 1)
+	if _, spans, dropped, _ := ParseSpans([]byte(orphan), "", Limits{}); len(spans) != 0 || dropped != 1 {
+		t.Errorf("a span without a segment id: kept %d, dropped %d", len(spans), dropped)
+	}
 	if _, _, _, err := ParseSpans([]byte(`{"version":1,"items":[]}`), "", Limits{}); err == nil {
 		t.Error("accepted a version 1 span item")
 	}
@@ -314,4 +318,22 @@ func FuzzParseTransaction(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestEventsCarryTheirTraceID(t *testing.T) {
+	traced := 0
+	for name, fe := range fixtureEvents(t) {
+		e, err := Parse(fe.payload, fe.eventID, Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.TraceID != [16]byte{} {
+			traced++
+		} else if strings.HasPrefix(fe.sdk, "sentry.php") {
+			t.Errorf("%s: no trace id", name)
+		}
+	}
+	if traced == 0 {
+		t.Error("no event with a trace id")
+	}
 }

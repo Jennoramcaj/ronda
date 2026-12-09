@@ -13,7 +13,7 @@ import (
 // ParseSpans decodes a span v2 item (application/vnd.sentry.items.span.v2+json):
 // segment spans (is_segment) become transactions, the others spans. A span
 // whose segment is not in the item keeps its sentry.segment.id: the segment
-// may come in another envelope. Past MaxSpans the slowest are kept; dropped
+// may come in another envelope; one without a segment id is dropped. Past MaxSpans the slowest are kept; dropped
 // counts the rest and the invalid ones.
 func ParseSpans(payload []byte, dscSampleRate string, lim Limits) (txs []*Transaction, spans []Span, dropped int, err error) {
 	lim = lim.withDefaults()
@@ -74,7 +74,7 @@ func ParseSpans(payload []byte, dscSampleRate string, lim Limits) (txs []*Transa
 			continue
 		}
 		clean(c.m, lim)
-		s, ok := childSpan(c.m, c.attrs)
+		s, ok := childSpan(c.m, c.attrs, dscSampleRate)
 		if !ok {
 			dropped++
 			continue
@@ -122,14 +122,17 @@ func segment(m, attrs map[string]any, dscSampleRate string) (*Transaction, bool)
 	return t, true
 }
 
-func childSpan(m, attrs map[string]any) (Span, bool) {
+func childSpan(m, attrs map[string]any, dscSampleRate string) (Span, bool) {
 	traceID, okTrace := parseID(str(m["trace_id"]))
 	spanID, okSpan := parseSpanID(str(m["span_id"]))
 	start, end := timestamp(m["start_timestamp"]), timestamp(m["end_timestamp"])
 	if !okTrace || !okSpan || start.IsZero() {
 		return Span{}, false
 	}
-	segmentID, _ := parseSpanID(str(attr(attrs, "sentry.segment.id")))
+	segmentID, okSegment := parseSpanID(str(attr(attrs, "sentry.segment.id")))
+	if !okSegment {
+		return Span{}, false
+	}
 	parent, _ := parseSpanID(str(m["parent_span_id"]))
 	op := limit(str(attr(attrs, "sentry.op")), 100)
 	s := Span{
@@ -137,6 +140,7 @@ func childSpan(m, attrs map[string]any) (Span, bool) {
 		TraceID: traceID, SegmentID: segmentID, SpanID: spanID, ParentSpanID: parent, Op: op,
 		SegmentName: limit(str(attr(attrs, "sentry.segment.name")), 500), Status: limit(str(m["status"]), 32),
 		HTTPStatus: integer(attr(attrs, "http.response.status_code")),
+		SampleRate: sampleRate(dscSampleRate, attr(attrs, "sentry.sample_rate")),
 	}
 	s.Description = normalize.Description(op, spanDescription(op, str(m["name"]), attrs))
 	s.GroupHash = normalize.GroupHash(op, s.Description)

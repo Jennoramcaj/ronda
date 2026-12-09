@@ -69,7 +69,7 @@ func deleteFromAggregates(ctx context.Context, projectID int64) error {
 	tables, err := db.Select[string](ctx, `
 		select format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name)
 		from timescaledb_information.continuous_aggregates
-		where view_schema = current_schema()`)
+		where view_schema = 'aggregates'`)
 	if err != nil {
 		return err
 	}

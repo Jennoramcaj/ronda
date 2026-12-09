@@ -502,8 +502,9 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
     dati grezzi non ci sono più;
   - retention: span 7 giorni, transaction 30, aggregati al minuto 30, orari 13 mesi; `span_groups`
     non scade (una riga per gruppo, serve agli orari);
-  - `migrate:fresh` del framework fa `DROP VIEW`, che TimescaleDB rifiuta sugli aggregati continui: in
-    sviluppo si eliminano prima (`CLAUDE.md`).
+  - gli aggregati stanno nello schema `aggregates`, fuori dal `search_path`: `migrate:fresh` del
+    framework fa `DROP VIEW` sulle viste che trova, e TimescaleDB lo rifiuta sugli aggregati continui,
+    mentre il `DROP TABLE ... CASCADE` degli hypertable se li porta via.
 - **`events.trace_id`**, dal contesto della trace, collega gli errori alle trace (2C).
 - **Estensione `timescaledb_toolkit`:** la crea il superuser con `deploy/db-setup.sql`; la migrazione
   degli aggregati fallisce con un messaggio chiaro se manca. In produzione va creata a mano prima di

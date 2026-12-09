@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"ronda/telemetry/event"
 )
 
 type Config struct {
@@ -23,8 +25,8 @@ type Config struct {
 	EventsRetention time.Duration // RONDA_EVENTS_RETENTION: older event timestamps use the receive time
 
 	FlushInterval  time.Duration // RONDA_FLUSH_INTERVAL
-	FlushRows      int           // RONDA_FLUSH_ROWS
-	BufferRows     int           // RONDA_BUFFER_ROWS: events waiting to be written
+	FlushRows      int           // RONDA_FLUSH_ROWS: rows per write (a transaction with 30 spans is 31)
+	BufferRows     int           // RONDA_BUFFER_ROWS: events, transactions and spans waiting to be written
 	BufferBytes    int           // RONDA_BUFFER_BYTES: their payloads, in bytes
 	WriteRetries   int           // RONDA_WRITE_RETRIES before a batch is dropped
 	ShutdownWait   time.Duration // RONDA_SHUTDOWN_TIMEOUT: to drain requests and the buffer
@@ -70,6 +72,10 @@ func FromEnv() (Config, error) {
 	}
 	if r.err == nil && c.FlushRows > c.BufferRows {
 		r.err = fmt.Errorf("RONDA_FLUSH_ROWS (%d) is larger than RONDA_BUFFER_ROWS (%d)", c.FlushRows, c.BufferRows)
+	}
+	// A transaction with the most spans must fit, or its envelope gets 503 forever.
+	if maxTrace := event.DefaultLimits.MaxSpans + 1; r.err == nil && c.BufferRows < maxTrace {
+		r.err = fmt.Errorf("RONDA_BUFFER_ROWS (%d) must hold a transaction with its spans (%d rows)", c.BufferRows, maxTrace)
 	}
 	return c, r.err
 }

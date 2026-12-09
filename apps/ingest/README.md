@@ -1,7 +1,7 @@
 # ingest
 
-Servizio di ingestion di Ronda: riceve gli envelope degli SDK Sentry, scrive eventi, issue e client
-report in Postgres. Go con la standard library, `pgx` e i decoder `brotli` e `zstd`. Le decisioni sono
+Servizio di ingestion di Ronda: riceve gli envelope degli SDK Sentry, scrive eventi, issue, transaction,
+span e client report in Postgres. Go con la standard library, `pgx` e i decoder `brotli` e `zstd`. Le decisioni sono
 in [`docs/architecture.md`](../../docs/architecture.md) ("Ingestion", "Elaborazione nell'ingestion").
 
 ```sh
@@ -10,6 +10,11 @@ RONDA_DATABASE_URL=postgres://ronda_ingest:<password>@127.0.0.1:5433/ronda go ru
 
 # test d'integrazione (ricreano il db ronda_ingest_test e si collegano con role=ronda_ingest)
 RONDA_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/ronda go test ronda/ingest/...
+
+# benchmark: transaction a ritmo costante (event_id, trace_id, span id e timestamp nuovi a ogni invio),
+# lanciato dentro la rete Docker per non misurare il port forwarding; il progetto deve avere un
+# events_per_minute alto e ingest un RONDA_IP_PER_MINUTE alto
+go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 800 -spans 30 -duration 120s
 ```
 
 ## Endpoint
@@ -20,7 +25,7 @@ RONDA_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/ronda go tes
 | `POST /api/{project_id}/store/` | Evento singolo dei vecchi SDK |
 | `OPTIONS /api/{project_id}/{endpoint}/` | Preflight CORS: `403` se l'origine non è tra quelle del progetto |
 | `GET /healthz` | `200` quando schema e chiavi sono caricati, `503` prima |
-| `GET /metrics` | Contatori in formato Prometheus: eventi scritti, eventi e batch persi |
+| `GET /metrics` | Contatori in formato Prometheus: eventi e righe di trace scritti, eventi, righe di trace e batch persi |
 
 Body in chiaro o compresso con `gzip`, `deflate`, `br` o `zstd`, con lo stesso limite sulla dimensione
 decompressa; altri encoding → `415`. `429` porta `Retry-After` e `X-Sentry-Rate-Limits`
@@ -47,8 +52,14 @@ legge `X-Forwarded-For`).
 - **Batch persi.** Se la scrittura fallisce dopo `RONDA_WRITE_RETRIES` tentativi, il batch si scarta: gli
   SDK hanno già ricevuto `200`. La perdita si vede in `/metrics`
   (`ronda_ingest_events_dropped_total`) e nei log.
-- **Item non gestiti** (transaction, span, session, check-in, log, profile, replay, tipi sconosciuti):
-  accettati e contati in `client_outcomes` con reason `unsupported_item`, non salvati.
+- **Transaction e span** si scrivono nello stesso batch degli eventi; il buffer conta le righe vere (una
+  transaction con 50 span sono 51 righe), quindi `RONDA_BUFFER_ROWS` deve contenerne almeno 1001.
+  Deduplica per `(trace_id, segment_id, ts)` sulle transaction e `(segment_id, span_id, ts)` sugli span:
+  un envelope rimandato ha gli stessi id e timestamp, e gli span di uno v2 rimandato senza il suo
+  segmento si riconoscono da soli. Uno span v2 senza `sentry.segment.id` si scarta; gli span v2 scartati
+  (non validi o oltre i 1000) si contano in `client_outcomes` con reason `span_limit_or_invalid`.
+- **Item non gestiti** (session, check-in, log, profile, replay, span in un formato diverso da v2, tipi
+  sconosciuti): accettati e contati in `client_outcomes` con reason `unsupported_item`, non salvati.
 - **`/metrics` è pubblico** come il resto di ingest: espone solo contatori aggregati.
 
 ## Permessi del ruolo `ronda_ingest`
@@ -88,9 +99,9 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `SELECT client_outcomes.quantity` | Letto da `DO UPDATE` (`quantity + excluded.quantity`) |
 | `UPDATE client_outcomes.quantity` | `DO UPDATE` dell'upsert |
 | `INSERT transactions` | Scrittura delle transaction dalla tabella di staging, con `spans_dropped` |
-| `SELECT transactions.(project_id, trace_id, segment_id, ts)` | Chiave di `ON CONFLICT DO NOTHING` e `RETURNING` delle transaction inserite davvero, i cui span si scrivono |
+| `SELECT transactions.(project_id, trace_id, segment_id, ts)` | Chiave di `ON CONFLICT DO NOTHING`: una transaction rimandata non si duplica |
 | `INSERT spans` | Scrittura degli span dalla tabella di staging |
-| `SELECT spans.(project_id, segment_id, span_id, ts)` | Chiave di `ON CONFLICT DO NOTHING` (span v2 rimandati) |
+| `SELECT spans.(project_id, segment_id, span_id, ts)` | Chiave di `ON CONFLICT DO NOTHING`: gli span di una transaction o di un item v2 rimandati non si duplicano |
 | `INSERT span_groups` | Un gruppo nuovo con la sua descrizione normalizzata |
 | `SELECT span_groups.(project_id, group_hash)` | Chiave di `ON CONFLICT DO NOTHING` |
 

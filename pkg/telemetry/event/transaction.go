@@ -50,6 +50,7 @@ type Span struct {
 	GroupHash    int64
 	SegmentName  string
 	SegmentOp    string // "" when the segment came in another envelope
+	SampleRate   float64
 	Status       string
 	HTTPStatus   int
 	CacheHit     *bool
@@ -167,7 +168,7 @@ func transactionSpans(raw []any, t *Transaction, lim Limits) ([]Span, int) {
 		s := Span{
 			Start: c.start, DurationMS: c.durationMS, Environment: t.Environment, TraceID: t.TraceID,
 			SegmentID: t.SegmentID, SpanID: c.spanID, ParentSpanID: parent, Op: op,
-			SegmentName: t.Name, SegmentOp: t.Op, Status: limit(str(c.m["status"]), 32),
+			SegmentName: t.Name, SegmentOp: t.Op, SampleRate: t.SampleRate, Status: limit(str(c.m["status"]), 32),
 			HTTPStatus: integer(data["http.response.status_code"]),
 		}
 		s.Description = normalize.Description(op, description)

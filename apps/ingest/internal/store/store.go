@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"ronda/telemetry/event"
 )
 
 type Store struct{ pool *pgxpool.Pool }
@@ -41,7 +43,10 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 var columns = map[string][]string{
 	"projects":           {"id", "events_per_minute", "allowed_origins"},
 	"project_keys":       {"project_id", "public_key", "revoked_at"},
-	"events":             {"ts", "received_at", "project_id", "event_id", "fingerprint", "level", "platform", "environment", "release", "title", "culprit", "user", "tags", "payload"},
+	"events":             {"ts", "received_at", "project_id", "event_id", "fingerprint", "level", "platform", "environment", "release", "title", "culprit", "trace_id", "user", "tags", "payload"},
+	"transactions":       transactionColumns,
+	"spans":              spanColumns,
+	"span_groups":        {"project_id", "group_hash", "op", "description", "first_seen"},
 	"issues":             {"id", "project_id", "fingerprint", "fingerprint_parts", "title", "culprit", "level", "platform", "status", "first_seen", "last_seen", "times_seen", "first_release", "last_release", "resolved_at", "regressed_at", "created_at", "updated_at"},
 	"issue_environments": {"issue_id", "environment", "first_seen", "last_seen", "times_seen"},
 	"issue_activity":     {"issue_id", "kind", "environments"},
@@ -138,6 +143,7 @@ type Row struct {
 	Environment      string // empty is NULL
 	Release          string // empty is NULL
 	Title, Culprit   string
+	TraceID          [16]byte        // zero is NULL
 	User             json.RawMessage // nil is NULL
 	Tags             map[string]string
 	Payload          []byte
@@ -149,22 +155,40 @@ type OutcomeKey struct {
 	Category, Reason string
 }
 
+// Trace is what one envelope carried of a trace: transactions (from
+// transaction items or span v2 segments) and spans, already parsed.
+type Trace struct {
+	ProjectID    int64
+	ReceivedAt   time.Time
+	Transactions []*event.Transaction // their Spans are moved to Spans
+	Spans        []event.Span
+}
+
+// Rows counts the rows a trace adds: buffer limits are in rows.
+func (t Trace) Rows() int { return len(t.Transactions) + len(t.Spans) }
+
 // Result counts what a batch changed.
 type Result struct {
 	Inserted, NewIssues, Regressed int64
+	Transactions, Spans            int64
 }
 
 var stagingColumns = []string{"ts", "received_at", "project_id", "event_id", "fingerprint", "fingerprint_parts",
-	"level", "platform", "environment", "release", "title", "culprit", "user", "tags", "payload"}
+	"level", "platform", "environment", "release", "title", "culprit", "trace_id", "user", "tags", "payload"}
 
 // Write stores a batch in one transaction (docs/architecture.md,
 // "Elaborazione nell'ingestion"): events through a staging table without
 // duplicates, the issues they belong to, the outbox, and client outcomes.
-func (s *Store) Write(ctx context.Context, rows []Row, outcomes map[OutcomeKey]int64) (Result, error) {
+func (s *Store) Write(ctx context.Context, rows []Row, traces []Trace, outcomes map[OutcomeKey]int64) (Result, error) {
 	var res Result
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if len(rows) > 0 {
 			if err := writeEvents(ctx, tx, rows, &res); err != nil {
+				return err
+			}
+		}
+		if len(traces) > 0 {
+			if err := writeTraces(ctx, tx, traces, &res); err != nil {
 				return err
 			}
 		}
@@ -181,7 +205,7 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		create temp table staging (
 			ts timestamptz, received_at timestamptz, project_id bigint, event_id uuid, fingerprint char(32),
 			fingerprint_parts jsonb, level text, platform text, environment text, release text, title text,
-			culprit text, "user" jsonb, tags jsonb, payload jsonb, inserted boolean not null default false
+			culprit text, trace_id uuid, "user" jsonb, tags jsonb, payload jsonb, inserted boolean not null default false
 		) on commit drop`)
 	if err != nil {
 		return err
@@ -205,7 +229,7 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		tags, _ := json.Marshal(r.Tags)
 		src = append(src, []any{r.TS, r.ReceivedAt, r.ProjectID, r.EventID, r.Fingerprint, json.RawMessage(parts),
 			r.Level, r.Platform, nullable(r.Environment), nullable(r.Release), r.Title, r.Culprit,
-			nullableJSON(r.User), json.RawMessage(tags), json.RawMessage(r.Payload)})
+			nullableID(r.TraceID), nullableJSON(r.User), json.RawMessage(tags), json.RawMessage(r.Payload)})
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"staging"}, stagingColumns, pgx.CopyFromRows(src)); err != nil {
 		return err
@@ -214,9 +238,9 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 	tag, err := tx.Exec(ctx, `
 		with ins as (
 			insert into events (ts, received_at, project_id, event_id, fingerprint, level, platform, environment,
-			                    release, title, culprit, "user", tags, payload)
+			                    release, title, culprit, trace_id, "user", tags, payload)
 			select ts, received_at, project_id, event_id, fingerprint, level, platform, environment,
-			       release, title, culprit, "user", tags, payload
+			       release, title, culprit, trace_id, "user", tags, payload
 			from staging
 			on conflict (project_id, event_id, ts) do nothing
 			returning project_id, event_id, ts
@@ -323,6 +347,20 @@ func nullable(s string) any {
 		return nil
 	}
 	return s
+}
+
+func nullableID(id [16]byte) any {
+	if id == [16]byte{} {
+		return nil
+	}
+	return id
+}
+
+func nullableInt(n int) any {
+	if n == 0 {
+		return nil
+	}
+	return n
 }
 
 func nullableJSON(b json.RawMessage) any {
