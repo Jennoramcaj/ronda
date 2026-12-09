@@ -1,6 +1,218 @@
 # Deploy di Ronda su Coolify
 
-<!-- sections 1-7 and 9-10 are written in phase 1C-2, step 8 -->
+Guida da eseguire nell'ordine. Le decisioni dietro ogni passo sono in
+[`docs/architecture.md`](architecture.md#deploy-su-coolify); tutto quello che si può provare senza
+Coolify è stato provato in locale con `deploy/compose.local.yml` e `deploy/restore-test.sh`. Quello che
+dipende da Coolify è segnato con **Verifica** ed elencato in fondo.
+
+Tre servizi in una risorsa Docker Compose, con la stessa immagine:
+
+| Servizio | Comando | Rete |
+|---|---|---|
+| `ingest` | `ronda-ingest` | dominio pubblico in HTTPS tramite il proxy di Coolify |
+| `web` | `ronda-web ronda:web` | solo `127.0.0.1:${RONDA_WEB_PORT}` dell'host, pubblicato da `tailscale serve` |
+| `worker` | `ronda-web ronda:worker` | nessuna porta |
+
+Il database è una risorsa separata di Coolify.
+
+## 1. Requisiti
+
+- Un server collegato a Coolify (v4), con almeno 2 GB di RAM: 1 GB al database, il resto ai servizi.
+- Tailscale installato e collegato sull'host (`tailscale up`), con **MagicDNS** e **HTTPS Certificates**
+  attivi nella console della tailnet (DNS → HTTPS Certificates).
+- Il progetto su GitLab con il Container Registry attivo e la pipeline (`.gitlab-ci.yml`) verde su `main`.
+- Un **deploy token** del progetto (Settings → Repository → Deploy tokens) con lo scope
+  `read_registry`. Sul server, come l'utente che esegue Docker per Coolify:
+
+  ```sh
+  docker login registry.gitlab.com -u <nome-del-token> -p <token>
+  ```
+
+  **Verifica** che Coolify usi queste credenziali per scaricare l'immagine (altrimenti aggiungile in
+  Coolify, se la versione ha una sezione per i registry privati).
+- Un dominio per ingest (es. `ingest.example.com`) con un record DNS verso il server.
+- Un account SMTP per le mail (reset, inviti, alert) e un bucket S3 per i backup.
+
+## 2. Risorsa database
+
+1. **New Resource → Databases → PostgreSQL.** Nella configurazione:
+   - **Image**: `timescale/timescaledb-ha:pg17.12-ts2.32.2-r634.1` (tag fissato: cambialo solo con un
+     aggiornamento pianificato, dopo un backup);
+   - **Username** `postgres` (superuser), **Password** lunga e casuale, **Initial Database** `ronda`;
+   - nessuna porta pubblicata, **Make it publicly available** spento.
+2. **Volume e utente.** Coolify monta il volume su `/var/lib/postgresql/data`. L'immagine invece tiene i
+   dati in `/home/postgres/pgdata/data`, fuori dal volume: con la configurazione predefinita i dati
+   finirebbero nel container e si perderebbero alla prima ricreazione (provato in locale). E l'immagine
+   gira come `postgres` (uid 1000), che non può scrivere nel volume appena creato, di proprietà di
+   `root` (provato in locale: Postgres non parte). Quindi:
+   - variabile `PGDATA=/var/lib/postgresql/data/pgdata` (nella sezione Environment Variables della
+     risorsa, se c'è, oppure in **Custom Docker Options** con `--env PGDATA=/var/lib/postgresql/data/pgdata`);
+   - in **Custom Docker Options** aggiungi `--user root`: l'entrypoint dell'immagine crea `PGDATA` per
+     `postgres` e avvia il server come `postgres`, non come `root`.
+
+   **Verifica** che Coolify accetti le due opzioni. Se non le accetta, usa l'immagine di ripiego
+   `deploy/db.Dockerfile` (stessa immagine, con la cartella del volume già di `postgres` e `PGDATA`
+   impostato), pubblicata nel registry del progetto:
+
+   ```sh
+   docker build -f deploy/db.Dockerfile -t registry.gitlab.com/<group>/ronda/db:pg17.12-ts2.32.2 deploy
+   docker push registry.gitlab.com/<group>/ronda/db:pg17.12-ts2.32.2
+   ```
+
+   e mettila come **Image** della risorsa, senza le opzioni sopra.
+3. **Memoria.** Nei limiti della risorsa metti 1 GB (o 512 MB su un server piccolo) e in **Custom
+   PostgreSQL Configuration**:
+
+   ```ini
+   # 1 GB (tra parentesi: 512 MB)
+   shared_buffers = 256MB            # (128MB)
+   effective_cache_size = 768MB      # (384MB)
+   work_mem = 4MB                    # (2MB)
+   maintenance_work_mem = 64MB       # (32MB)
+   max_connections = 50
+   max_worker_processes = 16
+   timescaledb.max_background_workers = 8
+   ```
+
+   Le connessioni servono a `web`, `worker` (i loro pool) e `ingest` (al massimo 4).
+4. **Avvia** la risorsa e annota il nome del container (l'UUID della risorsa): è anche l'hostname con cui
+   la Compose la raggiunge.
+5. **Setup, una volta.** Copia `deploy/db-setup.sql` sul server e, con una password nuova per l'owner:
+
+   ```sh
+   DB=<container-del-database>
+   docker exec -i $DB psql -U postgres -d ronda -v ronda_password='<password-di-ronda>' -f - < db-setup.sql
+   ```
+
+   Crea l'estensione `timescaledb` e il ruolo `ronda` (owner del database, `LOGIN` e `CREATEROLE`, non
+   superuser). Si può rieseguire.
+6. **Test di persistenza, subito:**
+
+   ```sh
+   docker exec $DB psql -U postgres -d ronda -Atc "show data_directory"   # /var/lib/postgresql/data/pgdata
+   docker exec $DB psql -U postgres -d ronda -c "create table persistence_check(x int); insert into persistence_check values (1)"
+   ```
+
+   Poi **Restart** della risorsa, e anche **Redeploy** (che ricrea il container), e dopo ognuno:
+
+   ```sh
+   DB=<nuovo-nome-se-cambia>
+   docker exec $DB psql -U postgres -d ronda -Atc "select count(*) from persistence_check"   # 1
+   docker exec $DB psql -U postgres -d ronda -c "drop table persistence_check"
+   ```
+
+   Se la tabella sparisce, i dati non sono nel volume: non andare avanti.
+
+## 3. Risorsa Compose
+
+1. **New Resource → Docker Compose Empty** e incolla `deploy/compose.yml` (oppure **Public/Private
+   Repository** con build pack **Docker Compose** e percorso `/deploy/compose.yml`: la Compose usa solo
+   `image`, quindi Coolify non compila niente).
+2. Nelle impostazioni della risorsa attiva **Connect To Predefined Network**: i servizi raggiungono il
+   database con l'hostname del suo container.
+3. **Environment Variables**: copia tutte le variabili di `deploy/ronda.env.example` con i valori veri:
+   - `RONDA_IMAGE=registry.gitlab.com/<group>/ronda:latest`;
+   - `APP_KEY`, generata una volta e conservata (cambiarla rende illeggibili i segreti 2FA e i canali di
+     alert):
+
+     ```sh
+     docker run --rm registry.gitlab.com/<group>/ronda:latest ronda-web key:generate --show
+     ```
+
+   - `DATABASE_URL` con `ronda` e `RONDA_DATABASE_URL` con `ronda_ingest`, entrambi verso
+     `<container-del-database>:5432/ronda`;
+   - `APP_URL` come al passo 4; `RONDA_INGEST_URL=https://ingest.example.com`.
+4. **Dominio di ingest**: nel servizio `ingest` imposta il dominio `https://ingest.example.com`
+   (`SERVICE_FQDN_INGEST_8090` indica a Coolify la porta 8090). `web` e `worker` restano senza dominio.
+5. **Proxy fidati**: dopo il primo avvio leggi le sottoreti reali e restringi
+   `RONDA_TRUSTED_PROXIES` (CIDR separati da virgole):
+
+   ```sh
+   docker network inspect coolify -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'            # il proxy davanti a ingest
+   docker network inspect <rete-della-risorsa> -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'  # il gateway che tailscale serve attraversa
+   ```
+
+6. Il primo avvio di `ingest` aspetta il passo 5 (password di `ronda_ingest`): finché non riesce a
+   collegarsi resta `unhealthy` e riprova da solo.
+
+## 4. Dashboard sulla tailnet
+
+`web` ascolta solo su `127.0.0.1:${RONDA_WEB_PORT}` dell'host. Sull'host:
+
+```sh
+sudo tailscale serve --bg --https=443 http://127.0.0.1:8080
+tailscale serve status
+```
+
+L'indirizzo è `https://<nome-host>.<tailnet>.ts.net`: mettilo in `APP_URL` (senza `/` finale) e
+riavvia `web` e `worker`. Il server in produzione risponde solo a quell'host. Verifica, da un dispositivo
+della tailnet:
+
+```sh
+curl -s https://<nome-host>.<tailnet>.ts.net/healthz        # {"status":"ok","version":"<sha>"}
+curl -s -o /dev/null -w '%{http_code}\n' http://<ip-pubblico-del-server>:8080/healthz   # nessuna risposta
+```
+
+`tailscale serve` passa `X-Forwarded-For` e `X-Forwarded-Proto`: con `RONDA_TRUSTED_PROXIES` giusto la
+dashboard vede HTTPS (cookie `Secure`, HSTS) e l'IP del dispositivo per i rate limit.
+
+## 5. Primo avvio
+
+1. Quando `web` e `worker` sono `healthy`, le migrazioni sono state eseguite (una volta sola, anche se
+   partono insieme) e il ruolo `ronda_ingest` esiste. Dagli login e password:
+
+   ```sh
+   docker exec $DB psql -U postgres -d ronda -c "alter role ronda_ingest login password '<password-di-ronda_ingest>'"
+   ```
+
+   La stessa password va in `RONDA_DATABASE_URL`. Riavvia `ingest` e attendi `healthy`.
+2. **Registra subito il primo utente** da `https://<nome-host>.<tailnet>.ts.net/register`: la
+   registrazione è aperta finché non esiste un utente, e il primo diventa admin dell'istanza.
+3. Attiva la 2FA dalle impostazioni, crea l'organizzazione e controlla che in **Alerts** ci sia il canale
+   "Owners and admins". Invia una **Send test notification**: deve arrivare la mail.
+
+## 6. Smoke test
+
+1. Crea un progetto (Laravel) dalla dashboard e copia il DSN, `https://<chiave>@ingest.example.com/<id>`.
+   Ingest ricarica le chiavi ogni 30 secondi: aspetta mezzo minuto prima di inviare.
+2. Dalla tua macchina, con la sandbox del repository:
+
+   ```sh
+   SANDBOX_DSN=https://<chiave>@ingest.example.com/<id> tools/sandbox/capture-laravel.sh
+   ```
+
+3. Controlla: le issue nella pagina del progetto; la mail di alert (entro 20 secondi, il riepilogo delle
+   nuove issue); e
+
+   ```sh
+   curl -s https://ingest.example.com/metrics | grep -v '^#'   # events_written > 0, dropped 0
+   ```
+
+4. Risolvi una issue e rilancia la sandbox: deve arrivare la mail di regressione.
+
+## 7. Monitoraggio
+
+Con Uptime Kuma (su un nodo della tailnet, per raggiungere anche la dashboard):
+
+| Monitor | Tipo | URL | Allarme |
+|---|---|---|---|
+| Ingest | HTTP(s) | `https://ingest.example.com/healthz` | non 200: ingest fermo o database irraggiungibile |
+| Dashboard | HTTP(s) | `https://<nome-host>.<tailnet>.ts.net/healthz` | non 200: web fermo o database irraggiungibile |
+| Eventi persi | HTTP(s) - Keyword | `https://ingest.example.com/metrics`, parola `ronda_ingest_events_dropped_total 0` | la parola manca: ingest ha perso eventi |
+
+Intervallo 60 secondi. Note:
+
+- `/healthz` di ingest segnala il database solo dopo una scrittura fallita (senza traffico non lo
+  interroga); per questo serve anche il monitor della dashboard, che interroga il database a ogni
+  controllo.
+- I contatori di `/metrics` ripartono da zero quando ingest si riavvia: un evento perso prima di un
+  riavvio resta nei log (`dropping batch after retries`). `/metrics` è pubblico e contiene solo i tre
+  contatori.
+- Il worker non ha porte: il suo stato è l'healthcheck del container (heartbeat dei tick più vecchio di
+  2 minuti → `unhealthy`), visibile in Coolify.
+
+**Gate della fase 1**: due settimane in produzione sulle proprie app senza eventi persi, cioè con il
+monitor "Eventi persi" sempre verde e nessuna riga `dropping batch` nei log di ingest.
 
 ## 8. Backup e ripristino
 
@@ -123,3 +335,56 @@ deploy/restore-test.sh
 Lo script fa `pg_dump -Fc` del database locale, lo ripristina in `ronda_restored` con i passi 3-5,
 confronta conteggi, hypertable, chunk compressi, policy e permessi di `ronda_ingest`, e avvia un ingest
 sul database ripristinato per verificare che scriva.
+
+## 9. Aggiornamento e rollback
+
+**Aggiornamento.** Ogni push su `main` fa girare la pipeline: test, immagine con tag = sha del commit e
+`latest`. Il job **deploy** è manuale: avvialo da GitLab quando vuoi rilasciare. Chiama il webhook di
+Coolify, che scarica `RONDA_IMAGE` (`latest`) e ricrea i servizi; `web` e `worker` eseguono le
+migrazioni nuove all'avvio. **Verifica** al primo rilascio che Coolify scarichi davvero l'immagine nuova
+con lo stesso tag `latest` (altrimenti metti in `RONDA_IMAGE` il tag sha a ogni rilascio).
+
+Prima di un rilascio con migrazioni, controlla che il backup notturno sia recente o premi **Backup
+Now**.
+
+**Rollback.** Metti in `RONDA_IMAGE` il tag sha precedente (`registry.gitlab.com/<group>/ronda:<sha>`,
+lo trovi in Deploy → Container Registry) e fai **Redeploy**. Le migrazioni vanno solo in avanti: il codice
+vecchio gira sullo schema nuovo. Funziona quando la release ha solo aggiunto tabelle o colonne
+(la regola per ogni migrazione); se una release ha tolto o rinominato qualcosa, il rollback del codice
+non basta e serve il ripristino di un backup precedente (sezione 8), perdendo i dati ricevuti dopo.
+
+## 10. Migrazione da GlitchTip
+
+Ronda riceve gli stessi SDK Sentry: per ogni app basta cambiare il DSN.
+
+1. In Ronda crea un progetto per l'app, con la piattaforma giusta; per un frontend aggiungi le
+   **origini consentite** (es. `https://app.example.com`) nelle impostazioni del progetto.
+2. Nell'app sostituisci il DSN di GlitchTip con quello di Ronda:
+   - Laravel: `SENTRY_LARAVEL_DSN` nel `.env`, poi `php artisan config:cache`;
+   - JavaScript/Vue: la variabile del DSN del build (es. `VITE_SENTRY_DSN`), poi un nuovo build;
+   - React Native: il DSN nella configurazione di `Sentry.init`, poi una nuova release.
+   Controlla anche le impostazioni consigliate nella pagina del progetto (`send_default_pii` spento,
+   `dataCollection` ristretto).
+3. Rilascia l'app e verifica che gli eventi arrivino (pagina del progetto e `/metrics`).
+4. Passa all'app successiva. Le issue di GlitchTip non si migrano: tieni GlitchTip in sola lettura
+   finché ti servono, poi spegnilo quando tutte le app mandano a Ronda e il gate è superato.
+
+## Da verificare su Coolify
+
+Non provabile in locale; da controllare al primo deploy, in quest'ordine:
+
+1. La risorsa database accetta `PGDATA` e `--user root` (passo 2.2); altrimenti l'immagine di ripiego.
+2. Il test di persistenza (passo 2.6) passa dopo Restart **e** dopo Redeploy.
+3. Coolify scarica l'immagine dal registry GitLab con il deploy token (passo 1).
+4. **Connect To Predefined Network** fa risolvere l'hostname del database dai servizi della Compose.
+5. `SERVICE_FQDN_INGEST_8090` instrada il dominio sulla porta 8090 con HTTPS (certificato di Coolify)
+   e la Compose non ottiene altri domini.
+6. La pubblicazione `127.0.0.1:${RONDA_WEB_PORT}:8080` resta su loopback (Coolify non la riscrive) e
+   `tailscale serve` la raggiunge.
+7. Le sottoreti per `RONDA_TRUSTED_PROXIES` (passo 3.5): con la dashboard su HTTPS la risposta ha
+   l'header `Strict-Transport-Security`, e il rate limit di ingest vede l'IP del client e non quello
+   del proxy.
+8. Gli healthcheck dei binari compaiono in Coolify e i servizi diventano `healthy`.
+9. I backup programmati conservano proprietari e `GRANT` (passo 8.4): la prova di ripristino del primo
+   backup deve passare.
+10. Il webhook di deploy con `COOLIFY_TOKEN` ricrea i servizi con l'immagine nuova (sezione 9).
