@@ -132,8 +132,8 @@ Gli SDK inviano le trace in due formati, e dalla fase 2 l'ingestion li accetta e
 
 L'ingestion porta entrambi allo stesso modello. Lo span segmento diventa una riga di `transactions`, il
 cui `segment_id` è il suo `span_id`; gli altri span diventano righe di `spans` con il `segment_id` del
-loro segmento. Per un item `transaction` il segmento è lo span radice del trace context. Fino alla fase 2
-gli item `span` vengono accettati con `200` e scartati.
+loro segmento. Per un item `transaction` il segmento è lo span radice del trace context. Dalla fase 2A
+gli item `transaction` e `span` vengono analizzati e scritti (vedi [Trace e performance](#trace-e-performance-fase-2)).
 
 Conseguenza: in streaming gli span di una stessa transaction arrivano in envelope diversi, quindi
 l'ingestion non può calcolare niente che richieda la transaction intera. Il rilevamento degli N+1 lavora
@@ -235,19 +235,22 @@ in UI unisce `issue_history` con `first_seen` e `regressed_at` della issue.
 
 | Tabella        | Colonne principali |
 |----------------|--------------------|
-| `events`       | ts, received_at, project_id, event_id, fingerprint, level, platform, environment, release, title, culprit, utente e tag (`jsonb`), evento ripulito (`jsonb`); unico `(project_id, event_id, ts)` |
+| `events`       | ts, received_at, project_id, event_id, fingerprint, level, platform, environment, release, title, culprit, trace_id, utente e tag (`jsonb`), evento ripulito (`jsonb`); unico `(project_id, event_id, ts)` |
 | `client_outcomes` | bucket al minuto, project_id, category, reason, quantity (upsert per chiave) |
-| `transactions` | ts, project_id, trace_id, segment_id, nome, op, status HTTP, durata, sample_rate, utente, release |
-| `spans`        | ts, project_id, trace_id, segment_id, parent, op, descrizione normalizzata + hash, durata |
+| `transactions` | ts, received_at, project_id, environment, release, trace_id, segment_id (span_id della radice), name, source, op, status, http_method, http_status, duration_ms, sample_rate, spans_dropped, user (`jsonb`), payload (`jsonb`: la transaction ripulita **senza** gli span) |
+| `spans`        | ts, project_id, environment, trace_id, segment_id, span_id, parent_span_id, op, group_hash (`bigint`), segment_name, segment_op, status, duration_ms, http_status, cache_hit; nessuna descrizione grezza |
+| `span_groups`  | (project_id, group_hash) → op, descrizione normalizzata, first_seen: la descrizione di ogni gruppo, una volta sola (tabella normale) |
 | `check_ins`    | ts, project_id, monitor, stato, durata |
 | `logs`         | ts, project_id, livello, testo, attributi (`jsonb`), trace_id |
 
 ### Aggregati
 
 Le viste della dashboard non leggono mai le tabelle grezze per i grafici, ma continuous aggregates a
-1 minuto (`route_stats_1m`, `query_stats_1m`, `job_stats_1m`, `issue_counts_1m`) e, sopra questi,
-aggregati orari per i periodi lunghi. I percentili (p50, p95, p99) usano `uddsketch` di
-`timescaledb_toolkit`, quindi l'immagine di riferimento è `timescale/timescaledb-ha`, che include il toolkit.
+1 minuto e, sopra questi, aggregati orari per i periodi lunghi (vedi
+[Trace e performance](#trace-e-performance-fase-2)): `transaction_stats_1m`/`_1h`, `span_stats_1m`/`_1h`,
+`issue_counts_1m`/`_1h`. Le viste per route, job, query, HTTP e cache sono filtri per `op` su questi.
+I percentili (p50, p95, p99) usano `uddsketch` di `timescaledb_toolkit`, quindi l'immagine di
+riferimento è `timescale/timescaledb-ha`, che include il toolkit.
 
 ### Retention (valori di default)
 
@@ -456,6 +459,44 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
   si apre da loggati come lo stesso utente) e una notifica al vecchio. Una nuova richiesta annulla le
   precedenti. L'indirizzo cambia solo all'apertura del link, se nel frattempo nessuno l'ha preso.
 
+### Trace e performance (fase 2)
+
+- **`sample_rate`:** si legge dalla DSC nell'header dell'envelope (`trace.sample_rate`, una stringa);
+  in mancanza dal contesto della trace (`contexts.trace.data` o gli attributi del segmento); in mancanza
+  di entrambi vale 1. Un valore fuori da (0, 1] diventa 1. I conteggi pesati sommano `1/sample_rate`.
+- **Una transaction**, da un item `transaction` o da uno span v2 con `is_segment`, è una riga di
+  `transactions`; il suo `segment_id` è lo `span_id` della radice. Gli altri span sono righe di `spans`
+  con il `segment_id` del loro segmento: da un item `transaction` quello della radice, da uno span v2
+  l'attributo `sentry.segment.id`. Uno span il cui segmento arriva in un altro envelope si salva lo
+  stesso: il legame è per id, non per ordine di arrivo.
+- **Nessuna descrizione grezza negli span:** la descrizione normalizzata va in `span_groups` una volta
+  per gruppo, e lo span tiene solo `group_hash`. Il payload della transaction si salva ripulito e senza
+  gli span (che sarebbero la parte grande e duplicata).
+- **Normalizzazione** in `pkg/telemetry`, con test a tabella su SQL reale di MySQL, Postgres e SQLite:
+  - SQL: letterali, numeri, stringhe e placeholder (`?`, `$n`, `:nome`) → `?`; liste `IN` e `VALUES`
+    multipli compattati; commenti tolti; spazi uniformi; identificatori quotati (`` `a` ``, `"a"`,
+    `[a]`) preservati; `LIMIT`/`OFFSET` numerici → `?`;
+  - URL di `http.client`: segmenti numerici, UUID ed esadecimali lunghi → `{id}`, query string tolta;
+  - chiavi di cache: gli stessi segmenti variabili, separati anche da `:`;
+  - nomi di transaction con `source = url`: come gli URL;
+  - `group_hash` = FNV-1a 64 di `op + "\x00" + descrizione normalizzata`, salvato come `bigint`.
+- **Limiti:** al massimo 1.000 span per transaction; oltre si tengono i più lenti e
+  `transactions.spans_dropped` conta gli scartati. Profondità, stringhe e scrubbing come per gli eventi.
+- **Aggregati continui** (TimescaleDB, `uddsketch` del toolkit):
+  - `transaction_stats_1m` per (project_id, environment, op, name): conteggio pesato
+    `sum(1/sample_rate)`, conteggio grezzo, errori (`http_status >= 500` o `status` diverso da `ok`),
+    somma delle durate, `uddsketch` delle durate;
+  - `span_stats_1m` per (project_id, environment, op, group_hash, segment_op, segment_name): le stesse
+    metriche, più gli hit di cache;
+  - `issue_counts_1m` per (project_id, fingerprint), dagli `events`;
+  - gli orari (`_1h`) sono aggregati sopra quelli al minuto, con `rollup` degli sketch;
+  - real-time solo su quelli al minuto; refresh ogni minuto e ogni ora;
+  - retention: span 7 giorni, transaction 30, aggregati al minuto 30, orari 13 mesi.
+- **`events.trace_id`**, dal contesto della trace, collega gli errori alle trace (2C).
+- **Estensione `timescaledb_toolkit`:** la crea il superuser con `deploy/db-setup.sql`; la migrazione
+  degli aggregati fallisce con un messaggio chiaro se manca. In produzione va creata a mano prima di
+  aggiornare alla fase 2 (`docs/deploy.md`).
+
 ## Funzionalità per fasi
 
 Cinque fasi, ognuna rilasciabile da sola. Alla fine della fase 1 il progetto sostituisce già
@@ -475,10 +516,10 @@ quando il criterio del gate è soddisfatto.
 - 1C-2: immagini Docker e deploy su Coolify: da qui sostituisce GlitchTip.
 - *Gate:* due settimane in produzione sulle proprie app senza eventi persi.
 
-**Fase 2 · Performance**
-- Transaction e span, aggregati a 1 minuto e orari.
-- Viste route, query lente, N+1, HTTP in uscita, cache.
-- Waterfall della singola trace con gli errori collegati.
+**Fase 2 · Performance** (sul branch `fase-2` finché la fase 1 passa il gate)
+- 2A: transaction e span dall'envelope agli aggregati a 1 minuto e orari; nessuna UI.
+- 2B: viste route, query lente, N+1, HTTP in uscita, cache.
+- 2C: waterfall della singola trace con gli errori collegati.
 - *Gate:* numeri coerenti con Nightwatch sulla stessa app, in parallelo.
 
 **Fase 3 · Job e log**
@@ -610,7 +651,8 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` a tag fiss
   locale). Da `root` l'entrypoint crea `PGDATA` per `postgres` e avvia il server come `postgres`. Se
   Coolify non accettasse l'opzione, il ripiego è un'immagine derivata che crea la cartella con il
   proprietario giusto (`docs/deploy.md`).
-- `deploy/db-setup.sql`, eseguito una volta dal superuser, crea l'estensione `timescaledb` e l'owner
+- `deploy/db-setup.sql`, eseguito una volta dal superuser, crea le estensioni `timescaledb` e
+  `timescaledb_toolkit` (dalla fase 2) e l'owner
   `ronda` (vedi "Sicurezza → Infrastruttura").
 - La password di `ronda_ingest` si imposta a mano dopo la prima migrazione.
 
