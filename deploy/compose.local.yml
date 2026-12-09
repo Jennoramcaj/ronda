@@ -1,0 +1,55 @@
+# Ronda in production configuration, on this machine, to try what docs/deploy.md does on Coolify.
+# It runs on top of the production compose, with the image built here:
+#
+#   cp deploy/local.env.example deploy/local.env   # then set APP_KEY
+#   docker compose -p ronda-local -f deploy/compose.yml -f deploy/compose.local.yml \
+#     --env-file deploy/local.env up -d --build
+#
+# The database is configured as the Coolify resource is: volume on /var/lib/postgresql/data, PGDATA in
+# a subfolder, no published port. Dashboard on http://localhost:18080, ingest on 127.0.0.1:18090,
+# Mailpit on http://127.0.0.1:18025.
+
+x-local: &local
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+    args:
+      VERSION: ${VERSION:-local}
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  ingest:
+    <<: *local
+    ports: ["127.0.0.1:18090:8090"]
+
+  web:
+    <<: *local
+
+  worker:
+    <<: *local
+
+  db:
+    image: timescale/timescaledb-ha:pg17.12-ts2.32.2-r634.1
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: ronda
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ronda"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    ports: ["127.0.0.1:18025:8025"]
+    restart: unless-stopped
+
+volumes:
+  db:

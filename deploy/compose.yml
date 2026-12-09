@@ -1,0 +1,95 @@
+# Ronda on Coolify: a Docker Compose resource with the image built by GitLab CI.
+# The database is a separate Coolify resource, reached with "Connect To Predefined Network".
+# Variables: deploy/ronda.env.example. Guide: docs/deploy.md.
+
+x-ronda: &ronda
+  image: ${RONDA_IMAGE:?set RONDA_IMAGE to the image built by CI}
+  restart: unless-stopped
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+
+x-web-environment: &web-environment
+  APP_NAME: ${APP_NAME:-Ronda}
+  APP_ENV: production
+  APP_DEBUG: "false"
+  APP_KEY: ${APP_KEY:?}
+  APP_URL: ${APP_URL:?}
+  SERVER_HOST: 0.0.0.0
+  SERVER_PORT: "8080"
+  SERVER_SHUTDOWN_TIMEOUT: ${SERVER_SHUTDOWN_TIMEOUT:-25}
+  RONDA_TRUSTED_PROXIES: ${RONDA_TRUSTED_PROXIES:-}
+  LOG_CHANNEL: stdout
+  LOG_FORMAT: json
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  DATABASE_URL: ${DATABASE_URL:?}
+  RONDA_INGEST_URL: ${RONDA_INGEST_URL:?}
+  SESSION_DRIVER: database
+  SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-true}
+  SESSION_SAME_SITE: lax
+  SESSION_LIFETIME: ${SESSION_LIFETIME:-10080}
+  CACHE_STORE: database
+  QUEUE_CONNECTION: database
+  MAIL_MAILER: ${MAIL_MAILER:-smtp}
+  MAIL_HOST: ${MAIL_HOST:-}
+  MAIL_PORT: ${MAIL_PORT:-587}
+  MAIL_USERNAME: ${MAIL_USERNAME:-}
+  MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+  MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-starttls}
+  MAIL_ALLOW_PLAINTEXT: ${MAIL_ALLOW_PLAINTEXT:-false}
+  MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:?}
+  MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Ronda}
+  RONDA_WEBHOOK_ALLOW_PRIVATE: "false"
+  RONDA_WEBHOOK_ALLOW_HTTP: "false"
+
+services:
+  ingest:
+    <<: *ronda
+    command: ["ronda-ingest"]
+    environment:
+      # Coolify gives the service the domain set in its UI and routes it to port 8090.
+      - SERVICE_FQDN_INGEST_8090
+      - RONDA_DATABASE_URL=${RONDA_DATABASE_URL:?}
+      - RONDA_INGEST_ADDR=0.0.0.0:8090
+      - RONDA_TRUSTED_PROXIES=${RONDA_TRUSTED_PROXIES:-}
+      - RONDA_LOG_FORMAT=json
+    expose: ["8090"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/ronda-ingest", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    stop_grace_period: 30s
+    mem_limit: 512m
+
+  web:
+    <<: *ronda
+    command: ["ronda-web", "ronda:web"]
+    environment: *web-environment
+    # Only the host's loopback: `tailscale serve` publishes it on the tailnet in HTTPS.
+    ports: ["127.0.0.1:${RONDA_WEB_PORT:-8080}:8080"]
+    tmpfs: [/tmp, /app/storage]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/ronda-web", "ronda:healthcheck", "--web"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    stop_grace_period: 30s
+    mem_limit: 256m
+
+  worker:
+    <<: *ronda
+    command: ["ronda-web", "ronda:worker"]
+    environment: *web-environment
+    tmpfs: [/tmp, /app/storage]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/ronda-web", "ronda:healthcheck", "--worker"]
+      interval: 30s
+      timeout: 10s
+      start_period: 90s
+      retries: 3
+    stop_grace_period: 30s
+    mem_limit: 256m

@@ -31,3 +31,6 @@ node_modules/
 
 # Screenshots of manual checks
 docs/screenshots/
+
+# Local deploy trial (deploy/compose.local.yml): copy of local.env.example with a generated key
+/deploy/local.env

@@ -1,0 +1,22 @@
+# Only what deploy/Dockerfile copies: sources of apps/web, apps/ingest and pkg/telemetry.
+.git
+.idea
+.claude
+.agents
+docs
+fixtures
+tools
+deploy
+**/node_modules
+**/.env
+**/.env.*
+**/*.test
+**/*.out
+apps/web/public/build
+apps/web/public/hot
+apps/web/storage
+apps/web/.vite
+apps/web/bootstrap/ssr
+apps/web/app
+apps/ingest/recorder
+apps/ingest/ingest
