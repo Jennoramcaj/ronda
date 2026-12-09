@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Backup and restore trial on the local production compose (deploy/compose.local.yml): pg_dump -Fc of
+# the ronda database, restore into a new database with timescaledb_pre_restore/post_restore, then
+# checks of hypertables, compression, policies, ronda_ingest and its grants, row counts, and an
+# ingest that writes into the restored database. It only reads the source database.
+#
+#   deploy/restore-test.sh
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+COMPOSE=(docker compose -p ronda-local -f deploy/compose.yml -f deploy/compose.local.yml --env-file deploy/local.env)
+SOURCE=ronda
+TARGET=ronda_restored
+INGEST_PASSWORD=$(sed -n 's|^RONDA_DATABASE_URL=postgres://ronda_ingest:\([^@]*\)@.*|\1|p' deploy/local.env)
+DUMP=$(mktemp -t ronda-dump.XXXXXX)
+PROBE=ronda-restore-probe
+trap 'rm -f "$DUMP"; docker rm -f "$PROBE" >/dev/null 2>&1 || true' EXIT
+
+psql() { "${COMPOSE[@]}" exec -T db psql -U postgres -v ON_ERROR_STOP=1 -X "$@"; }
+value() { psql -d "$1" -Atc "$2"; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# What the checks compare, in both databases.
+COUNTS="select (select count(*) from events) || ' events, ' || (select count(*) from issues) || ' issues, '
+  || (select count(*) from users) || ' users, ' || (select count(*) from alert_channels) || ' channels, '
+  || (select count(*) from client_outcomes) || ' outcomes'"
+HYPERTABLES="select string_agg(hypertable_name || ':' || compression_enabled, ',' order by hypertable_name)
+  from timescaledb_information.hypertables"
+COMPRESSED="select count(*) from timescaledb_information.chunks where is_compressed"
+POLICIES="select string_agg(proc_name || ':' || hypertable_name, ',' order by proc_name, hypertable_name)
+  from timescaledb_information.jobs where hypertable_name is not null"
+GRANTS="select md5(string_agg(privilege_type || ' ' || table_name || '.' || coalesce(column_name, '*'), ',' order by 1))
+  from (select privilege_type, table_name, column_name from information_schema.column_privileges where grantee = 'ronda_ingest'
+        union select privilege_type, table_name, null from information_schema.table_privileges where grantee = 'ronda_ingest') g"
+
+echo "==> source: $(value $SOURCE "$COUNTS")"
+
+echo "==> pg_dump -Fc $SOURCE"
+"${COMPOSE[@]}" exec -T db pg_dump -U postgres -Fc -d "$SOURCE" > "$DUMP"
+echo "    $(wc -c < "$DUMP" | tr -d ' ') bytes"
+
+echo "==> restore into $TARGET"
+psql -d postgres -c "drop database if exists $TARGET with (force)" -c "create database $TARGET owner ronda" >/dev/null
+psql -d "$TARGET" -c "create extension if not exists timescaledb" -c "select timescaledb_pre_restore()" >/dev/null
+"${COMPOSE[@]}" exec -T db pg_restore -U postgres -d "$TARGET" --exit-on-error < "$DUMP"
+psql -d "$TARGET" -c "select timescaledb_post_restore()" >/dev/null
+# Grants on the database itself are not in a dump of its contents: the migration gave them to the
+# original database only.
+psql -d "$TARGET" -c "grant connect, temporary on database $TARGET to ronda_ingest" >/dev/null
+
+echo "==> checks"
+for check in COUNTS HYPERTABLES COMPRESSED POLICIES GRANTS; do
+	before=$(value $SOURCE "${!check}")
+	after=$(value $TARGET "${!check}")
+	[ "$before" = "$after" ] || fail "$check differs: $before / $after"
+	echo "    $check: $after"
+done
+[ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "client_outcomes,events" ] \
+	|| fail "hypertables missing"
+[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 3 ] \
+	|| fail "compression and retention policies missing"
+[ "$(value $TARGET "select rolcanlogin and has_database_privilege('ronda_ingest', current_database(), 'CONNECT, TEMPORARY') from pg_roles where rolname = 'ronda_ingest'")" = t ] \
+	|| fail "ronda_ingest can't log in to $TARGET"
+[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where scheduled and next_start is not null and hypertable_name = 'events'")" = 2 ] \
+	|| fail "the policies of events are not scheduled after post_restore"
+
+echo "==> ingest writes into $TARGET"
+read -r KEY PROJECT <<<"$(value $TARGET "select public_key || ' ' || project_id from project_keys where revoked_at is null order by id limit 1" | tr -d '\r')"
+[ -n "$KEY" ] || fail "no active DSN key to send with"
+NETWORK=$(docker inspect "$("${COMPOSE[@]}" ps -q db)" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}')
+IMAGE=$(sed -n 's/^RONDA_IMAGE=//p' deploy/local.env)
+docker run -d --name "$PROBE" --network "$NETWORK" -p 127.0.0.1:18091:8090 \
+	-e RONDA_DATABASE_URL="postgres://ronda_ingest:$INGEST_PASSWORD@db:5432/$TARGET?sslmode=disable" \
+	-e RONDA_INGEST_ADDR=0.0.0.0:8090 "$IMAGE" ronda-ingest >/dev/null
+for _ in $(seq 30); do docker exec "$PROBE" ronda-ingest healthcheck >/dev/null 2>&1 && break; sleep 1; done
+docker exec "$PROBE" ronda-ingest healthcheck || fail "ingest on $TARGET is not ready"
+before=$(value $TARGET "select count(*) from events")
+ID=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+sed "s/eed64f439ef8442c94686461f5bff4c8/$ID/" fixtures/envelopes/sentry.php.laravel/4.31.0/unhandled-exception-event.envelope |
+	curl -sf -o /dev/null -X POST --data-binary @- "http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused the event"
+sleep 2
+after=$(value $TARGET "select count(*) from events")
+[ "$after" = $((before + 1)) ] || fail "events $before -> $after, want one more"
+echo "    events $before -> $after"
+
+echo "OK: $TARGET is a working copy of $SOURCE"
