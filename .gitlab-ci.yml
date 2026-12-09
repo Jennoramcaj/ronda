@@ -14,7 +14,7 @@
 stages: [test, build, deploy]
 
 variables:
-  GO_IMAGE: golang:1.27.4-bookworm
+  GO_IMAGE: golang:1.27.5-bookworm
   NODE_IMAGE: node:22.23.5-bookworm-slim
   TIMESCALE_IMAGE: timescale/timescaledb-ha:pg17.12-ts2.32.2-r634.1
   GOPATH: $CI_PROJECT_DIR/.go

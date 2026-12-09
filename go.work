@@ -1,7 +1,7 @@
 go 1.27
 
 // Patched standard library (govulncheck, December 2026).
-toolchain go1.27.4
+toolchain go1.27.5
 
 use (
 	./apps/ingest

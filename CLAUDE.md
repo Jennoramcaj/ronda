@@ -6,9 +6,9 @@ dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react
 **`docs/architecture.md` è la fonte di tutte le decisioni.** Leggilo prima di lavorare su una nuova
 area; se il codice deve divergere, prima si aggiorna il documento.
 
-Stato: **fase 1C-1** (alert email e webhook, SMTP, worker, cambio email, sopra issue, account,
-organizzazioni, progetti e chiavi delle fasi 1B). Poi 1C-2 (Docker e deploy su Coolify) e fase 2
-(transaction e trace). Non anticipare il lavoro delle fasi successive.
+Stato: **fase 1 completa**, in attesa del gate (due settimane in produzione sulle proprie app senza
+eventi persi, `docs/deploy.md` § 7). Poi fase 2 (transaction e trace). Non anticipare il lavoro delle
+fasi successive.
 
 ## Layout
 
@@ -18,7 +18,7 @@ apps/ingest/         Go puro (module `ronda/ingest`): cmd/ingest e internal/ per
 pkg/telemetry/       Go puro (module `ronda/telemetry`): envelope, event (parsing, scrubbing, fingerprint)
 fixtures/            envelope reali degli SDK (vedi fixtures/README.md)
 tools/sandbox/       app sandbox e runner di cattura delle fixture: codice di test, mai in build o immagini
-deploy/              compose e Dockerfile
+deploy/              Dockerfile, compose per Coolify e per la prova locale, db-setup.sql, restore-test.sh
 docs/                documento di architettura
 go.work              unisce i tre moduli
 ```
@@ -73,6 +73,13 @@ go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseEvent -fuzztime 30s
 # Sicurezza: govulncheck su ogni modulo
 (cd apps/ingest && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
 
+# Immagine e prova di produzione in locale (dashboard http://localhost:18080, ingest 127.0.0.1:18090,
+# Mailpit http://127.0.0.1:18025). La guida di deploy su Coolify è docs/deploy.md.
+docker build -f deploy/Dockerfile --build-arg VERSION=$(git rev-parse --short HEAD) -t ronda:local .
+cp deploy/local.env.example deploy/local.env   # una volta, poi APP_KEY
+docker compose -p ronda-local -f deploy/compose.yml -f deploy/compose.local.yml --env-file deploy/local.env up -d --build
+deploy/restore-test.sh                          # backup e ripristino con pre/post restore
+
 # Registratore di envelope (DSN: http://public@127.0.0.1:8099/1)
 go run ./apps/ingest/cmd/recorder
 ```
@@ -100,7 +107,12 @@ go run ./apps/ingest/cmd/recorder
 - Normalizzazione SQL e fingerprint con test a tabella in `pkg/telemetry`.
 - Ogni fase si chiude con una review di sicurezza del codice.
 - Niente nuove dipendenze (Go o npm) senza chiedere.
-- Mai committare `.env` o catture non revisionate (`fixtures/_captured/`).
+- Mai committare `.env`, `deploy/local.env` o catture non revisionate (`fixtures/_captured/`).
+- L'immagine resta distroless, nonroot e senza shell: healthcheck e avvio sono sottocomandi dei binari
+  (`ronda:web`, `ronda:worker`, `ronda:healthcheck`, `ronda-ingest healthcheck`). Ogni nuova variabile
+  di produzione va in `deploy/ronda.env.example` e in `deploy/compose.yml`.
+- Migrazioni solo additive tra due release (tabelle e colonne nuove, mai tolte o rinominate insieme al
+  codice che smette di usarle): il rollback all'immagine precedente deve restare possibile.
 - Commit in stile Conventional Commits.
 
 ## Convenzioni della dashboard (`apps/web`)

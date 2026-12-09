@@ -4,11 +4,19 @@ Error tracking e performance monitoring self-hosted, con viste in stile Laravel 
 i dati dagli SDK Sentry ufficiali. Un servizio di ingestion in Go puro, una dashboard Laravel Go +
 Inertia + Vue, un database Postgres con TimescaleDB.
 
-**Stato: in sviluppo — fase 1C-1.** L'ingestion riceve eventi e client report dagli SDK Sentry e li
-raggruppa in issue. La dashboard ha account con 2FA facoltativa, organizzazioni, membri, inviti,
-progetti e chiavi DSN, la lista e il dettaglio delle issue, e gli alert su nuove issue e regressioni via
-email (SMTP) e webhook (generic firmato, Slack, Discord), inviati da un worker. Immagini Docker e deploy
-arrivano nella 1C-2. Non ancora utilizzabile in produzione.
+**Stato: fase 1 completa, in attesa del gate** (due settimane in produzione senza eventi persi).
+L'ingestion riceve eventi e client report dagli SDK Sentry e li raggruppa in issue. La dashboard ha
+account con 2FA facoltativa, organizzazioni, membri, inviti, progetti e chiavi DSN, la lista e il
+dettaglio delle issue, e gli alert su nuove issue e regressioni via email (SMTP) e webhook. Si
+installa su Coolify con un'immagine distroless pubblicata dalla CI GitLab.
+
+## Installazione
+
+La guida passo per passo è [`docs/deploy.md`](docs/deploy.md): database TimescaleDB come risorsa
+Coolify, risorsa Compose con `deploy/compose.yml` e le variabili di `deploy/ronda.env.example`,
+dashboard sulla tailnet con `tailscale serve`, ingest su un dominio pubblico, backup e ripristino,
+aggiornamenti e migrazione da GlitchTip. `deploy/compose.local.yml` prova la stessa configurazione in
+locale.
 
 L'architettura e le fasi sono descritte in [`docs/architecture.md`](docs/architecture.md).
 
