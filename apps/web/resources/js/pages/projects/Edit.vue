@@ -24,7 +24,8 @@ const props = defineProps<{
         slug: string;
         platform: string;
         allowed_origins: string[];
-        events_per_minute: number;
+        errors_per_minute: number;
+        transactions_per_minute: number;
         n_plus_one_threshold: number;
     };
     keys: Key[];
@@ -63,12 +64,21 @@ function destroy() {
         <Form :action="base" method="put" class="flex max-w-xl flex-col gap-4" v-slot="{ errors, processing }">
             <TextField label="Name" name="name" :default-value="project.name" :error="errors.name" required />
             <TextField
-                label="Events per minute"
-                name="events_per_minute"
+                label="Errors per minute"
+                name="errors_per_minute"
                 type="number"
-                :default-value="project.events_per_minute"
-                hint="Ingest answers 429 above this rate, so SDKs slow down."
-                :error="errors.events_per_minute"
+                :default-value="project.errors_per_minute"
+                hint="Error events past this rate are dropped and counted; SDKs are told to slow down."
+                :error="errors.errors_per_minute"
+                required
+            />
+            <TextField
+                label="Transactions per minute"
+                name="transactions_per_minute"
+                type="number"
+                :default-value="project.transactions_per_minute"
+                hint="The same for transactions, including the segments of streamed spans."
+                :error="errors.transactions_per_minute"
                 required
             />
             <TextField

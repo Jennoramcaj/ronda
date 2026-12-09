@@ -66,7 +66,7 @@ func writeTraces(ctx context.Context, tx pgx.Tx, traces []Trace, res *Result) er
 				x.TraceID, int64(x.SegmentID), x.Name, nullable(x.Source), x.Op, nullable(x.Status), nullable(x.HTTPMethod),
 				nullableInt(x.HTTPStatus), x.DurationMS, x.SampleRate, x.SpansDropped, nullableJSON(x.User), json.RawMessage(x.Payload)})
 			for _, r := range x.Repeats {
-				repeatRows = append(repeatRows, []any{x.Start, t.ProjectID, nullable(x.Environment), x.Op, x.Name, x.TraceID,
+				repeatRows = append(repeatRows, []any{x.Start, t.ProjectID, nullable(x.Environment), x.Op, x.SegmentName(), x.TraceID,
 					int64(x.SegmentID), r.GroupHash, r.Count, r.TotalDurationMS, x.SampleRate})
 			}
 		}

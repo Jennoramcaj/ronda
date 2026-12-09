@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -37,13 +38,13 @@ import (
 )
 
 type Server struct {
-	cfg      config.Config
-	keys     *projects.Cache
-	buf      *batch.Buffer
-	ipLimit  *ratelimit.Limiter
-	keyLimit *ratelimit.Limiter
-	ready    atomic.Bool
-	now      func() time.Time
+	cfg          config.Config
+	keys         *projects.Cache
+	buf          *batch.Buffer
+	ipLimit      *ratelimit.Limiter
+	projectLimit *ratelimit.Limiter
+	ready        atomic.Bool
+	now          func() time.Time
 	// slots bounds the requests reading and decoding a body at once: each may
 	// hold its decompressed body and decoded events in memory.
 	slots chan struct{}
@@ -56,6 +57,7 @@ type Server struct {
 const (
 	unsupportedReason = "unsupported_item"
 	droppedSpanReason = "span_limit_or_invalid"
+	rateLimitedReason = "rate_limited"
 )
 
 // itemCategories maps item types to Sentry data categories; other types are
@@ -71,10 +73,10 @@ var itemCategories = map[string]string{
 func New(cfg config.Config, keys *projects.Cache, buf *batch.Buffer) *Server {
 	s := &Server{
 		cfg: cfg, keys: keys, buf: buf,
-		ipLimit:  ratelimit.New(cfg.RateLimitKeys),
-		keyLimit: ratelimit.New(cfg.RateLimitKeys),
-		now:      time.Now,
-		slots:    make(chan struct{}, max(1, cfg.MaxConcurrent)),
+		ipLimit:      ratelimit.New(cfg.RateLimitKeys),
+		projectLimit: ratelimit.New(cfg.RateLimitKeys),
+		now:          time.Now,
+		slots:        make(chan struct{}, max(1, cfg.MaxConcurrent)),
 	}
 	return s
 }
@@ -147,8 +149,8 @@ func fail(w http.ResponseWriter, status int, detail string) {
 	json.NewEncoder(w).Encode(map[string]string{"detail": detail})
 }
 
-// rateLimitCategories are the Sentry data categories a 429 covers. Both
-// limits apply to whole requests, so they cover every category.
+// rateLimitCategories are the Sentry data categories a 429 of the IP limit
+// covers: it applies to whole requests, so every category.
 const rateLimitCategories = "default;error;transaction;span;security;attachment;session;profile;profile_chunk;" +
 	"replay;feedback;monitor;log_item;log_byte;trace_metric"
 
@@ -195,9 +197,12 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 		fail(w, http.StatusServiceUnavailable, "starting")
 		return
 	}
-	if ok, wait := s.ipLimit.Allow(s.clientIP(r), s.cfg.IPPerMinute); !ok {
-		s.tooMany(w, wait, "ip_rate_limit")
-		return
+	// Only browsers are limited by IP: a server sends all its traffic from one.
+	if r.Header.Get("Origin") != "" {
+		if ok, wait := s.ipLimit.Allow(s.clientIP(r), s.cfg.IPPerMinute); !ok {
+			s.tooMany(w, wait, "ip_rate_limit")
+			return
+		}
 	}
 	projectID, err := strconv.ParseInt(r.PathValue("project_id"), 10, 64)
 	if err != nil || projectID <= 0 {
@@ -220,10 +225,6 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 	// before reading the body. Requests without Origin (server-side SDKs) pass.
 	if !s.cors(w, r, project) && r.Header.Get("Origin") != "" && len(project.AllowedOrigins) > 0 {
 		fail(w, http.StatusForbidden, "forbidden")
-		return
-	}
-	if ok, wait := s.keyLimit.Allow(key, project.EventsPerMinute); !ok {
-		s.tooMany(w, wait, "key_rate_limit")
 		return
 	}
 	select {
@@ -263,9 +264,10 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 		items = []envelope.Item{{Type: "event", Payload: body}}
 	}
 
-	// Parse everything before buffering anything, so a bad item rejects the whole request.
-	var rows []store.Row
-	trace := store.Trace{ProjectID: projectID, ReceivedAt: received, GroupLimited: project.SpanGroups >= s.cfg.MaxSpanGroups}
+	// Parse everything before buffering anything, so a bad item rejects the
+	// whole request; then rate limit item by item.
+	var parsed []limitedItem
+	free := 0 // items without a limit of their own: client reports, unsupported ones
 	outcomes := map[store.OutcomeKey]int64{}
 	for _, it := range items {
 		switch it.Type {
@@ -275,7 +277,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			rows = append(rows, row)
+			parsed = append(parsed, limitedItem{category: "error", cost: 1, row: &row})
 		case "transaction":
 			tx, err := event.ParseTransaction(it.Payload, sampleRate, event.DefaultLimits)
 			if err != nil {
@@ -283,29 +285,59 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				return
 			}
 			s.shift(tx.Start, received, []*event.Transaction{tx}, tx.Spans)
-			trace.Transactions = append(trace.Transactions, tx)
-			trace.Spans = append(trace.Spans, tx.Spans...)
+			spans := tx.Spans
 			tx.Spans = nil
+			parsed = append(parsed, limitedItem{category: "transaction", cost: 1, txs: []*event.Transaction{tx}, spans: spans})
 		case "span":
 			// Only span v2 containers; older single spans are counted as unsupported.
 			txs, spans, dropped, err := event.ParseSpans(it.Payload, sampleRate, event.DefaultLimits)
 			if err != nil {
 				unsupported(it, projectID, received, outcomes)
+				free++
 				continue
 			}
 			s.shift(earliest(txs, spans), received, txs, spans)
-			trace.Transactions = append(trace.Transactions, txs...)
-			trace.Spans = append(trace.Spans, spans...)
 			if dropped > 0 {
 				outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: "span", Reason: droppedSpanReason}] += int64(dropped)
 			}
+			// Each segment is a transaction; spans without theirs have no limit.
+			parsed = append(parsed, limitedItem{category: "span", cost: len(txs), txs: txs, spans: spans})
 		case "client_report":
 			if err := clientReport(it.Payload, projectID, received, outcomes); err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			free++
 		default:
 			unsupported(it, projectID, received, outcomes)
+			free++
+		}
+	}
+
+	var rows []store.Row
+	trace := store.Trace{ProjectID: projectID, ReceivedAt: received, GroupLimited: project.SpanGroups >= s.cfg.MaxSpanGroups}
+	limits := map[string]time.Duration{} // limited category -> retry after
+	for _, it := range parsed {
+		if ok, wait := s.allow(project, it); !ok {
+			limits[it.category] = max(limits[it.category], wait)
+			it.countDropped(outcomes, projectID, received)
+			continue
+		}
+		if it.row != nil {
+			rows = append(rows, *it.row)
+		}
+		trace.Transactions = append(trace.Transactions, it.txs...)
+		trace.Spans = append(trace.Spans, it.spans...)
+	}
+	if len(limits) > 0 {
+		longest := setRateLimits(w, limits)
+		// Every item limited: 429, and the SDK backs off. The outcomes are
+		// best effort, like the request.
+		if len(rows)+trace.Rows()+free == 0 {
+			_ = s.buf.AddOutcomes(outcomes)
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(longest.Seconds()+0.999))))
+			fail(w, http.StatusTooManyRequests, "rate limited")
+			return
 		}
 	}
 
@@ -341,6 +373,58 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"id": id})
+}
+
+// limitedItem is a parsed item with a rate limit: an event (category error),
+// a transaction, or a span v2 container whose segments are transactions.
+type limitedItem struct {
+	category string // the Sentry category of X-Sentry-Rate-Limits
+	cost     int    // tokens: one per event or transaction, 0 for no limit
+	row      *store.Row
+	txs      []*event.Transaction
+	spans    []event.Span
+}
+
+// allow takes the item's tokens from its project's bucket: errors_per_minute
+// for events, transactions_per_minute for transactions and segments
+// (docs/architecture.md, "Trace e correzioni").
+func (s *Server) allow(p store.Project, it limitedItem) (bool, time.Duration) {
+	if it.cost == 0 {
+		return true, 0
+	}
+	if it.category == "error" {
+		return s.projectLimit.AllowN(fmt.Sprintf("%d:error", p.ID), p.ErrorsPerMinute, it.cost)
+	}
+	return s.projectLimit.AllowN(fmt.Sprintf("%d:transaction", p.ID), p.TransactionsPerMinute, it.cost)
+}
+
+// countDropped counts a rate limited item in client_outcomes.
+func (it limitedItem) countDropped(outcomes map[store.OutcomeKey]int64, projectID int64, received time.Time) {
+	add := func(category string, n int) {
+		if n > 0 {
+			outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: category, Reason: rateLimitedReason}] += int64(n)
+		}
+	}
+	if it.row != nil {
+		add("error", 1)
+	}
+	add("transaction", len(it.txs))
+	add("span", len(it.spans))
+}
+
+// setRateLimits tells the SDK which categories to hold back and for how
+// long, in Sentry's retry_after:categories:scope:reason_code format.
+// It returns the longest wait.
+func setRateLimits(w http.ResponseWriter, limits map[string]time.Duration) time.Duration {
+	var entries []string
+	longest := time.Duration(0)
+	for _, category := range slices.Sorted(maps.Keys(limits)) {
+		secs := max(1, int(limits[category].Seconds()+0.999))
+		entries = append(entries, fmt.Sprintf("%d:%s:project:project_rate_limit", secs, category))
+		longest = max(longest, limits[category])
+	}
+	w.Header().Set("X-Sentry-Rate-Limits", strings.Join(entries, ", "))
+	return longest
 }
 
 func unavailable(w http.ResponseWriter, err error) {
@@ -586,11 +670,11 @@ func (s *Server) LogStats() {
 	slog.Info("ingest stats",
 		"events_written", s.buf.Written.Load(), "events_dropped", s.buf.Dropped.Load(),
 		"trace_rows_written", s.buf.TraceRowsWritten.Load(), "trace_rows_dropped", s.buf.TraceRowsDropped.Load(),
-		"ip_buckets", s.ipLimit.Len(), "key_buckets", s.keyLimit.Len())
+		"ip_buckets", s.ipLimit.Len(), "project_buckets", s.projectLimit.Len())
 }
 
 // Prune drops idle rate limit buckets.
 func (s *Server) Prune() {
 	s.ipLimit.Prune()
-	s.keyLimit.Prune()
+	s.projectLimit.Prune()
 }

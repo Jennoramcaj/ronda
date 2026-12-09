@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,7 +159,7 @@ func TestPerformanceViewsMatchTheRawRows(t *testing.T) {
 		t.Fatalf("N+1 rows: %+v", repeats)
 	}
 	n := repeats[0]
-	if n.SegmentName != "/scenarios/n-plus-one" || n.Occurrences != 3 || n.MaxRepeats != 12 || n.AvgRepeats != 12 {
+	if n.SegmentName != "GET /scenarios/n-plus-one" || n.Occurrences != 3 || n.MaxRepeats != 12 || n.AvgRepeats != 12 {
 		t.Errorf("N+1 = %+v, want 3 occurrences of 12 repeats", n)
 	}
 	near(t, "N+1 total time", n.TotalTime, rawFloat(t, c, `select sum(total_duration_ms / sample_rate) from query_repeats
@@ -195,11 +196,22 @@ func TestPerformanceViewsMatchTheRawRows(t *testing.T) {
 func TestPerformanceDetails(t *testing.T) {
 	w := newPerfWorld(t)
 	c, p := w.client, w.project.ID
+	// The same path with another method is another route, also for its spans.
+	post := storeTrace(t, c, p, "n-plus-one", c.Now().Add(-time.Hour), "production", "1")
+	for _, sql := range []string{
+		`update transactions set http_method = 'POST' where project_id = ? and segment_id = ?`,
+		`update spans set segment_name = 'POST /scenarios/n-plus-one' where project_id = ? and segment_id = ?`,
+		`update query_repeats set segment_name = 'POST /scenarios/n-plus-one' where project_id = ? and segment_id = ?`,
+	} {
+		if _, err := db.Exec(c.Context(), sql, p, post.SegmentID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	route := url.Values{"period": {"24h"}, "method": {"GET"}, "name": {"/scenarios/n-plus-one"}}
 	page := w.as.Get(w.base + "/requests/route?" + route.Encode()).AssertOK().AssertInertia("performance/Route")
 	stats := page.Prop[telemetry.Stats]("stats")
 	r := page.Prop[telemetry.Range]("range")
-	near(t, "route requests", stats.Count, rawFloat(t, c, `select count(*) from transactions where project_id = ? and name = '/scenarios/n-plus-one' and ts >= ? and ts < ?`, p, r.Start, r.End))
+	near(t, "route requests", stats.Count, rawFloat(t, c, `select count(*) from transactions where project_id = ? and http_method = 'GET' and name = '/scenarios/n-plus-one' and ts >= ? and ts < ?`, p, r.Start, r.End))
 	slowest := page.Prop[[]telemetry.SlowTransaction]("slowest")
 	if len(slowest) != 3 || slowest[0].DurationMS < slowest[2].DurationMS {
 		t.Errorf("slowest = %+v", slowest)
@@ -217,18 +229,18 @@ func TestPerformanceDetails(t *testing.T) {
 
 	group := spans.Queries[i].GroupHash
 	query := w.as.Get(w.base + "/queries/" + group + "?period=24h").AssertOK().AssertInertia("performance/Query")
-	if got := query.Prop[telemetry.Stats]("stats"); got.Count != 36 {
-		t.Errorf("query calls = %v, want 36", got.Count)
+	if got := query.Prop[telemetry.Stats]("stats"); got.Count != 48 {
+		t.Errorf("query calls = %v, want 48: 3 × 12 by GET, 12 by POST", got.Count)
 	}
 	routes := query.Prop[[]telemetry.GroupRoute]("routes")
-	if len(routes) != 1 || routes[0].SegmentName != "/scenarios/n-plus-one" {
+	if len(routes) != 2 || routes[0].SegmentName != "GET /scenarios/n-plus-one" || routes[1].SegmentName != "POST /scenarios/n-plus-one" {
 		t.Errorf("routes = %+v", routes)
 	}
-	if got := query.Prop[[]telemetry.RepeatRow]("repeats"); len(got) != 1 || got[0].Occurrences != 3 || got[0].TraceID == "" {
+	if got := query.Prop[[]telemetry.RepeatRow]("repeats"); len(got) != 2 || got[0].Occurrences != 3 || got[1].Occurrences != 1 || got[0].TraceID == "" {
 		t.Errorf("repeats = %+v", got)
 	}
 	slow := query.Prop[[]telemetry.SlowSpan]("slowest")
-	if len(slow) != 20 || slow[0].DurationMS < slow[19].DurationMS || slow[0].TraceID == "" || slow[0].SegmentName != "/scenarios/n-plus-one" {
+	if len(slow) != 20 || slow[0].DurationMS < slow[19].DurationMS || slow[0].TraceID == "" || !strings.HasSuffix(slow[0].SegmentName, " /scenarios/n-plus-one") {
 		t.Errorf("slowest runs = %d, %+v", len(slow), slow[:min(len(slow), 2)])
 	}
 	w.as.Get(w.base + "/queries/12345?period=24h").AssertNotFound()

@@ -182,7 +182,7 @@ func TestIssuePagesCarryOnlyTheirViews(t *testing.T) {
 	if got := keysOf(page.Prop[map[string]any]("members.0")); !slices.Equal(got, []string{"id", "name"}) {
 		t.Errorf("member keys: %v", got)
 	}
-	if got := keysOf(page.Prop[map[string]any]("project")); !slices.Equal(got, []string{"allowed_origins", "events_per_minute", "id", "n_plus_one_threshold", "name", "platform", "slug"}) {
+	if got := keysOf(page.Prop[map[string]any]("project")); !slices.Equal(got, []string{"allowed_origins", "errors_per_minute", "id", "n_plus_one_threshold", "name", "platform", "slug", "transactions_per_minute"}) {
 		t.Errorf("project keys: %v", got)
 	}
 

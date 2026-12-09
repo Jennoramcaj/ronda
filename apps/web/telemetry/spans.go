@@ -69,8 +69,7 @@ func Queries(ctx context.Context, projectID int64, environment string, r Range, 
 }
 
 // RouteSpans are the queries, outgoing requests and cache operations of a
-// route's requests, the 20 slowest in total of each. Span aggregates know the
-// route's name, not its method: GET and POST of one path share them.
+// route's requests, the 20 slowest in total of each.
 type RouteSpans struct {
 	Queries      []SpanGroup `json:"queries"`
 	OutgoingHTTP []SpanGroup `json:"outgoing_http"`
@@ -81,7 +80,7 @@ func RouteSpanGroups(ctx context.Context, projectID int64, environment string, r
 	out := RouteSpans{Queries: []SpanGroup{}, OutgoingHTTP: []SpanGroup{}, Cache: []SpanGroup{}}
 	groups, err := r.spanGroups(ctx, projectID, environment,
 		`segment_op = 'http.server' and segment_name = ? and (`+isQuery+` or op = 'http.client' or op like 'cache.%')`,
-		"total_time", 1000, route.Name)
+		"total_time", 1000, route.SegmentName())
 	if err != nil {
 		return out, err
 	}

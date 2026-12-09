@@ -48,8 +48,8 @@ type keySource map[string]store.Project
 func (k keySource) Keys(context.Context) (map[string]store.Project, error) { return k, nil }
 
 var testKeys = keySource{
-	keyA: {ID: 1, EventsPerMinute: 10000, AllowedOrigins: []string{"https://shop.example.com"}},
-	keyB: {ID: 2, EventsPerMinute: 2},
+	keyA: {ID: 1, ErrorsPerMinute: 10000, TransactionsPerMinute: 10000, AllowedOrigins: []string{"https://shop.example.com"}},
+	keyB: {ID: 2, ErrorsPerMinute: 2, TransactionsPerMinute: 10000},
 }
 
 // memWriter records batches instead of writing them.
@@ -345,7 +345,7 @@ func TestLimits(t *testing.T) {
 	}
 }
 
-func TestRateLimitPerKey(t *testing.T) {
+func TestRateLimitPerProjectAndCategory(t *testing.T) {
 	h := newHarness(t, testConfig(), &memWriter{}, testKeys)
 	body := eventEnvelope(simpleEvent)
 	for i := range 2 {
@@ -355,21 +355,34 @@ func TestRateLimitPerKey(t *testing.T) {
 	}
 	resp := h.do(t, request{project: 2, key: keyB, body: body})
 	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "30" ||
-		resp.Header.Get("X-Sentry-Rate-Limits") != "30:"+rateLimitCategories+":key:key_rate_limit" {
+		resp.Header.Get("X-Sentry-Rate-Limits") != "30:error:project:project_rate_limit" {
 		t.Errorf("third request: %d %v", resp.StatusCode, resp.Header)
 	}
 	if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
-		t.Errorf("another key was limited: %d", got)
+		t.Errorf("another project was limited: %d", got)
+	}
+	// A client report has no limit of its own: the envelope passes.
+	report := `{"timestamp":"2026-12-09T10:00:00Z","discarded_events":[{"reason":"sample_rate","category":"transaction","quantity":1}]}`
+	mixed := []byte("{}\n{\"type\":\"event\"}\n" + simpleEvent + "\n{\"type\":\"client_report\"}\n" + report + "\n")
+	if resp := h.do(t, request{project: 2, key: keyB, body: mixed}); resp.StatusCode != 200 ||
+		resp.Header.Get("X-Sentry-Rate-Limits") != "30:error:project:project_rate_limit" {
+		t.Errorf("limited event with a client report: %d %v", resp.StatusCode, resp.Header)
 	}
 }
 
-func TestRateLimitPerIP(t *testing.T) {
+func TestRateLimitPerIPOnlyForBrowsers(t *testing.T) {
 	cfg := testConfig()
 	cfg.IPPerMinute = 1
 	h := newHarness(t, cfg, &memWriter{}, testKeys)
-	h.do(t, request{key: keyA, body: eventEnvelope(simpleEvent)})
-	if got := h.do(t, request{key: keyA, body: eventEnvelope(simpleEvent)}).StatusCode; got != 429 {
-		t.Errorf("second request from the same IP: %d", got)
+	for i := range 3 {
+		if got := h.do(t, request{key: keyA, body: eventEnvelope(simpleEvent)}).StatusCode; got != 200 {
+			t.Errorf("server request %d: %d", i, got)
+		}
+	}
+	browser := map[string]string{"Origin": "https://shop.example.com"}
+	h.do(t, request{key: keyA, body: eventEnvelope(simpleEvent), header: browser})
+	if got := h.do(t, request{key: keyA, body: eventEnvelope(simpleEvent), header: browser}).StatusCode; got != 429 {
+		t.Errorf("second browser request from the same IP: %d", got)
 	}
 }
 

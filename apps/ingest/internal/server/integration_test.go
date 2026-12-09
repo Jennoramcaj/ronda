@@ -101,31 +101,19 @@ func setup(base string) error {
 	// The continuous aggregates live in their own schema, out of the search
 	// path, so migrate:fresh doesn't try DROP VIEW on them: they go with the
 	// hypertables they read.
-	// A background job (refresh, compression, retention) racing a drop, an
-	// ALTER or a test's truncate fails it with "tuple concurrently updated" or
-	// a deadlock: jobs are
-	// unscheduled after each command, which is retried when one got in the
-	// way, and tests refresh the aggregates themselves.
-	const unschedule = `select alter_job(job_id, scheduled => false) from timescaledb_information.jobs where job_id >= 1000`
+	// The aggregate migrations meet no job (their first runs are an interval
+	// later), but a job racing a test's truncate fails it with "tuple
+	// concurrently updated": jobs are unscheduled, and tests refresh the
+	// aggregates themselves.
 	for _, command := range []string{"migrate", "migrate:fresh"} {
-		for attempt := 0; ; attempt++ {
-			cmd := exec.Command("go", "run", ".", command, "--force")
-			cmd.Dir = filepath.Join("..", "..", "..", "web")
-			cmd.Env = append(os.Environ(), "DATABASE_URL="+adminURL)
-			out, err := cmd.CombinedOutput()
-			if err == nil {
-				break
-			}
-			if attempt == 5 || !strings.Contains(string(out), "tuple concurrently") && !strings.Contains(string(out), "deadlock detected") {
-				return &migrateError{err, string(out)}
-			}
-			time.Sleep(time.Second)
-		}
-		if err := whileJobsRun(ctx, adminURL, unschedule); err != nil {
-			return err
+		cmd := exec.Command("go", "run", ".", command, "--force")
+		cmd.Dir = filepath.Join("..", "..", "..", "web")
+		cmd.Env = append(os.Environ(), "DATABASE_URL="+adminURL)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return &migrateError{err, string(out)}
 		}
 	}
-	return nil
+	return whileJobsRun(ctx, adminURL, `select alter_job(job_id, scheduled => false) from timescaledb_information.jobs where job_id >= 1000`)
 }
 
 // whileJobsRun runs sql, again while it fails because a background job is
@@ -588,7 +576,7 @@ func TestIntegrationContentEncodings(t *testing.T) {
 func TestIntegrationBackpressureHeaders(t *testing.T) {
 	h, admin, db, keys := integrationHarness(t)
 	ctx := context.Background()
-	if _, err := admin.Exec(ctx, `update projects set events_per_minute = 1 where id = 2`); err != nil {
+	if _, err := admin.Exec(ctx, `update projects set errors_per_minute = 1 where id = 2`); err != nil {
 		t.Fatal(err)
 	}
 	if err := keys.Load(ctx, db); err != nil {
@@ -597,9 +585,7 @@ func TestIntegrationBackpressureHeaders(t *testing.T) {
 	body := eventEnvelope(simpleEvent)
 	h.do(t, request{project: 2, key: keyB, body: body})
 	resp := h.do(t, request{project: 2, key: keyB, body: body})
-	limits := strings.Split(resp.Header.Get("X-Sentry-Rate-Limits"), ":")
-	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "60" || len(limits) != 4 || limits[0] != "60" ||
-		!slices.Contains(strings.Split(limits[1], ";"), "error") || limits[2] != "key" {
+	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "60" || resp.Header.Get("X-Sentry-Rate-Limits") != "60:error:project:project_rate_limit" {
 		t.Errorf("429: %d, Retry-After %q, X-Sentry-Rate-Limits %q", resp.StatusCode, resp.Header.Get("Retry-After"), resp.Header.Get("X-Sentry-Rate-Limits"))
 	}
 

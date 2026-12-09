@@ -174,7 +174,7 @@ func storeTrace(t *testing.T, client *laraveltest.Client, projectID int64, fixtu
 			insert into spans (ts, project_id, environment, trace_id, segment_id, span_id, op, group_hash, segment_name,
 				segment_op, status, duration_ms, sample_rate, http_status, cache_hit)
 			values (?, ?, nullif(?, ''), ?::uuid, ?, ?, ?, ?, ?, ?, nullif(?, ''), ?, ?, nullif(?, 0), ?)`,
-			s.Start.Add(shift), projectID, env, trace, segmentID, i+1, s.Op, s.GroupHash, tx.Name, tx.Op, s.Status,
+			s.Start.Add(shift), projectID, env, trace, segmentID, i+1, s.Op, s.GroupHash, s.SegmentName, tx.Op, s.Status,
 			s.DurationMS, s.SampleRate, s.HTTPStatus, s.CacheHit); err != nil {
 			t.Fatal(err)
 		}
@@ -189,7 +189,7 @@ func storeTrace(t *testing.T, client *laraveltest.Client, projectID int64, fixtu
 			insert into query_repeats (ts, project_id, environment, segment_op, segment_name, trace_id, segment_id,
 				group_hash, repeats, total_duration_ms, sample_rate)
 			values (?, ?, nullif(?, ''), ?, ?, ?::uuid, ?, ?, ?, ?, ?)`,
-			ts, projectID, env, tx.Op, tx.Name, trace, segmentID, r.GroupHash, r.Count, r.TotalDurationMS, tx.SampleRate); err != nil {
+			ts, projectID, env, tx.Op, tx.SegmentName(), trace, segmentID, r.GroupHash, r.Count, r.TotalDurationMS, tx.SampleRate); err != nil {
 			t.Fatal(err)
 		}
 	}

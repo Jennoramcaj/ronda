@@ -613,8 +613,12 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
   ricreano: GET e POST dello stesso path non si sommano più.
 - **Migrazioni degli aggregati contro i job:** un job di refresh parte appena la sua policy esiste, e un
   `ALTER` o un `DROP` sulla stessa vista che lo incrocia va in deadlock. Le migrazioni degli aggregati
-  tolgono prima i job delle viste che toccano, poi fanno `ALTER` e `DROP`, poi aggiungono le policy;
-  un'installazione nuova passa al primo colpo.
+  tolgono prima i job delle viste che toccano e aspettano che quelli in corsa finiscano, poi fanno
+  `ALTER` e `DROP`, poi aggiungono le policy (definite in un solo posto, `migrations/aggregates.go`), con
+  la prima esecuzione di ogni job un intervallo dopo: un'installazione nuova passa al primo colpo. Resta
+  una corsa fuori dal nostro codice: il `DROP TABLE` di `migrate:fresh` del framework contro un job in
+  corso. Nelle copie dei database di test i job sono fermi (seeder `test_jobs`, solo su database
+  `*_test_N`), e i test leggono gli aggregati in real-time.
 - **Trace a livello di organizzazione:** `/orgs/{org}/traces/{trace_id}` raccoglie transaction e span
   di tutti i progetti dell'organizzazione con quel `trace_id` (frontend → backend). Gli id dei progetti
   li calcola il server dall'organizzazione della route, mai dall'input; quello che sta in progetti di

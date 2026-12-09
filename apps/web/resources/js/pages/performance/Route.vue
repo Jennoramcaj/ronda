@@ -112,10 +112,6 @@ const tiles = computed(() => [
             </Card>
         </div>
 
-        <p class="text-xs text-gray-500">
-            Queries, outgoing requests and cache operations are per route name: every method of
-            <span class="font-mono">{{ route.name }}</span> together.
-        </p>
         <section v-if="spans.queries.length" class="flex flex-col gap-2">
             <h2 class="font-semibold">Queries</h2>
             <SpanGroupTable label="Query" :groups="spans.queries" :href="(g) => link(`/queries/${g.group_hash}`)" />

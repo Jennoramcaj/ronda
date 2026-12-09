@@ -1,10 +1,6 @@
 package migrations
 
-import (
-	"context"
-
-	"go.laravel.com/db"
-)
+import "context"
 
 // addDailyAggregates adds a daily level over the hourly trace aggregates, for
 // the totals of periods past a day (docs/architecture.md, "Viste di
@@ -34,20 +30,8 @@ func addDailyAggregates(ctx context.Context) error {
 		group by 1, project_id, environment, op, group_hash, segment_op, segment_name
 		with no data`,
 	}
-	// Compression set before the policies: a refresh job starts as soon as its
-	// policy exists, and an ALTER racing it deadlocks.
-	for _, view := range []string{"transaction_stats_1d", "span_stats_1d"} {
-		statements = append(statements,
-			`alter materialized view aggregates.`+view+` set (timescaledb.compress = true,
-				timescaledb.compress_segmentby = 'project_id', timescaledb.compress_orderby = 'bucket desc')`,
-			`select add_continuous_aggregate_policy('aggregates.`+view+`', start_offset => interval '3 days', end_offset => interval '1 hour', schedule_interval => interval '1 hour', if_not_exists => true)`,
-			`select add_retention_policy('aggregates.`+view+`', interval '395 days', if_not_exists => true)`,
-			`select add_compression_policy('aggregates.`+view+`', compress_after => interval '7 days', if_not_exists => true)`)
-	}
-	for _, sql := range statements {
-		if _, err := db.Exec(ctx, sql); err != nil {
-			return err
-		}
-	}
-	return nil
+	statements = append(statements, compressAggregate("transaction_stats_1d"), compressAggregate("span_stats_1d"))
+	// The hourly views are read, not changed, but a refresh of theirs can
+	// still meet the creation of the daily ones.
+	return withoutJobs(ctx, []string{"transaction_stats_1d", "span_stats_1d", "transaction_stats_1h", "span_stats_1h"}, statements...)
 }

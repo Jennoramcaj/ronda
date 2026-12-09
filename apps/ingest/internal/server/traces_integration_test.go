@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -381,5 +382,74 @@ func TestIntegrationNoEmailInSpanGroups(t *testing.T) {
 	got := query[string](t, admin, `select string_agg(description, ' | ' order by description) from span_groups`)
 	if want := "GET https://api.example.com/users/{email} | profile:{email}"; got != want {
 		t.Errorf("span_groups: %s, want %s", got, want)
+	}
+}
+
+// A server's envelope with an error and a transaction, the transactions over
+// their limit: the error is written, the transaction dropped and counted.
+func TestIntegrationRateLimitPerCategory(t *testing.T) {
+	h, admin, db, keys := integrationHarness(t)
+	ctx := context.Background()
+	if _, err := admin.Exec(ctx, `update projects set transactions_per_minute = 1, errors_per_minute = 1000 where id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.Load(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	tx := laravelFixture(t, "queries-transaction.envelope")
+	if got := h.do(t, request{key: keyA, body: tx}).StatusCode; got != 200 {
+		t.Fatalf("first transaction: %d", got)
+	}
+
+	// The event and transaction items of two fixtures, in one envelope.
+	mixed := []byte("{}\n")
+	for name, kind := range map[string]string{"unhandled-exception-event.envelope": "event", "queries-transaction.envelope": "transaction"} {
+		env, err := envelope.Parse(laravelFixture(t, name), envelope.Limits{MaxItems: 100, MaxItemSize: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range env.Items {
+			if it.Type == kind {
+				mixed = append(append(append(mixed, `{"type":"`+kind+`"}`+"\n"...), it.Payload...), '\n')
+			}
+		}
+	}
+	resp := h.do(t, request{key: keyA, body: mixed})
+	if resp.StatusCode != 200 || resp.Header.Get("X-Sentry-Rate-Limits") == "" ||
+		!strings.HasSuffix(resp.Header.Get("X-Sentry-Rate-Limits"), ":transaction:project:project_rate_limit") {
+		t.Fatalf("mixed envelope: %d %q", resp.StatusCode, resp.Header.Get("X-Sentry-Rate-Limits"))
+	}
+	h.buf.Flush(ctx)
+	got := query[string](t, admin, `select (select count(*) from events) || ' ' || (select count(*) from transactions) || ' ' ||
+		(select coalesce(string_agg(category || '=' || quantity, ',' order by category), '') from client_outcomes where reason = 'rate_limited')`)
+	spans := query[int64](t, admin, `select count(*) from spans`)
+	if want := fmt.Sprintf("1 1 span=%d,transaction=1", spans); got != want {
+		t.Errorf("events, transactions, outcomes: %s, want %s", got, want)
+	}
+
+	// Everything over the limit: 429.
+	resp = h.do(t, request{key: keyA, body: tx})
+	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") == "" {
+		t.Errorf("only a limited transaction: %d %v", resp.StatusCode, resp.Header)
+	}
+}
+
+// The IP limit is for browsers: a server sends everything from one address.
+func TestIntegrationIPLimitOnlyWithOrigin(t *testing.T) {
+	h, _, _, _ := integrationHarness(t)
+	h.srv.cfg.IPPerMinute = 2
+	body := laravelFixture(t, "unhandled-exception-event.envelope")
+	for i := range 5 {
+		if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
+			t.Fatalf("server request %d: %d", i, got)
+		}
+	}
+	browser := map[string]string{"Origin": "http://127.0.0.1:4173"}
+	var codes []int
+	for range 3 {
+		codes = append(codes, h.do(t, request{project: 2, key: keyB, body: body, header: browser}).StatusCode)
+	}
+	if !slices.Equal(codes, []int{200, 200, 429}) {
+		t.Errorf("browser requests: %v, want 200 200 429", codes)
 	}
 }

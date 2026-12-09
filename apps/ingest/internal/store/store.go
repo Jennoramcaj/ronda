@@ -41,7 +41,7 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 // columns are what this package reads and writes, by table.
 var columns = map[string][]string{
-	"projects":           {"id", "events_per_minute", "allowed_origins"},
+	"projects":           {"id", "errors_per_minute", "transactions_per_minute", "allowed_origins"},
 	"project_keys":       {"project_id", "public_key", "revoked_at"},
 	"events":             {"ts", "received_at", "project_id", "event_id", "fingerprint", "level", "platform", "environment", "release", "title", "culprit", "trace_id", "user", "tags", "payload"},
 	"transactions":       transactionColumns,
@@ -92,22 +92,23 @@ func (s *Store) CheckSchema(ctx context.Context) error {
 }
 
 type Project struct {
-	ID              int64
-	EventsPerMinute int
-	AllowedOrigins  []string
-	SpanGroups      int64 // when the keys were loaded
+	ID                    int64
+	ErrorsPerMinute       int
+	TransactionsPerMinute int
+	AllowedOrigins        []string
+	SpanGroups            int64 // when the keys were loaded
 }
 
 // Keys returns the active DSN keys with their project.
 func (s *Store) Keys(ctx context.Context) (map[string]Project, error) {
 	projects := map[int64]Project{}
-	rows, err := s.pool.Query(ctx, `select id, events_per_minute, allowed_origins from projects`)
+	rows, err := s.pool.Query(ctx, `select id, errors_per_minute, transactions_per_minute, allowed_origins from projects`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var p Project
-		if err := rows.Scan(&p.ID, &p.EventsPerMinute, &p.AllowedOrigins); err != nil {
+		if err := rows.Scan(&p.ID, &p.ErrorsPerMinute, &p.TransactionsPerMinute, &p.AllowedOrigins); err != nil {
 			return nil, err
 		}
 		projects[p.ID] = p

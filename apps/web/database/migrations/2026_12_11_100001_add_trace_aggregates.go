@@ -15,7 +15,8 @@ import (
 // finds with DROP VIEW, which TimescaleDB refuses for them, while dropping
 // the hypertables takes them along.
 //
-// A transaction or span is an error when its HTTP status is 5xx or, without
+// Their policies come with their compression, in the next migration
+// (withoutJobs). A transaction or span is an error when its HTTP status is 5xx or, without
 // one, when its status is set and not "ok": a 404 is not_found but no failure.
 func addTraceAggregates(ctx context.Context) error {
 	const isError = `case when http_status > 0 then http_status >= 500 else coalesce(status, '') not in ('', 'ok') end`
@@ -80,19 +81,6 @@ func addTraceAggregates(ctx context.Context) error {
 		group by 1, project_id, fingerprint
 		with no data`,
 	}
-	// The window a refresh recomputes must stay inside the raw retention
-	// (spans: 7 days), or a refresh would empty buckets whose rows are gone.
-	for _, view := range []string{"transaction_stats_1m", "span_stats_1m", "issue_counts_1m"} {
-		statements = append(statements,
-			`select add_continuous_aggregate_policy('aggregates.`+view+`', start_offset => interval '3 hours', end_offset => interval '1 minute', schedule_interval => interval '1 minute', if_not_exists => true)`,
-			`select add_retention_policy('aggregates.`+view+`', interval '30 days', if_not_exists => true)`)
-	}
-	for _, view := range []string{"transaction_stats_1h", "span_stats_1h", "issue_counts_1h"} {
-		statements = append(statements,
-			`select add_continuous_aggregate_policy('aggregates.`+view+`', start_offset => interval '3 days', end_offset => interval '1 hour', schedule_interval => interval '1 hour', if_not_exists => true)`,
-			`select add_retention_policy('aggregates.`+view+`', interval '395 days', if_not_exists => true)`)
-	}
-
 	for _, sql := range statements {
 		if _, err := db.Exec(ctx, sql); err != nil {
 			return err

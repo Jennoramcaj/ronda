@@ -33,6 +33,15 @@ type Route struct {
 	Name   string `json:"name"`
 }
 
+// SegmentName is the route as span aggregates and query_repeats name it
+// (event.Transaction.SegmentName): "GET /users/{id}".
+func (r Route) SegmentName() string {
+	if r.Method == "" {
+		return r.Name
+	}
+	return r.Method + " " + r.Name
+}
+
 // RouteRow is a route with its measures over a range.
 type RouteRow struct {
 	Route

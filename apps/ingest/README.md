@@ -32,8 +32,15 @@ go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chi
 | `GET /metrics` | Contatori in formato Prometheus: eventi e righe di trace scritti, eventi, righe di trace e batch persi |
 
 Body in chiaro o compresso con `gzip`, `deflate`, `br` o `zstd`, con lo stesso limite sulla dimensione
-decompressa; altri encoding → `415`. `429` porta `Retry-After` e `X-Sentry-Rate-Limits`
-(`retry_after:categorie:key:reason`), `503` porta `Retry-After`.
+decompressa; altri encoding → `415`. `503` porta `Retry-After`.
+
+**Rate limit.** Per progetto e per categoria: `errors_per_minute` per gli item `event`,
+`transactions_per_minute` per le transaction e i segmenti degli span v2; gli altri item non hanno un
+limite proprio. Gli item oltre il limite si scartano (contati in `client_outcomes` con reason
+`rate_limited`) e gli altri passano: la risposta è `200` con `X-Sentry-Rate-Limits` per le sole categorie
+limitate (`retry_after:categoria:project:project_rate_limit`), e `429` con `Retry-After` solo se l'envelope
+era tutto limitato. Il limite per IP vale solo per le richieste con `Origin` (browser) e risponde `429`
+su tutte le categorie.
 
 ## Configurazione
 
@@ -42,7 +49,8 @@ Variabili d'ambiente, con i default: `RONDA_INGEST_ADDR` (`127.0.0.1:8090`), `RO
 (10 MB), `RONDA_MAX_ITEM_BYTES` (1 MB), `RONDA_MAX_ITEMS` (100), `RONDA_KEY_REFRESH` (`30s`),
 `RONDA_EVENTS_RETENTION` (`720h`), `RONDA_FLUSH_INTERVAL` (`500ms`), `RONDA_FLUSH_ROWS` (1000),
 `RONDA_BUFFER_ROWS` (10000), `RONDA_BUFFER_BYTES` (64 MB), `RONDA_WRITE_RETRIES` (3),
-`RONDA_SHUTDOWN_TIMEOUT` (`15s`), `RONDA_MAX_CONCURRENT` (32), `RONDA_IP_PER_MINUTE` (600),
+`RONDA_SHUTDOWN_TIMEOUT` (`15s`), `RONDA_MAX_CONCURRENT` (32), `RONDA_IP_PER_MINUTE` (600, solo per le richieste
+dei browser, con `Origin`),
 `RONDA_RATE_LIMIT_KEYS` (100000), `RONDA_MAX_SPAN_GROUPS` (20000), `RONDA_TRUSTED_PROXIES` (CIDR separati da virgola; solo da questi si
 legge `X-Forwarded-For`).
 
@@ -84,7 +92,8 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 
 | Permesso | Motivo |
 |---|---|
-| `SELECT projects.(id, events_per_minute, allowed_origins)` | Cache delle chiavi: progetto, rate limit e origini CORS |
+| `SELECT projects.(id, errors_per_minute, transactions_per_minute, allowed_origins)` | Cache delle chiavi: progetto, rate limit per categoria e origini CORS |
+| `SELECT projects.events_per_minute` | Non lo legge più: serve all'immagine della fase 1 in caso di rollback, si toglie con la colonna |
 | `SELECT project_keys.(project_id, public_key, revoked_at)` | Cache delle chiavi attive (`revoked_at is null`) |
 | `INSERT events` | Scrittura degli eventi dalla tabella di staging |
 | `SELECT events.(project_id, event_id, ts)` | Chiave di `ON CONFLICT DO NOTHING` e `RETURNING` delle righe inserite davvero |

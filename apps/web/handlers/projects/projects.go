@@ -175,17 +175,19 @@ func Edit(r *web.Request) *web.Response {
 }
 
 type Settings struct {
-	Name              string    `json:"name"`
-	AllowedOrigins    []*string `json:"allowed_origins"`
-	EventsPerMinute   int64     `json:"events_per_minute"`
-	NPlusOneThreshold int64     `json:"n_plus_one_threshold"`
+	Name                  string    `json:"name"`
+	AllowedOrigins        []*string `json:"allowed_origins"`
+	ErrorsPerMinute       int64     `json:"errors_per_minute"`
+	TransactionsPerMinute int64     `json:"transactions_per_minute"`
+	NPlusOneThreshold     int64     `json:"n_plus_one_threshold"`
 }
 
 func (f *Settings) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(100)),
 		rule.Field(&f.AllowedOrigins, rule.Max(50), rule.Each(rule.Max(255))),
-		rule.Field(&f.EventsPerMinute, rule.Required, rule.Between(1, 1_000_000)),
+		rule.Field(&f.ErrorsPerMinute, rule.Required, rule.Between(1, 1_000_000)),
+		rule.Field(&f.TransactionsPerMinute, rule.Required, rule.Between(1, 10_000_000)),
 		rule.Field(&f.NPlusOneThreshold, rule.Required, rule.Between(2, 100)),
 	)
 }
@@ -219,9 +221,10 @@ func Update(r *web.Request) *web.Response {
 			return err
 		}
 		return actions.UpdateProjectSettings(ctx, &project, actions.ProjectSettings{
-			AllowedOrigins:    origins,
-			EventsPerMinute:   form.EventsPerMinute,
-			NPlusOneThreshold: form.NPlusOneThreshold,
+			AllowedOrigins:        origins,
+			ErrorsPerMinute:       form.ErrorsPerMinute,
+			TransactionsPerMinute: form.TransactionsPerMinute,
+			NPlusOneThreshold:     form.NPlusOneThreshold,
 		})
 	})
 	if err != nil {
