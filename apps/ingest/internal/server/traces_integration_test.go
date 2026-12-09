@@ -1,0 +1,284 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"ronda/telemetry/envelope"
+	"ronda/telemetry/event"
+)
+
+// expectedRows parses an envelope as ingest does and counts the transactions,
+// spans and distinct span groups it should write.
+func expectedRows(t *testing.T, body []byte) (txs, spans, groups int) {
+	t.Helper()
+	env, err := envelope.Parse(body, envelope.Limits{MaxItems: 100, MaxItemSize: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int64]bool{}
+	for _, it := range env.Items {
+		var tt []*event.Transaction
+		var ss []event.Span
+		switch it.Type {
+		case "transaction":
+			tx, err := event.ParseTransaction(it.Payload, env.Header.SampleRate(), event.DefaultLimits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt, ss = []*event.Transaction{tx}, tx.Spans
+		case "span":
+			tt, ss, _, err = event.ParseSpans(it.Payload, env.Header.SampleRate(), event.DefaultLimits)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		txs, spans = txs+len(tt), spans+len(ss)
+		for _, s := range ss {
+			seen[s.GroupHash] = true
+		}
+	}
+	return txs, spans, len(seen)
+}
+
+func traceCounts(t *testing.T, admin *pgxpool.Pool) string {
+	t.Helper()
+	return query[string](t, admin, `select (select count(*) from transactions) || ' ' || (select count(*) from spans) || ' ' || (select count(*) from span_groups)`)
+}
+
+func truncateTraces(t *testing.T, admin *pgxpool.Pool) {
+	t.Helper()
+	if _, err := admin.Exec(context.Background(), `truncate transactions, spans, span_groups`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func refreshAggregates(t *testing.T, admin *pgxpool.Pool) {
+	t.Helper()
+	for _, view := range []string{"transaction_stats_1m", "span_stats_1m", "issue_counts_1m", "transaction_stats_1h", "span_stats_1h", "issue_counts_1h"} {
+		if _, err := admin.Exec(context.Background(), `call refresh_continuous_aggregate('aggregates.`+view+`', null, null)`); err != nil {
+			t.Fatalf("refreshing %s: %v", view, err)
+		}
+	}
+}
+
+func TestIntegrationTraceFixturesWriteTheirRows(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	for _, sdk := range []struct {
+		name    string
+		project int64
+		key     string
+	}{{"sentry.php.laravel", 1, keyA}, {"sentry.javascript.vue", 2, keyB}} {
+		for _, f := range fixtureFiles(t, sdk.name) {
+			body := readFile(t, f)
+			txs, spans, groups := expectedRows(t, body)
+			if txs+spans == 0 {
+				continue
+			}
+			t.Run(filepath.Base(f), func(t *testing.T) {
+				truncateTraces(t, admin)
+				for range 2 { // the second time is a resent envelope: nothing changes
+					if got := h.do(t, request{project: sdk.project, key: sdk.key, body: body}).StatusCode; got != 200 {
+						t.Fatalf("status %d", got)
+					}
+					h.buf.Flush(context.Background())
+					if got, want := traceCounts(t, admin), fmt.Sprintf("%d %d %d", txs, spans, groups); got != want {
+						t.Fatalf("transactions, spans, groups: %s, want %s", got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestIntegrationDuplicateTracesLeaveTheAggregatesAlone(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	send := func() {
+		for _, f := range fixtureFiles(t, "sentry.php.laravel") {
+			if got := h.do(t, request{key: keyA, body: readFile(t, f)}).StatusCode; got != 200 {
+				t.Fatalf("%s: %d", filepath.Base(f), got)
+			}
+		}
+		h.buf.Flush(context.Background())
+		refreshAggregates(t, admin)
+	}
+	stats := func() string {
+		return query[string](t, admin, `select (select sum(count) from aggregates.transaction_stats_1h) || ' ' ||
+			(select sum(count) from aggregates.span_stats_1h) || ' ' || (select count(*) from span_groups)`)
+	}
+	send()
+	first := stats()
+	send()
+	if again := stats(); again != first {
+		t.Errorf("after resending: %s, before: %s", again, first)
+	}
+	if n := query[int64](t, admin, `select count(*) from events where trace_id is null`); n != 0 {
+		t.Errorf("%d Laravel events without trace_id", n)
+	}
+	// An error and the transaction of the same request share the trace.
+	if n := query[int64](t, admin, `select count(*) from events e join transactions x using (project_id, trace_id)`); n == 0 {
+		t.Error("no event joins a transaction by trace_id")
+	}
+}
+
+func TestIntegrationSampleRateWeighsTheCount(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	f := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "sample-rate-transaction.envelope")
+	if got := h.do(t, request{key: keyA, body: readFile(t, f)}).StatusCode; got != 200 {
+		t.Fatal(got)
+	}
+	h.buf.Flush(context.Background())
+	refreshAggregates(t, admin)
+
+	// The hourly view reads only materialized buckets: this is what the refresh wrote.
+	got := query[string](t, admin, `select weighted_count || ' ' || count from aggregates.transaction_stats_1h`)
+	if got != "4 1" {
+		t.Errorf("weighted and raw count: %s, want 4 1", got)
+	}
+	if w := query[float64](t, admin, `select sum(weighted_count) from aggregates.span_stats_1h`); w != 4*query[float64](t, admin, `select count(*) from spans`) {
+		t.Errorf("span weighted count %v", w)
+	}
+}
+
+func TestIntegrationSpanWithoutItsSegment(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	item := `{"version":2,"items":[{"trace_id":"551a2d277976493292612be7aaaef7a2","span_id":"a742618269424ef0","parent_span_id":"b742618269424ef0",` +
+		`"name":"GET /api/items/7","status":"ok","is_segment":false,"start_timestamp":%d.1,"end_timestamp":%d.3,"attributes":{` +
+		`"sentry.op":{"type":"string","value":"http.client"},"http.request.method":{"type":"string","value":"GET"},` +
+		`"url.full":{"type":"string","value":"https://api.test/items/7?x=1"},` +
+		`"sentry.segment.id":{"type":"string","value":"b742618269424ef0"},"sentry.segment.name":{"type":"string","value":"/home"}}}]}`
+	now := h.srv.now().Unix()
+	payload := fmt.Sprintf(item, now, now)
+	body := []byte(`{"trace":{"trace_id":"551a2d277976493292612be7aaaef7a2","sample_rate":"0.5"}}` + "\n" +
+		`{"type":"span","item_count":1,"content_type":"application/vnd.sentry.items.span.v2+json"}` + "\n" + payload + "\n")
+	for range 2 {
+		if got := h.do(t, request{project: 2, key: keyB, body: body}).StatusCode; got != 200 {
+			t.Fatal(got)
+		}
+		h.buf.Flush(context.Background())
+	}
+	got := query[string](t, admin, `select s.segment_id || ' ' || s.segment_name || ' ' || coalesce(s.segment_op, '-') || ' ' || s.sample_rate || ' ' || g.description
+		from spans s join span_groups g using (project_id, group_hash)`)
+	if got != fmt.Sprint(int64(-0x48bd9e7d96bdb110))+" /home - 0.5 GET https://api.test/items/{id}" {
+		t.Errorf("span: %s", got)
+	}
+	if n := query[int64](t, admin, `select count(*) from transactions`); n != 0 {
+		t.Errorf("%d transactions from a span item without a segment", n)
+	}
+}
+
+func TestIntegrationSpansPastTheLimit(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	now := h.srv.now().Unix()
+	spans := make([]string, 1500)
+	for i := range spans {
+		spans[i] = fmt.Sprintf(`{"span_id":"%016x","parent_span_id":"b742618269424ef0","op":"db.sql.query","description":"select * from t where id = %d",`+
+			`"start_timestamp":%d,"timestamp":%d.%03d}`, i+1, i, now, now+int64(i/1000), i%1000)
+	}
+	payload := fmt.Sprintf(`{"start_timestamp":%d,"timestamp":%d,"transaction":"/big","transaction_info":{"source":"route"},`+
+		`"contexts":{"trace":{"trace_id":"551a2d277976493292612be7aaaef7a2","span_id":"b742618269424ef0","op":"http.server","status":"ok"}},"spans":[%s]}`,
+		now, now+2, strings.Join(spans, ","))
+	body := []byte("{}\n{\"type\":\"transaction\"}\n" + payload + "\n")
+	if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
+		t.Fatal(got)
+	}
+	h.buf.Flush(context.Background())
+
+	got := query[string](t, admin, `select (select spans_dropped from transactions) || ' ' || (select count(*) from spans) || ' ' ||
+		(select min(duration_ms) from spans) || ' ' || (select count(*) from span_groups)`)
+	// The 1000 slowest last 500 to 1499 ms; every query differs only in its number: one group.
+	if got != "500 1000 500 1" {
+		t.Errorf("spans_dropped, spans, fastest kept, groups: %s, want 500 1000 500 1", got)
+	}
+}
+
+func TestIntegrationNPlusOneRepeatsAGroupInItsSegment(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	f := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "n-plus-one-transaction.envelope")
+	if got := h.do(t, request{key: keyA, body: readFile(t, f)}).StatusCode; got != 200 {
+		t.Fatal(got)
+	}
+	h.buf.Flush(context.Background())
+	got := query[string](t, admin, `
+		select count(*) || ' ' || g.description from spans s join span_groups g using (project_id, group_hash)
+		group by s.segment_id, g.description order by count(*) desc limit 1`)
+	want := "12 select * from `posts` where `posts`.`author_id` = ? and `posts`.`author_id` is not null"
+	if got != want {
+		t.Errorf("most repeated group: %s\nwant %s", got, want)
+	}
+}
+
+// TestIntegrationPercentilesFromTheSketches compares the percentiles of the
+// aggregates with the exact ones of the raw rows: uddsketch promises a
+// relative error, which error() reports for each sketch.
+func TestIntegrationPercentilesFromTheSketches(t *testing.T) {
+	_, admin, _, _ := integrationHarness(t)
+	ctx := context.Background()
+	_, err := admin.Exec(ctx, `
+		select setseed(0.42);
+		insert into transactions (ts, received_at, project_id, trace_id, segment_id, name, op, duration_ms, sample_rate, payload)
+		select date_trunc('hour', now()) - interval '3 hours' + (i % 180) * interval '1 minute', now(), 1, gen_random_uuid(), i,
+		       case when i % 3 = 0 then '/slow' else '/fast' end, 'http.server',
+		       case when i % 3 = 0 then exp(random() * 8) else 5 + random() * 50 end, 1, '{}'
+		from generate_series(1, 30000) i`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshAggregates(t, admin)
+
+	rows, err := admin.Query(ctx, `
+		with exact as (
+			select name,
+			       percentile_disc(0.5) within group (order by duration_ms) as p50,
+			       percentile_disc(0.95) within group (order by duration_ms) as p95,
+			       percentile_disc(0.99) within group (order by duration_ms) as p99
+			from transactions group by name
+		), minutes as (
+			select name, rollup(durations) as s from aggregates.transaction_stats_1m group by name
+		), hours as (
+			select name, rollup(durations) as s from aggregates.transaction_stats_1h group by name
+		)
+		select e.name, e.p50, e.p95, e.p99,
+		       approx_percentile(0.5, m.s), approx_percentile(0.95, m.s), approx_percentile(0.99, m.s), error(m.s),
+		       approx_percentile(0.5, h.s), approx_percentile(0.95, h.s), approx_percentile(0.99, h.s), error(h.s)
+		from exact e join minutes m using (name) join hours h using (name) order by e.name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var name string
+		var exact [3]float64
+		var minute, hour [4]float64
+		if err := rows.Scan(&name, &exact[0], &exact[1], &exact[2], &minute[0], &minute[1], &minute[2], &minute[3], &hour[0], &hour[1], &hour[2], &hour[3]); err != nil {
+			t.Fatal(err)
+		}
+		n++
+		for i, p := range []string{"p50", "p95", "p99"} {
+			for _, a := range []struct {
+				view   string
+				approx [4]float64
+			}{{"1m", minute}, {"1h", hour}} {
+				// The relative error of the sketch, and a little for the rank: the
+				// exact percentile is one row, the sketch's a bucket around it.
+				limit := exact[i] * (a.approx[3] + 0.005)
+				if d := a.approx[i] - exact[i]; d > limit || -d > limit {
+					t.Errorf("%s %s from %s: %.3f, exact %.3f (sketch error %.4f)", name, p, a.view, a.approx[i], exact[i], a.approx[3])
+				}
+			}
+		}
+		t.Logf("%s exact p50/p95/p99 %.2f/%.2f/%.2f, 1h %.2f/%.2f/%.2f (error %.4f)", name, exact[0], exact[1], exact[2], hour[0], hour[1], hour[2], hour[3])
+	}
+	if err := rows.Err(); err != nil || n != 2 {
+		t.Fatalf("%d routes, %v", n, err)
+	}
+	if got := query[string](t, admin, `select sum(count) || ' ' || sum(weighted_count) from aggregates.transaction_stats_1h`); got != "30000 30000" {
+		t.Errorf("hourly counts: %s", got)
+	}
+}
