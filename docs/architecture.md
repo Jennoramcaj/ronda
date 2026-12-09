@@ -476,8 +476,11 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
   - SQL: letterali, numeri, stringhe e placeholder (`?`, `$n`, `:nome`) → `?`; liste `IN` e `VALUES`
     multipli compattati; commenti tolti; spazi uniformi; identificatori quotati (`` `a` ``, `"a"`,
     `[a]`) preservati; `LIMIT`/`OFFSET` numerici → `?`;
-  - URL di `http.client`: segmenti numerici, UUID ed esadecimali lunghi → `{id}`, query string tolta;
-  - chiavi di cache: gli stessi segmenti variabili, separati anche da `:`;
+  - URL di `http.client`: segmenti numerici, UUID ed esadecimali lunghi (12 caratteri o più, con almeno
+    una cifra) → `{id}`, date `AAAA-MM-GG` → `{date}`, query string e frammento tolti; un'estensione resta
+    (`42.json` → `{id}.json`). Negli span v2 la descrizione si ricostruisce da `http.request.method` e
+    `url.full`, perché il nome è solo `GET <host>`;
+  - chiavi di cache: gli stessi segmenti variabili, separati da `:`, `/` o `|`;
   - nomi di transaction con `source = url`: come gli URL;
   - `group_hash` = FNV-1a 64 di `op + "\x00" + descrizione normalizzata`, salvato come `bigint`.
 - **Limiti:** al massimo 1.000 span per transaction; oltre si tengono i più lenti e

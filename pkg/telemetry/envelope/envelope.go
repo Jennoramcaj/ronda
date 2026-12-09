@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Limits bound what Parse accepts. Both values must be positive: zero
@@ -29,7 +30,17 @@ type Header struct {
 		Name    string `json:"name"`
 		Version string `json:"version"`
 	} `json:"sdk"`
+	// Trace is the dynamic sampling context; sample_rate is a string in every
+	// SDK we have seen, a number is accepted too.
+	Trace struct {
+		SampleRate json.RawMessage `json:"sample_rate"`
+	} `json:"trace"`
 	Raw json.RawMessage `json:"-"`
+}
+
+// SampleRate is trace.sample_rate as text, "" when absent.
+func (h Header) SampleRate() string {
+	return strings.Trim(string(h.Trace.SampleRate), `" `)
 }
 
 type Item struct {
