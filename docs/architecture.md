@@ -658,6 +658,11 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
 - Nessun redirect verso URL presi dall'input; nessun segreto (segreto TOTP, hash dei codici, token,
   password) nelle props di Inertia.
 - `EventStore`: solo query parametrizzate; colonne di ordinamento e filtri da una whitelist, mai interpolati.
+- Viste di performance (2B): ogni query riceve il `project_id`, i valori della richiesta (environment,
+  nome e metodo della route, `group_hash` letto come intero, `trace_id` come uuid) entrano solo come
+  parametri; nell'SQL entrano solo costanti del package (aggregato scelto da `Range`, frammenti delle
+  misure, ordinamenti da whitelist). Un gruppo o una trace di un altro progetto rispondono `404` come uno
+  inesistente; il nome di una route di un altro progetto mostra "No data in this period".
 
 ### Dati personali
 - Binding SQL disattivati di default e scrubbing lato server delle chiavi sensibili (`password`,

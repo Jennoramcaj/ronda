@@ -4,7 +4,9 @@ Error tracking e performance monitoring self-hosted, con viste in stile Laravel 
 i dati dagli SDK Sentry ufficiali. Un servizio di ingestion in Go puro, una dashboard Laravel Go +
 Inertia + Vue, un database Postgres con TimescaleDB.
 
-**Stato: fase 1 completa, in attesa del gate** (due settimane in produzione senza eventi persi).
+**Stato: fase 1 completa, in attesa del gate** (due settimane in produzione senza eventi persi). Sul
+branch `fase-2`: transaction e span degli SDK, e le viste di performance in stile Nightwatch (richieste e
+route, query, N+1, HTTP in uscita, cache) sopra aggregati continui di TimescaleDB.
 L'ingestion riceve eventi e client report dagli SDK Sentry e li raggruppa in issue. La dashboard ha
 account con 2FA facoltativa, organizzazioni, membri, inviti, progetti e chiavi DSN, la lista e il
 dettaglio delle issue, e gli alert su nuove issue e regressioni via email (SMTP) e webhook. Si

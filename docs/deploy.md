@@ -372,14 +372,24 @@ superuser può creare l'estensione, quindi va fatto **prima** del rilascio:
 4. Verifica:
 
    ```sh
-   docker exec $DB psql -U postgres -d ronda -Atc "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'"   # 6
+   docker exec $DB psql -U postgres -d ronda -Atc "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'"   # 8
    docker exec $DB psql -U postgres -d ronda -Atc "select j.hypertable_name, s.last_run_status, s.total_failures from timescaledb_information.jobs j join timescaledb_information.job_stats s using (job_id) where j.proc_name like 'policy_refresh%'"
    ```
 
    Dopo qualche minuto i refresh sono `Success` e senza fallimenti.
 
-Il rollback alla fase 1 resta possibile: la fase 2 aggiunge solo tabelle, `events.trace_id` e lo schema
-`aggregates`, e il codice vecchio torna a contare le transaction come item non gestiti.
+Il rollback alla fase 1 resta possibile: la fase 2 aggiunge solo tabelle, `events.trace_id`,
+`projects.n_plus_one_threshold` e lo schema `aggregates`, e il codice vecchio torna a contare le
+transaction come item non gestiti.
+
+`RONDA_MAX_SPAN_GROUPS` (default 20.000) limita i gruppi di span per progetto: una chiave DSN finita in
+mani sbagliate non può far crescere `span_groups` senza fine. Oltre il tetto gli span nuovi finiscono in
+"(group limit reached)" e si contano in `client_outcomes` (`span_group_limit`):
+
+```sh
+docker exec $DB psql -U postgres -d ronda -Atc "select project_id, count(*) from span_groups group by 1 order by 2 desc limit 5"
+docker exec $DB psql -U postgres -d ronda -Atc "select project_id, sum(quantity) from client_outcomes where reason = 'span_group_limit' group by 1"
+```
 
 **Spazio.** Uno span occupa circa 300 byte con i suoi indici finché il suo chunk non è compresso (il
 primo giorno), circa 30 dopo; gli aggregati al minuto, compressi dopo un giorno, sono dello stesso ordine

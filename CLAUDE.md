@@ -7,10 +7,11 @@ dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react
 area; se il codice deve divergere, prima si aggiorna il documento.
 
 Stato: **fase 1 completa** su `main`, in produzione e in attesa del gate (due settimane sulle proprie app
-senza eventi persi, `docs/deploy.md` § 7): `main` non si tocca. **Fase 2A completa sul branch `fase-2`**:
-transaction e span da ingest agli aggregati continui, senza UI. Poi 2B (viste in stile Nightwatch sugli
-aggregati) e 2C (waterfall della trace), sempre su `fase-2`. Non anticipare il lavoro delle fasi
-successive.
+senza eventi persi, `docs/deploy.md` § 7): `main` non si tocca. **Fasi 2A e 2B complete sul branch
+`fase-2`**: transaction e span da ingest agli aggregati continui (al minuto, orari, giornalieri), N+1 in
+ingestion, viste richieste, query, N+1, HTTP in uscita e cache (`apps/web/telemetry`, `Range` sceglie
+gli aggregati). Poi 2C (waterfall della trace, oggi un segnaposto), sempre su `fase-2`. Non anticipare il
+lavoro delle fasi successive.
 
 ## Layout
 
@@ -88,7 +89,11 @@ go run ./apps/ingest/cmd/recorder
 # Benchmark di ingest: transaction a ritmo costante (apps/ingest/README.md); gli aggregati sono nello
 # schema `aggregates` (per esempio `aggregates.transaction_stats_1m`)
 go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 800 -spans 30
+# Dati per le viste: una fixture con i suoi span (-spans -1), durate variabili
+go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 3 -spans -1 \
+  -fixture fixtures/envelopes/sentry.php.laravel/4.31.0/n-plus-one-transaction.envelope -duration 10m
 go test ./pkg/telemetry/normalize -run '^$' -fuzz FuzzNormalizeSQL -fuzztime 30s
+go test ./pkg/telemetry/normalize -run '^$' -fuzz FuzzNormalizeURL -fuzztime 30s
 go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseTransaction -fuzztime 30s
 ```
 
