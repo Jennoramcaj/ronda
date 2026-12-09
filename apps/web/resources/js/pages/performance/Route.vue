@@ -2,6 +2,7 @@
 import { Head, Link } from '@inertiajs/vue3';
 import { computed, defineAsyncComponent } from 'vue';
 
+import Badge from '@/components/Badge.vue';
 import Breadcrumbs from '@/components/Breadcrumbs.vue';
 import Card from '@/components/Card.vue';
 import DataTable from '@/components/DataTable.vue';
@@ -11,6 +12,7 @@ import RelativeTime from '@/components/RelativeTime.vue';
 import SpanGroupTable from '@/components/SpanGroupTable.vue';
 import StatTiles from '@/components/StatTiles.vue';
 import { usePerformance } from '@/composables/usePerformance';
+import { levelTones } from '@/types/issues';
 import {
     count,
     duration,
@@ -18,6 +20,7 @@ import {
     type PerformanceFilters,
     type Range,
     type Route,
+    type RouteIssue,
     type RouteSpans,
     type SlowTransaction,
     type StatPoint,
@@ -34,13 +37,14 @@ const props = defineProps<{
     tabs: Tabs;
     environments: string[];
     route: Route;
+    issues: RouteIssue[];
     stats: Stats;
     series: StatPoint[];
     spans: RouteSpans;
     slowest: SlowTransaction[];
 }>();
 
-const { link, trace } = usePerformance(props);
+const { base, link, trace } = usePerformance(props);
 const times = computed(() => props.series.map((p) => p.t));
 const title = computed(() => `${props.route.method} ${props.route.name}`.trim());
 
@@ -125,6 +129,23 @@ const tiles = computed(() => [
             <SpanGroupTable label="Key" :groups="spans.cache" show-op />
         </section>
 
+        <section v-if="issues.length" class="flex flex-col gap-2">
+            <h2 class="font-semibold">Issues on this route</h2>
+            <p class="text-xs text-gray-500">Errors whose transaction is this route's path, every method.</p>
+            <DataTable :columns="['Issue', 'Events', 'Last seen']">
+                <tr v-for="i in issues" :key="i.issue_id">
+                    <td class="max-w-0 min-w-64 px-4 py-2">
+                        <Link :href="`${base}/issues/${i.issue_id}`" class="flex items-center gap-2 hover:underline">
+                            <Badge :tone="levelTones[i.level] ?? 'gray'">{{ i.level }}</Badge>
+                            <span class="truncate">{{ i.title }}</span>
+                        </Link>
+                    </td>
+                    <td class="px-4 py-2 tabular-nums">{{ count(i.events) }}</td>
+                    <td class="px-4 py-2 text-xs whitespace-nowrap"><RelativeTime :at="i.last_seen" /></td>
+                </tr>
+            </DataTable>
+        </section>
+
         <section class="flex flex-col gap-2">
             <h2 class="font-semibold">Slowest requests</h2>
             <DataTable :columns="['When', 'Duration', 'Status', 'Environment', 'Trace']">
@@ -134,7 +155,7 @@ const tiles = computed(() => [
                     <td class="px-4 py-2 tabular-nums">{{ s.http_status ?? '—' }}</td>
                     <td class="px-4 py-2">{{ s.environment || '(none)' }}</td>
                     <td class="px-4 py-2">
-                        <Link :href="trace(s.trace_id)" class="font-mono text-xs hover:underline">{{
+                        <Link :href="trace(s.trace_id, s.ts)" class="font-mono text-xs hover:underline">{{
                             s.trace_id.slice(0, 8)
                         }}</Link>
                     </td>

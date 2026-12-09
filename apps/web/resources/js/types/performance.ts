@@ -1,3 +1,5 @@
+import type { PayloadDetails } from '@/types/issues';
+
 // The props of the performance views, as apps/web/telemetry sends them.
 
 export interface PerformanceFilters {
@@ -97,6 +99,7 @@ export interface RepeatRow {
     total_time: number;
     last_seen: string;
     trace_id: string;
+    trace_ts: string;
 }
 
 export interface Host extends Stats {
@@ -116,15 +119,74 @@ export interface CacheKey {
     total_time: number;
 }
 
-export interface TraceTransaction {
+export interface RouteIssue {
+    issue_id: number;
+    title: string;
+    level: string;
+    events: number;
+    last_seen: string;
+}
+
+export interface TraceProject {
+    id: number;
+    name: string;
+    slug: string;
+}
+
+export interface TraceError {
+    project_id: number;
+    event_id: string;
+    issue_id: number | null;
+    title: string;
+    level: string;
+    ts: string;
+}
+
+export interface WaterfallRow {
+    id: string;
+    depth: number;
+    kind: 'transaction' | 'span';
+    project_id: number;
+    op: string;
+    description: string;
+    group_hash: string;
+    offset_ms: number;
+    duration_ms: number;
+    self_ms: number;
+    status: string;
+    http_status: number | null;
+    cache_hit: boolean | null;
+    parent_missing: boolean;
+    errors: TraceError[];
+    repeat: number;
+    members: WaterfallRow[];
+}
+
+export interface TransactionView extends PayloadDetails {
+    id: string;
+    project_id: number;
     ts: string;
     name: string;
     op: string;
+    status: string;
     http_method: string;
     http_status: number | null;
-    status: string;
     duration_ms: number;
     environment: string;
+    release: string;
+}
+
+export interface TraceView {
+    trace_id: string;
+    start: string;
+    duration_ms: number;
+    projects: TraceProject[];
+    spans: number;
+    errors: number;
+    rows: WaterfallRow[];
+    missing: number;
+    spans_dropped: number;
+    transactions: TransactionView[];
 }
 
 export const periods = [

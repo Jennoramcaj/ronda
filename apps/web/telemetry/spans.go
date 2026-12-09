@@ -281,6 +281,7 @@ type RepeatRow struct {
 	TotalTime   float64   `json:"total_time"`
 	LastSeen    time.Time `json:"last_seen"`
 	TraceID     string    `json:"trace_id"`
+	TraceTS     time.Time `json:"trace_ts"`
 }
 
 var repeatSorts = map[string]string{
@@ -309,7 +310,7 @@ func Repeats(ctx context.Context, projectID int64, environment string, r Range, 
 	args = append(append(append(args, projectID), eargs...), threshold)
 	return db.Select[RepeatRow](ctx, `
 		select q.segment_op, q.segment_name, q.group_hash::text as group_hash, g.description, q.occurrences,
-			q.avg_repeats, q.max_repeats, q.total_time, q.last_seen, e.trace_id
+			q.avg_repeats, q.max_repeats, q.total_time, q.last_seen, e.trace_id, e.trace_ts
 		from (
 			select segment_op, segment_name, group_hash, sum(1 / sample_rate) as occurrences,
 				sum(repeats / sample_rate) / sum(1 / sample_rate) as avg_repeats, max(repeats) as max_repeats,
@@ -320,7 +321,7 @@ func Repeats(ctx context.Context, projectID int64, environment string, r Range, 
 		) q
 		join span_groups g on g.project_id = ? and g.group_hash = q.group_hash
 		cross join lateral (
-			select e.trace_id::text as trace_id from query_repeats e
+			select e.trace_id::text as trace_id, e.ts as trace_ts from query_repeats e
 			where`+example+` and e.group_hash = q.group_hash and e.segment_name = q.segment_name and e.repeats >= ?
 			order by e.repeats desc, e.ts desc limit 1
 		) e

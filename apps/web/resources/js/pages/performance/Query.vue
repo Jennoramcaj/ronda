@@ -133,7 +133,7 @@ const tiles = computed(() => [
                     <td class="px-4 py-2 tabular-nums">{{ r.avg_repeats.toFixed(1) }} / {{ r.max_repeats }}</td>
                     <td class="px-4 py-2 text-xs whitespace-nowrap"><RelativeTime :at="r.last_seen" /></td>
                     <td class="px-4 py-2">
-                        <Link :href="trace(r.trace_id)" class="font-mono text-xs hover:underline">{{
+                        <Link :href="trace(r.trace_id, r.trace_ts)" class="font-mono text-xs hover:underline">{{
                             r.trace_id.slice(0, 8)
                         }}</Link>
                     </td>
@@ -153,7 +153,7 @@ const tiles = computed(() => [
                     </td>
                     <td class="px-4 py-2">{{ s.environment || '(none)' }}</td>
                     <td class="px-4 py-2">
-                        <Link :href="trace(s.trace_id)" class="font-mono text-xs hover:underline">{{
+                        <Link :href="trace(s.trace_id, s.ts)" class="font-mono text-xs hover:underline">{{
                             s.trace_id.slice(0, 8)
                         }}</Link>
                     </td>

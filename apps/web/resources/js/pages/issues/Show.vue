@@ -5,7 +5,7 @@ import { computed, defineAsyncComponent, ref } from 'vue';
 import Badge from '@/components/Badge.vue';
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
-import PairsTable from '@/components/PairsTable.vue';
+import PayloadDetails from '@/components/PayloadDetails.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
 import SelectField from '@/components/SelectField.vue';
 import StackTrace from '@/components/StackTrace.vue';
@@ -28,6 +28,7 @@ const props = defineProps<{
     issue: Issue;
     event: EventView | null;
     neighbors: { first: string; previous: string; next: string; latest: string } | null;
+    traceUrl: string | null;
     members: { id: number; name: string }[];
     environments: { environment: string; times_seen: number; last_seen: string }[];
     history: HistoryEntry[];
@@ -249,37 +250,11 @@ const timeline = computed(() => {
             </template>
         </Card>
 
-        <Card v-if="event.request" title="Request">
-            <p class="mb-3 font-mono text-sm break-all">
-                <span v-if="event.request.method" class="mr-2 font-semibold">{{ event.request.method }}</span>
-                <span>{{ event.request.url }}</span>
-            </p>
-            <h4 v-if="event.request.query.length" class="mt-3 mb-1 text-sm font-medium">Query</h4>
-            <PairsTable :pairs="event.request.query" />
-            <h4 v-if="event.request.headers.length" class="mt-3 mb-1 text-sm font-medium">Headers</h4>
-            <PairsTable :pairs="event.request.headers" />
-            <template v-if="event.request.data">
-                <h4 class="mt-3 mb-1 text-sm font-medium">Body</h4>
-                <pre
-                    class="overflow-x-auto rounded bg-gray-50 p-3 font-mono text-xs whitespace-pre-wrap dark:bg-gray-900"
-                    >{{ event.request.data }}</pre>
-            </template>
-        </Card>
-
-        <div class="grid gap-6 lg:grid-cols-2">
-            <Card v-if="event.user.length" title="User"><PairsTable :pairs="event.user" /></Card>
-            <Card v-if="event.tags.length" title="Tags"><PairsTable :pairs="event.tags" /></Card>
-        </div>
-
-        <Card v-if="event.contexts.length" title="Contexts">
-            <div class="flex flex-col gap-4">
-                <section v-for="section in event.contexts" :key="section.name">
-                    <h4 class="mb-1 text-sm font-medium">{{ section.name }}</h4>
-                    <PairsTable :pairs="section.pairs" />
-                </section>
-            </div>
-            <p v-if="event.trace_id" class="mt-4 text-sm">Trace <span class="font-mono">{{ event.trace_id }}</span></p>
-        </Card>
+        <PayloadDetails :details="event" />
+        <p v-if="event.trace_id" class="text-sm">
+            Trace <span class="font-mono">{{ event.trace_id }}</span>
+            <Link v-if="traceUrl" :href="traceUrl" class="ml-2 underline">View trace</Link>
+        </p>
 
         <Card v-if="event.breadcrumbs.length" title="Breadcrumbs">
             <ol class="flex flex-col gap-2 border-l border-gray-200 pl-4 dark:border-gray-800">

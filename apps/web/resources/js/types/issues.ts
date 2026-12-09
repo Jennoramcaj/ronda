@@ -81,7 +81,16 @@ export interface Breadcrumb {
     data: string;
 }
 
-export interface EventView {
+/** The parts of a payload the event and the transaction views share (telemetry.PayloadDetails). */
+export interface PayloadDetails {
+    sdk: string;
+    request: { method: string; url: string; headers: Pair[]; query: Pair[]; data: string } | null;
+    user: Pair[];
+    tags: Pair[];
+    contexts: { name: string; pairs: Pair[] }[];
+}
+
+export interface EventView extends PayloadDetails {
     event_id: string;
     ts: string;
     received_at: string;
@@ -89,14 +98,9 @@ export interface EventView {
     platform: string;
     environment: string;
     release: string;
-    sdk: string;
     exceptions: Exception[];
     minified: boolean;
     message: { formatted: string; template: string; params: string[] } | null;
-    request: { method: string; url: string; headers: Pair[]; query: Pair[]; data: string } | null;
-    user: Pair[];
-    tags: Pair[];
-    contexts: { name: string; pairs: Pair[] }[];
     breadcrumbs: Breadcrumb[];
     trace_id: string;
     fingerprint_parts: string[];
