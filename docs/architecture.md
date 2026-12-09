@@ -536,41 +536,98 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   tutto, va ristretto in modo esplicito (utente, cookie, header, body, query string).
 
 ### Infrastruttura
-- Utenti database separati. `ronda_ingest` lo crea una migrazione come `NOLOGIN` se non esiste;
-  password e `LOGIN` si impostano a mano al deploy. I `GRANT` stanno nella stessa migrazione che crea
+- Ruoli del database:
+  - `postgres` (superuser) solo per `deploy/db-setup.sql`, una volta: crea le estensioni e l'owner;
+  - `ronda`, owner del database, con `LOGIN` e `CREATEROLE` ma non superuser: lo usano `web` e
+    `worker`, e le migrazioni creano con lui `ronda_ingest`;
+  - `ronda_ingest`, che una migrazione crea `NOLOGIN` se non esiste; password e `LOGIN` si impostano a
+    mano al deploy.
+  Un utente separato per `web` non si fa: la regola "`web` non scrive sulla telemetria" resta una regola
+  del codice, verificata in review.
+- `ronda_ingest`: I `GRANT` stanno nella stessa migrazione che crea
   ogni tabella: `SELECT` su `projects` e `project_keys`; `INSERT` su `events`, `client_outcomes` e
   `issue_activity` (con gli environment); `INSERT` e `UPDATE` solo sulle colonne di `issues` e `issue_environments` che
   l'upsert tocca (grant per colonna); quanto serve alla tabella di staging temporanea. Nessun
-  permesso su `issue_history`. La separazione dei permessi di `web` e
-  `worker` (che non deve scrivere sulla telemetria) arriva in fase 1C.
+  permesso su `issue_history`.
 - Postgres mai esposto su internet; segreti solo nelle variabili d'ambiente di Coolify.
-- Immagine distroless con utente non root; `govulncheck` e `npm audit` in CI.
+- Immagine distroless con utente non root e filesystem in sola lettura; `govulncheck` e `npm audit` in
+  CI.
+- `web` è pubblicato solo su `127.0.0.1` dell'host e raggiunto da Tailscale; `ingest` solo dietro il
+  proxy di Coolify; il worker non ha porte.
 
 ## Deploy su Coolify
 
-Il database è una risorsa esterna gestita da Coolify (`timescale/timescaledb-ha`), con backup
-separati. Il progetto si rilascia come una risorsa Docker Compose con tre servizi: `ingest`, `worker`
-e `web`.
+La guida passo per passo è [`docs/deploy.md`](deploy.md); qui le decisioni.
 
-- `ingest` ha un dominio pubblico in HTTPS tramite il proxy di Coolify (es. `ingest.<dominio>`);
-  `web` è raggiungibile solo dalla rete Tailscale; il database non espone porte.
-- `web` e `worker` eseguono `migrate --force` all'avvio: Laravel Go tiene un lock sul database
-  durante `migrate`, quindi ogni migrazione gira una volta sola. `ingest` all'avvio verifica che
-  esistano le tabelle e le colonne che usa, riprova con backoff, e `/healthz` non è pronto finché la
-  verifica non passa.
-- Ogni servizio espone `/healthz` per gli healthcheck di Coolify.
-- Da verificare prima del deploy (fase 1C): il percorso dei dati dell'immagine `timescaledb-ha`
-  (`/home/postgres/pgdata`) rispetto al volume della risorsa Coolify, e un ripristino di prova con
-  `timescaledb_pre_restore()` e `timescaledb_post_restore()`.
+### Immagine
+
+- Un solo `deploy/Dockerfile` multi-stage, con contesto la radice del repository (il workspace
+  `go.work` unisce i tre moduli: ingest importa `ronda/telemetry`):
+  - stadio Node: `npm ci` e `npm run build` di `apps/web`;
+  - stadio Go: `CGO_ENABLED=0`, `-trimpath`, versione iniettata con `-ldflags -X`;
+  - immagine finale `gcr.io/distroless/static-debian12:nonroot`, fissata per digest.
+- Contiene `ronda-web` (web e worker), `ronda-ingest` e `public/build` di `apps/web`. Mai `public/hot`,
+  `.env`, `node_modules`, `fixtures`, `tools`: lo garantiscono `.dockerignore` e la copia esplicita dei
+  soli file prodotti dagli stadi di build.
+- Nessuna shell nell'immagine. Gli healthcheck sono sottocomandi dei binari.
+- La versione (tag o sha del commit) è nei binari, nel footer della dashboard, in `/healthz` e nella
+  prima riga di log di ogni processo.
+
+### Processi
+
+- `ronda-web ronda:web` e `ronda-web ronda:worker`: prima `migrate --force`, poi il server o
+  `queue:work` (con i tick). La documentazione di Laravel Go non prevede di eseguire un comando, come
+  `migrate`, dal codice di un altro: i due comandi lanciano lo stesso binario come processo figlio con
+  `migrate --force`, ne attendono l'esito, e poi si **sostituiscono** con `serve` o `queue:work`
+  (`syscall.Exec`), così il processo del container riceve direttamente `SIGTERM` e lo shutdown
+  graduale resta quello del framework. Avviati insieme, `web` e `worker` migrano entrambi: il lock del
+  framework durante `migrate` fa girare ogni migrazione una volta sola.
+- Healthcheck senza `curl`:
+  - `ronda-ingest healthcheck` interroga `/healthz` di ingest in locale;
+  - `ronda-web ronda:healthcheck --web` verifica il database e `GET /healthz` in locale, con l'header
+    `Host` di `APP_URL` (in produzione il framework risponde solo a quell'host);
+  - `ronda-web ronda:healthcheck --worker` verifica il database e l'heartbeat che il tick
+    `worker.heartbeat` scrive ogni 30 s nella cache `database`: fallisce se è più vecchio di 2 minuti.
+- `web` ha `/healthz` (route `Bare`: niente sessioni né CSRF) che controlla il database e risponde con la
+  versione, accanto a `/up` del framework.
+- Log in JSON su stdout in produzione: `LOG_CHANNEL=stdout`, `LOG_FORMAT=json` per web e worker,
+  `RONDA_LOG_FORMAT=json` per ingest.
+
+### Database
+
+Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` a tag fissato.
+
+- `PGDATA` in una sottocartella del volume che Coolify monta (`/var/lib/postgresql/data/pgdata`): il
+  percorso predefinito dell'immagine (`/home/postgres/pgdata/data`) non è quello del volume, e i dati
+  finirebbero nel layer del container, persi alla prima ricreazione.
+- `deploy/db-setup.sql`, eseguito una volta dal superuser, crea l'estensione `timescaledb` e l'owner
+  `ronda` (vedi "Sicurezza → Infrastruttura").
+- La password di `ronda_ingest` si imposta a mano dopo la prima migrazione.
+
+### Rete
+
+- `ingest`: dominio pubblico in HTTPS tramite il proxy di Coolify (`SERVICE_FQDN_INGEST_8090`).
+- `web`: pubblicato solo su `127.0.0.1:${RONDA_WEB_PORT}` dell'host ed esposto in HTTPS sulla tailnet
+  con `tailscale serve`. `APP_URL` è l'indirizzo `https://<host>.<tailnet>.ts.net`.
+- `worker`: nessuna porta.
+- La risorsa Compose usa "Connect To Predefined Network" per raggiungere la risorsa database; il
+  database non pubblica porte.
+- Proxy fidati configurabili: `RONDA_TRUSTED_PROXIES` per ingest, `RONDA_TRUSTED_PROXIES` letto anche da
+  `web` per `m.Proxies` (lo stesso nome, perché è la stessa rete).
+
+### Rilascio e backup
+
+- La CI GitLab esegue i test, costruisce e pubblica l'immagine nel registry del progetto con tag = sha
+  del commit (più `latest` su `main`), poi, su richiesta manuale, chiama il webhook di deploy di
+  Coolify. Coolify non compila: scarica l'immagine `RONDA_IMAGE`.
+- Le migrazioni sono solo in avanti: un rollback all'immagine precedente funziona finché le migrazioni
+  nuove sono compatibili con il codice vecchio (colonne e tabelle aggiunte, mai tolte o rinominate
+  nella stessa release).
+- Backup: quelli programmati della risorsa database di Coolify verso S3. Il ripristino usa
+  `timescaledb_pre_restore()` e `timescaledb_post_restore()`; `deploy/restore-test.sh` lo prova in
+  locale.
 - Stima delle risorse da verificare: servizi Go nell'ordine delle decine di MB ciascuno; Postgres
   configurato per 512 MB–1 GB.
-- **Build delle immagini (1C).** I moduli si uniscono con `go.work` e nessun `go.mod` ha un
-  `replace`. Il binario di `web` non importa `ronda/telemetry` (lo usano solo i test, per inserire le
-  fixture come farebbe ingest), quindi `cd apps/web && GOWORK=off go build .` basta e il Dockerfile di
-  `web` può usare `apps/web` come contesto. Quello di `ingest` invece importa `ronda/telemetry`: il
-  contesto è la radice e servono `go.work`, `apps/ingest`, `pkg/telemetry` e il `go.mod` di
-  `apps/web` (il workspace lo elenca). Anche i test di `apps/web` vogliono il workspace (verificato
-  in 1B-2 con un contesto ridotto a `go.work`, `apps/web`, `pkg/telemetry` e `apps/ingest/go.mod`).
 
 ## Struttura del repository
 
