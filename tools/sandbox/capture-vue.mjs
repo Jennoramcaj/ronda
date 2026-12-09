@@ -14,6 +14,10 @@ const app = path.join(here, 'vue');
 const captures = path.join(root, 'fixtures', '_captured');
 const RECORDER = 'http://127.0.0.1:8099';
 const WEB = 'http://127.0.0.1:4173';
+// The Laravel sandbox, called by the "distributed" scenarios (capture-laravel.sh starts it the same way).
+const LARAVEL = 'http://127.0.0.1:8001';
+const compose = (...args) => execFileSync('docker', ['compose', '-f', path.join(here, 'compose.yml'), ...args], { stdio: 'ignore' });
+let laravelStarted = false;
 const TIMEOUT_MS = Number(process.env.TIMEOUT ?? 30) * 1000;
 // SANDBOX_DSN sends the scenarios to another DSN (such as a local ingest) instead of the recorder.
 // Nothing is captured or verified then.
@@ -25,6 +29,11 @@ let browser;
 
 async function cleanup() {
     await browser?.close().catch(() => {});
+    if (laravelStarted) {
+        try {
+            compose('down', '--timeout', '2');
+        } catch {}
+    }
     for (const child of children) child.kill();
     rmSync(tmp, { recursive: true, force: true });
 }
@@ -122,7 +131,7 @@ async function leave(page) {
 }
 
 try {
-    for (const url of DSN ? [WEB] : [RECORDER, WEB]) {
+    for (const url of DSN ? [WEB, LARAVEL] : [RECORDER, WEB, LARAVEL]) {
         if (await reachable(url)) throw new Error(`something is already listening on ${url}: stop it first`);
     }
 
@@ -135,6 +144,15 @@ try {
         start(path.join(tmp, 'recorder'), ['-dir', captures]);
         await waitFor(`${RECORDER}/_ronda/captures`);
     }
+
+    // The Laravel sandbox sends to the same recorder (host.docker.internal:8099) or SANDBOX_DSN.
+    console.log('==> laravel sandbox (container)');
+    compose('build', '--quiet');
+    compose('run', '--rm', '-T', 'laravel', 'sh', '-c',
+        'composer install --no-interaction --quiet && ([ -f .env ] || (cp .env.example .env && php artisan key:generate --quiet)) && php artisan migrate:fresh --seed --force --quiet');
+    laravelStarted = true;
+    compose('up', '-d', 'laravel');
+    await waitFor(`${LARAVEL}/up`);
 
     console.log('==> sandbox app');
     if (!existsSync(path.join(app, 'node_modules'))) execFileSync('npm', ['ci'], { cwd: app, stdio: 'ignore' });
@@ -187,6 +205,21 @@ try {
         await scenario(`fetch${suffix}`, [item], [], async () => {
             await page.goto(`${WEB}/items${query}`);
             await page.waitForFunction(() => document.querySelectorAll('#items li').length === 2);
+        });
+        await leave(page);
+    }
+
+    // distributed: the page calls the Laravel sandbox with sentry-trace and baggage, and its
+    // transaction joins the browser's trace (the Laravel one in sentry.php.laravel).
+    for (const [suffix, lifecycle, item] of [
+        ['', 'static', 'transaction'],
+        ['-stream', null, 'span'],
+    ]) {
+        const query = lifecycle ? `?traceLifecycle=${lifecycle}` : '';
+        page = await browser.newPage();
+        await scenario(`distributed${suffix}`, [item, 'transaction'], [], async () => {
+            await page.goto(`${WEB}/distributed${query}`);
+            await page.waitForFunction(() => document.querySelector('#distributed')?.textContent !== '');
         });
         await leave(page);
     }

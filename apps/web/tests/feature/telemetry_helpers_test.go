@@ -174,7 +174,7 @@ func storeTrace(t *testing.T, client *laraveltest.Client, projectID int64, fixtu
 			insert into spans (ts, project_id, environment, trace_id, segment_id, span_id, op, group_hash, segment_name,
 				segment_op, status, duration_ms, sample_rate, http_status, cache_hit)
 			values (?, ?, nullif(?, ''), ?::uuid, ?, ?, ?, ?, ?, ?, nullif(?, ''), ?, ?, nullif(?, 0), ?)`,
-			s.Start.Add(shift), projectID, env, trace, segmentID, i+1, s.Op, s.GroupHash, s.SegmentName, tx.Op, s.Status,
+			s.Start.Add(shift), projectID, env, trace, segmentID, segmentID+int64(i)+1, s.Op, s.GroupHash, s.SegmentName, tx.Op, s.Status,
 			s.DurationMS, s.SampleRate, s.HTTPStatus, s.CacheHit); err != nil {
 			t.Fatal(err)
 		}

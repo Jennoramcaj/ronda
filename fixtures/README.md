@@ -39,6 +39,13 @@ go run ./apps/ingest/cmd/fixtures scan  # cerca dati personali in fixtures/_capt
 go run ./apps/ingest/cmd/fixtures promote
 ```
 
+`capture-vue.mjs` avvia anche la sandbox Laravel (porta 8001) per gli scenari `distributed` e
+`distributed-stream`: la pagina chiama `/scenarios/distributed` con `sentry-trace` e `baggage`
+(`tracePropagationTargets`), e la transaction Laravel entra nella trace del browser. Le sue catture
+finiscono in `fixtures/_captured/sentry.php.laravel/`. Siccome `promote` sostituisce la cartella intera
+di una versione, per aggiungere solo scenari nuovi si promuove in una cartella temporanea
+(`promote -to <dir>`, lo scan gira lo stesso) e si copiano i soli file nuovi.
+
 Con `SANDBOX_DSN=<dsn>` i runner mandano gli scenari a quel DSN (per esempio un ingest locale; per
 Laravel l'host dev'essere raggiungibile dal container, come `host.docker.internal`) senza avviare il
 registratore e senza verificare niente.

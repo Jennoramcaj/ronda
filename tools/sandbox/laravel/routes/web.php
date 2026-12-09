@@ -81,6 +81,15 @@ Route::prefix('scenarios')->group(function () {
         return Http::timeout(5)->get(url('/scenarios/http-target'))->json();
     });
 
+    // Called by the Vue sandbox (capture-vue.mjs, "distributed"): its sentry-trace and baggage headers
+    // continue the browser's trace here (CORS in config/cors.php).
+    Route::get('distributed', function () {
+        return [
+            'authors' => Author::count(),
+            'latest' => Post::latest()->limit(3)->pluck('title'),
+        ];
+    });
+
     Route::get('http-target', fn () => ['ok' => true]);
     Route::get('http-target/{id}', fn (string $id) => ['id' => $id]);
 
