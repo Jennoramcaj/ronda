@@ -136,9 +136,11 @@ loro segmento. Per un item `transaction` il segmento è lo span radice del trace
 gli item `transaction` e `span` vengono analizzati e scritti (vedi [Trace e performance](#trace-e-performance-fase-2)).
 
 Conseguenza: in streaming gli span di una stessa transaction arrivano in envelope diversi, quindi
-l'ingestion non può calcolare niente che richieda la transaction intera. Il rilevamento degli N+1 lavora
-sulle righe di `spans` raggruppate per `(project_id, segment_id, hash della query)`, nel worker o negli
-aggregati, mai nell'ingestion.
+l'ingestion non può calcolare niente che richieda la transaction intera. L'eccezione è il rilevamento
+degli N+1 sulle **transaction statiche** (fase 2B): un item `transaction` contiene tutti i suoi span,
+quindi contare quante volte ogni `group_hash` si ripete tra gli span `db.*` dell'item è senza stato ed
+esatto, e l'ingestion lo fa nello stesso batch (vedi [Viste di performance](#viste-di-performance-2b)).
+Gli span in streaming non hanno N+1: servirebbe unire envelope diversi, e la UI lo dice.
 
 ### Elaborazione nell'ingestion
 
@@ -240,6 +242,7 @@ in UI unisce `issue_history` con `first_seen` e `regressed_at` della issue.
 | `transactions` | ts, received_at, project_id, environment, release, trace_id, segment_id (span_id della radice), name, source, op, status, http_method, http_status, duration_ms, sample_rate, spans_dropped, user (`jsonb`), payload (`jsonb`: la transaction ripulita **senza** gli span); unico `(project_id, trace_id, segment_id, ts)` |
 | `spans`        | ts, project_id, environment, trace_id, segment_id, span_id, parent_span_id, op, group_hash (`bigint`), segment_name, segment_op, status, duration_ms, sample_rate (della transaction, per i conteggi pesati), http_status, cache_hit; nessuna descrizione grezza; unico `(project_id, segment_id, span_id, ts)` |
 | `span_groups`  | (project_id, group_hash) → op, descrizione normalizzata, first_seen: la descrizione di ogni gruppo, una volta sola (tabella normale) |
+| `query_repeats` | ts (della transaction), project_id, environment, segment_op, segment_name, trace_id, segment_id, group_hash, repeats, total_duration_ms, sample_rate: le query ripetute almeno 2 volte in una transaction statica (2B); unico `(project_id, segment_id, group_hash, ts)` |
 | `check_ins`    | ts, project_id, monitor, stato, durata |
 | `logs`         | ts, project_id, livello, testo, attributi (`jsonb`), trace_id |
 
@@ -376,8 +379,8 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
   dimensione (stringhe, frame, breadcrumb, header, tag troncati), che accetta qualsiasi forma senza
   panic. Il frontend mostra solo quella, sempre come testo; il JSON grezzo solo come testo formattato,
   anch'esso troncato. Nessun evidenziatore di sintassi.
-- **Sparkline, grafici e utenti colpiti:** query raggruppate sugli `events` (`time_bucket`), passate
-  come deferred props. Dalla fase 2 passeranno agli aggregati (`issue_counts_1m`).
+- **Sparkline, grafici e utenti colpiti:** passati come deferred props. Sparkline e grafici leggono gli
+  aggregati `issue_counts_1m`/`_1h` (dalla 2B); gli utenti colpiti contano gli `events`.
 - **Eventi di una issue:** ultimo, primo, precedente e successivo in keyset su `(ts, event_id)`; un
   `event_id` nell'URL deve appartenere a quella issue, altrimenti `404`.
 
@@ -483,25 +486,31 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
     una cifra) → `{id}`, date `AAAA-MM-GG` → `{date}`, query string e frammento tolti; un'estensione resta
     (`42.json` → `{id}.json`). Negli span v2 la descrizione si ricostruisce da `http.request.method` e
     `url.full`, perché il nome è solo `GET <host>`;
+  - dalla 2B, in URL e chiavi di cache: un'email (anche con `@` scritto `%40`) → `{email}`; un segmento di
+    almeno 20 caratteri tra lettere, cifre, `-`, `_`, `+`, `=`, con lettere e cifre mescolate (token, hash
+    in base64) → `{token}`; le credenziali prima dell'host (`https://utente:password@host`) si tolgono;
   - chiavi di cache: gli stessi segmenti variabili, separati da `:`, `/` o `|`;
   - nomi di transaction con `source = url`: come gli URL;
   - `group_hash` = FNV-1a 64 di `op + "\x00" + descrizione normalizzata`, salvato come `bigint`.
 - **Limiti:** al massimo 1.000 span per transaction; oltre si tengono i più lenti e
   `transactions.spans_dropped` conta gli scartati. Profondità, stringhe e scrubbing come per gli eventi.
 - **Aggregati continui** (TimescaleDB, `uddsketch` del toolkit):
-  - `transaction_stats_1m` per (project_id, environment, op, name): conteggio pesato
+  - `transaction_stats_1m` per (project_id, environment, op, http_method, name): conteggio pesato
     `sum(1/sample_rate)`, conteggio grezzo, errori (con un `http_status`, solo i 5xx: un 404 ha `status = not_found` ma
-    non è un guasto; senza, `status` presente e diverso da `ok`),
-    somma delle durate, `uddsketch` delle durate;
+    non è un guasto; senza, `status` presente e diverso da `ok`), conteggi pesati per classe di stato
+    HTTP (`status_2xx`, `status_3xx`, `status_4xx`, `status_5xx`, dalla 2B), somma delle durate,
+    `uddsketch` delle durate. Il metodo HTTP è nella chiave dalla 2B: il nome di una transaction di
+    sentry-laravel è solo il path della route (`/users/{id}`);
   - `span_stats_1m` per (project_id, environment, op, group_hash, segment_op, segment_name): le stesse
     metriche, più hit e letture di cache (`cache_hits`, `cache_lookups`);
   - `issue_counts_1m` per (project_id, fingerprint), dagli `events`;
   - gli orari (`_1h`) sono aggregati sopra quelli al minuto, con `rollup` degli sketch;
-  - real-time solo su quelli al minuto; refresh ogni minuto (ultime 3 ore) e ogni ora (ultimi 3
+  - real-time su tutti (gli orari dalla 2B); refresh ogni minuto (ultime 3 ore) e ogni ora (ultimi 3
     giorni): la finestra resta dentro la retention degli span, o un refresh svuoterebbe bucket i cui
     dati grezzi non ci sono più;
   - retention: span 7 giorni, transaction 30, aggregati al minuto 30, orari 13 mesi; `span_groups`
-    non scade (una riga per gruppo, serve agli orari);
+    non scade (una riga per gruppo, serve agli orari), ma ha un tetto per progetto (vedi
+    [Viste di performance](#viste-di-performance-2b));
   - compressione degli aggregati (segmentati per `project_id`) fuori dalla finestra di refresh: al
     minuto dopo 1 giorno, orari dopo 7. Con traffico rado un bucket al minuto ha circa una riga per
     gruppo e route, e il suo sketch lo rende grande quanto gli span grezzi; compresso è circa un decimo;
@@ -512,6 +521,65 @@ all'ultimo progetto visitati (in sessione) oppure all'onboarding.
 - **Estensione `timescaledb_toolkit`:** la crea il superuser con `deploy/db-setup.sql`; la migrazione
   degli aggregati fallisce con un messaggio chiaro se manca. In produzione va creata a mano prima di
   aggiornare alla fase 2 (`docs/deploy.md`).
+
+### Viste di performance (2B)
+
+- **N+1, solo per le transaction statiche, nell'ingestion.** Per ogni item `transaction` l'ingestion
+  conta le ripetizioni di ogni `group_hash` tra gli span `db.*` tenuti (dopo il tetto dei 1.000 span) e
+  scrive in `query_repeats` quelle da 2 in su, nello stesso batch della transaction: `ts` è l'inizio
+  della transaction, `total_duration_ms` la somma delle durate delle ripetizioni, `sample_rate` quello
+  della transaction. La chiave unica `(project_id, segment_id, group_hash, ts)` con
+  `ON CONFLICT DO NOTHING` rende un reinvio innocuo. La soglia si applica in lettura:
+  `projects.n_plus_one_threshold` (intero tra 2 e 100, default 5) nelle impostazioni del progetto, così
+  cambiarla vale anche per il passato. `query_repeats` è una hypertable a chunk giornalieri, compressa
+  dopo 1 giorno, con retention di 30 giorni e indice `(project_id, group_hash, segment_name, ts desc)`.
+- **Classi di stato** negli aggregati delle transaction: conteggi pesati 2xx, 3xx, 4xx e 5xx (vedi
+  [Trace e performance](#trace-e-performance-fase-2)). La fase 2 non è in produzione: una migrazione
+  della 2B cancella e ricrea `transaction_stats_1m`/`_1h` (con le loro policy), e i bucket già
+  materializzati si perdono; la stessa migrazione rende real-time gli altri aggregati orari.
+- **Lettura degli aggregati: un solo helper** in `apps/web/telemetry` (`Range`) sceglie le sorgenti, e
+  nessuna vista sceglie da sola:
+  - periodi fino a 6 ore: solo gli aggregati al minuto (real-time);
+  - periodi più lunghi: gli orari per le ore intere più quelli al minuto per la coda non ancora
+    materializzata, uniti con `rollup` degli sketch e somme dei conteggi. L'unione la fa TimescaleDB:
+    dalla 2B gli aggregati orari sono real-time (`materialized_only = false`), quindi una lettura degli
+    orari prende i bucket materializzati fino al watermark e calcola il resto dagli aggregati al minuto.
+    Un'unione scritta a mano con "l'ultima ora" non basterebbe: il refresh orario (`end_offset` 1 ora,
+    ogni ora) lascia indietro fino a due ore intere, che sparirebbero dai periodi lunghi;
+  - periodi e bucket dei grafici: 1 h → 1 min, 6 h → 5 min, 24 h → 15 min, 7 d → 1 h, 30 d → 6 h. Il
+    periodo finisce adesso e comincia allineato al bucket (fino a 6 ore) o all'ora (oltre), quindi
+    l'ultimo bucket è parziale. Un grafico con bucket più corti di un'ora (24 h a 15 minuti) legge gli
+    aggregati al minuto anche oltre le 6 ore, perché gli orari non si possono dividere: lo decide lo
+    stesso helper, in base al bucket;
+  - i dati grezzi (`transactions`, `spans`, `query_repeats`) solo per gli elenchi limitati: le
+    transaction e le esecuzioni più lente (20) e le occorrenze N+1.
+- **Tempo totale e medie pesate:** tempo totale = `sum(duration_sum * weighted_count / count)`, media =
+  tempo totale / `sum(weighted_count)`. `duration_sum` è la somma grezza: moltiplicarla per
+  `weighted_count / count` la estrapola come i conteggi. Un solo frammento SQL in `apps/web/telemetry`,
+  riusato da ogni vista. I percentili vengono dallo sketch, che non è pesato: con `sample_rate` diversi
+  nello stesso bucket sono i percentili del campione.
+- **Tetto su `span_groups`:** al massimo `RONDA_MAX_SPAN_GROUPS` gruppi per progetto (default 20.000).
+  Ingest legge il numero di gruppi di ogni progetto quando ricarica le chiavi (ogni 30 secondi). Per un
+  progetto al tetto, nella transazione del batch, gli span il cui gruppo non esiste ancora passano al
+  gruppo riservato `group_hash = 0`, descrizione "(group limit reached)", e si contano in
+  `client_outcomes` (categoria `span`, reason `span_group_limit`); le loro righe di `query_repeats` si
+  scartano. Il tetto è morbido: tra due ricariche un progetto può superarlo dei gruppi nuovi di 30
+  secondi. `GroupHash` non restituisce mai 0.
+- **Viste:** nella pagina del progetto, schede Issues · Requests · Queries · N+1 · Outgoing HTTP ·
+  Cache. Una scheda compare solo se il progetto ha dati di quel tipo negli aggregati orari degli
+  ultimi 395 giorni (la loro retention) o nell'ultima ora di quelli al minuto, come dice
+  [Multi-utente e multi-progetto](#multi-utente-e-multi-progetto). Environment e periodo (1h, 6h, 24h,
+  7d, 30d; default 24h) sono condivisi tra le schede e stanno nella query string.
+  - Requests: transaction con `op = http.server`, una route è metodo + nome.
+  - Queries: gruppi con `op` che comincia per `db` (non `db.transaction`).
+  - N+1: coppie (route, query) di `query_repeats` con `repeats >= soglia`.
+  - Outgoing HTTP: `op = http.client`, per host (estratto dalla descrizione normalizzata) e per endpoint.
+  - Cache: `op` che comincia per `cache.`; hit rate = `cache_hits / cache_lookups`, per chiave
+    normalizzata (tutte le operazioni sulla stessa chiave insieme).
+  - I link alle trace portano a `/orgs/{org}/projects/{project}/traces/{trace_id}`, un segnaposto fino
+    alla 2C.
+- Sparkline e grafici delle issue leggono `issue_counts_1m`/`_1h` con lo stesso helper; gli `events`
+  grezzi restano dove servono gli eventi (ultimo evento, vicini, utenti colpiti).
 
 ## Funzionalità per fasi
 
