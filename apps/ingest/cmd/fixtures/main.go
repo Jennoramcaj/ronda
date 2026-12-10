@@ -108,7 +108,8 @@ func captureFiles(dir string) ([]string, error) {
 
 // promote copies, byte for byte, the captures under from/<sdk>/<version>/<scenario>/
 // to to/<sdk>/<version>/, refusing if the scan finds anything blocking. For each
-// scenario it keeps the largest envelope per item set, named <scenario>-<types>;
+// scenario it keeps the largest envelope per item set, named <scenario>-<types>
+// (and per transaction op, queue job attempt and check-in status, see pickEnvelopes);
 // with all it keeps every envelope as <scenario>[-n] in arrival order. Captures of
 // the "unsorted" scenario are never promoted.
 //
@@ -186,6 +187,7 @@ func promote(w io.Writer, from, to string, all bool) (bool, error) {
 
 type pick struct {
 	name, src, op string
+	status, retry string // of a check_in; of a queue.process transaction
 	size          int
 }
 
@@ -214,23 +216,29 @@ func pickEnvelopes(scenario string, envelopes []string, all bool) ([]pick, error
 			return nil, fmt.Errorf("%s: %w", src, err)
 		}
 		key, types := itemSet(env)
-		op := transactionOp(env)
-		key = op + "|" + key
+		op, retry := transactionOp(env)
+		status := checkInStatus(env)
+		key = op + "|" + retry + "|" + status + "|" + key
 		if b := best[key]; b == nil {
-			best[key] = &pick{scenario + "-" + types, src, op, len(data)}
+			best[key] = &pick{scenario + "-" + types, src, op, status, retry, len(data)}
 		} else if len(data) > b.size { // ties keep the first to arrive
 			b.src, b.size = src, len(data)
 		}
 	}
 
 	// A scenario whose transactions have different ops, such as a request and the
-	// queue job it dispatches, keeps one of each, named after the op.
-	ops := map[string]map[string]bool{}
+	// queue job it dispatches, keeps one of each, named after the op; a job tried
+	// more than once keeps one transaction per attempt.
+	ops, retries := map[string]map[string]bool{}, map[string]map[string]bool{}
 	for _, p := range best {
 		if ops[p.name] == nil {
 			ops[p.name] = map[string]bool{}
 		}
 		ops[p.name][p.op] = true
+		if retries[p.name+p.op] == nil {
+			retries[p.name+p.op] = map[string]bool{}
+		}
+		retries[p.name+p.op][p.retry] = true
 	}
 
 	// Sets that differ only by content type share a name: number the later ones.
@@ -238,8 +246,16 @@ func pickEnvelopes(scenario string, envelopes []string, all bool) ([]pick, error
 	seen := map[string]int{}
 	for _, key := range slices.Sorted(maps.Keys(best)) {
 		p := *best[key]
-		if len(ops[p.name]) > 1 && p.op != "" {
+		base := p.name
+		if len(ops[base]) > 1 && p.op != "" {
 			p.name += "-" + p.op
+		}
+		if len(retries[base+p.op]) > 1 && p.retry != "" {
+			p.name += "-retry" + p.retry
+		}
+		// Every check-in status is a fixture of its own: in_progress, ok, error.
+		if p.status != "" {
+			p.name += "-" + p.status
 		}
 		if seen[p.name]++; seen[p.name] > 1 {
 			p.name = fmt.Sprintf("%s-%d", p.name, seen[p.name])
@@ -270,8 +286,9 @@ func itemSet(env *envelope.Envelope) (key, name string) {
 	return strings.Join(slices.Sorted(maps.Keys(keys)), ","), strings.Join(slices.Sorted(maps.Keys(names)), "+")
 }
 
-// transactionOp is the op of the first transaction item of env (contexts.trace.op), or "".
-func transactionOp(env *envelope.Envelope) string {
+// transactionOp is the op of the first transaction item of env
+// (contexts.trace.op), or "", and the retry count of a queue.process one.
+func transactionOp(env *envelope.Envelope) (op, retry string) {
 	for _, it := range env.Items {
 		if it.Type != "transaction" {
 			continue
@@ -279,19 +296,45 @@ func transactionOp(env *envelope.Envelope) string {
 		var t struct {
 			Contexts struct {
 				Trace struct {
-					Op string `json:"op"`
+					Op   string `json:"op"`
+					Data struct {
+						Retry *int `json:"messaging.message.retry.count"`
+					} `json:"data"`
 				} `json:"trace"`
 			} `json:"contexts"`
 		}
 		_ = json.Unmarshal(it.Payload, &t)
-		return strings.Map(func(r rune) rune {
-			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' {
-				return r
-			}
-			return '-'
-		}, strings.ToLower(t.Contexts.Trace.Op))
+		op = fileSafe(t.Contexts.Trace.Op)
+		if r := t.Contexts.Trace.Data.Retry; op == "queue.process" && r != nil {
+			retry = fmt.Sprint(*r)
+		}
+		return op, retry
+	}
+	return "", ""
+}
+
+// checkInStatus is the status of the first check_in item of env, or "".
+func checkInStatus(env *envelope.Envelope) string {
+	for _, it := range env.Items {
+		if it.Type != "check_in" {
+			continue
+		}
+		var c struct {
+			Status string `json:"status"`
+		}
+		_ = json.Unmarshal(it.Payload, &c)
+		return fileSafe(c.Status)
 	}
 	return ""
+}
+
+func fileSafe(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(s))
 }
 
 func metaPath(path string) string {

@@ -181,7 +181,7 @@ func TestRepeatsCountQueriesOfAStaticTransaction(t *testing.T) {
 }
 
 func TestQueueJobTransaction(t *testing.T) {
-	tx, err := ParseTransaction(fixtureItem1(t, "transaction", "queue-job-failed-transaction-queue.process.envelope").payload, "", Limits{})
+	tx, err := ParseTransaction(fixtureItem1(t, "transaction", "queue-job-failed-transaction-queue.process-retry1.envelope").payload, "", Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}

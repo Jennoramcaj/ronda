@@ -12,7 +12,19 @@ Artisan::command('sandbox:heartbeat', function () {
     $this->info('posts: '.Post::count());
 })->purpose('Scheduled task monitored by Sentry crons');
 
-Schedule::command('sandbox:heartbeat')->everyMinute()->sentryMonitor('sandbox-heartbeat');
+// SANDBOX_SCHEDULE picks the task a schedule:run runs, so each scenario gets only its own check-ins.
+$scheduled = fn (string $name) => fn () => (getenv('SANDBOX_SCHEDULE') ?: 'heartbeat') === $name;
+
+Schedule::command('sandbox:heartbeat')->everyMinute()->when($scheduled('heartbeat'))->sentryMonitor('sandbox-heartbeat');
+
+Artisan::command('sandbox:failing', function () {
+    $this->error('Sandbox scheduled failure');
+
+    return 1;
+})->purpose('Scheduled task that exits with an error');
+
+Schedule::command('sandbox:failing')->everyMinute()->timezone('Europe/Rome')->when($scheduled('failing'))
+    ->sentryMonitor('sandbox-failing', checkInMargin: 2, maxRuntime: 10);
 
 // sentry-laravel traces scheduled commands only: a command run by hand gets its transaction here,
 // as an app that wants its commands traced would do.

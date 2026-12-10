@@ -224,6 +224,19 @@ try {
         await leave(page);
     }
 
+    // logs: Sentry.logger, one log with a template (logger.fmt), one without and one with a sensitive key.
+    page = await browser.newPage();
+    await page.goto(`${WEB}/?traceLifecycle=static`);
+    await scenario('logs', ['log'], [], async () => {
+        await page.evaluate(() => {
+            const { logger } = window.Sentry;
+            logger.info(logger.fmt`Cart ${'cart-42'} checked out with ${3} items`, { 'cart.total': 59.9, 'checkout.express': true });
+            logger.warn('Slow render of the items list', { 'render.ms': 812, password: 'not-a-real-password' });
+            return window.Sentry.flush(2000);
+        });
+    });
+    await leave(page);
+
     await scenario('sample-rate', ['transaction'], ['client_report'], async () => {
         for (let i = 0; i < 20; i++) {
             const p = await browser.newPage();

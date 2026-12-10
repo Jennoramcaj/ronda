@@ -12,8 +12,9 @@ services:
         FROM php:8.6.0-cli-trixie
         # mbstring is required by Laravel and not compiled into the official image.
         # pdo_mysql and pdo_pgsql for the databases of production apps (SQLite is not representative).
+        # pcntl lets queue:work enforce job timeouts, as on production servers.
         RUN apt-get update && apt-get install -y --no-install-recommends unzip libonig-dev libpq-dev \
-            && docker-php-ext-install mbstring pdo_mysql pdo_pgsql \
+            && docker-php-ext-install mbstring pdo_mysql pdo_pgsql pcntl \
             && rm -rf /var/lib/apt/lists/*
         COPY --from=composer:2.11.3 /usr/bin/composer /usr/bin/composer
     hostname: sandbox

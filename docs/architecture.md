@@ -784,9 +784,9 @@ Sul branch `fase-3`. Dati e calcolo degli stati, nessuna vista: le viste sono la
     non c'è modo di distinguerli.
   - `log_counts_1m` (aggregato continuo, real-time) per (project_id, environment, level), per gli
     istogrammi; stesse policy degli aggregati al minuto.
-  - sentry-laravel manda i log del canale `sentry_logs` senza template: il messaggio di Monolog arriva
-    così com'è, placeholder `{x}` compresi, e il contesto diventa attributi (appiattiti con il punto).
-    Il template c'è solo con `\Sentry\logger()->info('… %s', [$valore])`. `@sentry/vue` 11 lo manda con
+  - sentry-laravel manda i log del canale `sentry_logs` senza template: il messaggio arriva con i
+    placeholder `{x}` già sostituiti, e il contesto diventa attributi (appiattiti con il punto). Il
+    template c'è solo con `\Sentry\logger()->info('… %s', [$valore])`. `@sentry/vue` 11 lo manda con
     `Sentry.logger.fmt`.
 - **Rate limit dei log:** categoria `log_item`, colonna `projects.logs_per_minute` (default 120.000), un
   gettone per log: un item con 100 log ne prende 100 e, se non bastano, si scarta tutto e si conta per

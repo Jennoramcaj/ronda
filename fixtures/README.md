@@ -68,7 +68,10 @@ scenario → item ricevuti → OK/MISSING ed esce con codice ≠ 0 se manca un i
   (`sample-rate-client_report`, `error-component-span`, `cache-transaction`). Le transaction contano
   anche l'`op` di `contexts.trace`: se uno scenario ne ha con op diversi (la richiesta e il job che
   mette in coda), ne tiene una per op con l'op nel nome (`queue-job-transaction-http.server`,
-  `queue-job-transaction-queue.process`). Con `--all` li tiene
+  `queue-job-transaction-queue.process`); un job con più tentativi ne tiene uno per tentativo
+  (`messaging.message.retry.count`: `queue-job-failed-transaction-queue.process-retry0`, `-retry1`), e
+  gli item `check_in` uno per stato, sempre con lo stato nel nome (`scheduler-check_in-in_progress`,
+  `scheduler-check_in-ok`, `scheduler-failed-check_in-error`). Con `--all` li tiene
   tutti, numerati in ordine di arrivo (`queue-job-1`, `queue-job-2`). Ogni `.envelope` ha accanto il
   suo `.meta.json`; lo scenario `unsorted` non viene mai promosso. Ogni cartella
   `<sdk>/<versione>` promossa viene sostituita per intero: ripromuovi sempre tutti gli scenari di
@@ -94,9 +97,13 @@ scenario → item ricevuti → OK/MISSING ed esce con codice ≠ 0 se manca un i
 | `cache-keys` | chiavi con id numerico, UUID e data | `transaction` |
 | `queue-job` | dispatch (driver `database`) + `queue:work --stop-when-empty` | 2 × `transaction` |
 | `queue-job-failed` | job che fallisce, ritentato una volta e poi segnato come fallito | `event`, 3 × `transaction` |
+| `queue-job-released` | job che fa `release(0)` al primo tentativo e riesce al secondo | 3 × `transaction` |
+| `queue-job-timeout` | job con `$timeout = 1` che dorme 4 secondi, un solo tentativo | `transaction` (solo la richiesta: vedi sotto) |
 | `console-command` | `artisan sandbox:digest`, che apre la sua transaction (`console.command`) | `transaction` |
-| `scheduler` | `schedule:run` di un comando con `->sentryMonitor()` | 2 × `check_in` |
+| `scheduler` | `schedule:run` di un comando con `->sentryMonitor()`, ogni minuto in UTC | 2 × `check_in` (`in_progress`, `ok`) |
+| `scheduler-failed` | `schedule:run` di un comando che esce con 1, ogni minuto in `Europe/Rome`, margine 2 e durata massima 10 minuti | 2 × `check_in` (`in_progress`, `error`) |
 | `log` | `Log::info`/`warning` sul canale `sentry_logs` | `log`, `transaction` |
+| `log-structured` | `Log::info`/`error` con placeholder e contesto (anche annidato e una chiave `password`), `\Sentry\logger()->info` con valori `sprintf` | `log`, `transaction` |
 | `before-send-discard` | eccezione non gestita scartata da `before_send` | `client_report` (`before_send`, `error`), `transaction` |
 | `ignored-transaction` | `GET /up`, che è in `ignore_transactions`: la transaction è scartata da un event processor | `client_report` (`event_processor`) |
 | `sample-rate` | 20 richieste con `SENTRY_TRACES_SAMPLE_RATE=0.25` | `transaction` (+ `client_report` opzionale) |
@@ -125,6 +132,23 @@ Configurazione rilevante (letta dal `vendor/` della versione installata):
   un comando lanciato a mano registra solo breadcrumb e scope. `console-command` apre la transaction nel
   comando, come farebbe un'app che vuole tracciarli, e sentry-php la lascia senza `status`.
 - Le descrizioni `http.client` di sentry-laravel hanno metodo e URL senza query string.
+- **Job** (`queue.process`): una transaction per tentativo, con `messaging.message.id` (uguale in tutti i
+  tentativi), `messaging.message.retry.count` (`attempts() - 1`), `messaging.destination.name` (la coda)
+  e `messaging.message.receive.latency` in **secondi**, calcolata da `sentry_publish_time` del payload,
+  che un `release()` o un retry non cambiano. Un tentativo che lancia è `internal_error`; un `release()`
+  non lancia e il suo tentativo è `ok`. Con un timeout (il container ha `pcntl`, come i server di
+  produzione) il worker si uccide: sentry-laravel non manda né la transaction del tentativo né un
+  evento, e il job finisce in `failed_jobs` senza traccia in Sentry.
+- **Scheduler:** `SANDBOX_SCHEDULE` sceglie il comando che `schedule:run` esegue (`heartbeat` o
+  `failing`), così ogni scenario ha solo i suoi check-in. sentry-laravel manda `monitor_config` sia con
+  `in_progress` sia con il check-in finale, e `duration: null` in entrambi. La transaction
+  `console.command.scheduled` di un comando che esce con 1 è `ok`; il fallimento arriva come check-in
+  `error` e come evento (`Scheduled command [...] failed with exit code [1]`). L'item `check_in` non ha
+  timestamp: l'header dell'envelope ha `sent_at`, al secondo.
+- **Log:** Monolog sostituisce i placeholder `{x}` prima di sentry-laravel, che non manda il template;
+  il contesto diventa attributi appiattiti con il punto (`customer.plan`). Solo
+  `\Sentry\logger()->info('… %d …', [$valore])` manda `sentry.message.template` e
+  `sentry.message.parameter.N`.
 
 ### Scenari Vue (`tools/sandbox/vue`)
 
@@ -139,10 +163,14 @@ Configurazione rilevante (letta dal `vendor/` della versione installata):
 | `fetch` | apre `/items`, che fa due `fetch` con id numerico e UUID nel path, `traceLifecycle: 'static'` | `transaction` |
 | `fetch-stream` | lo stesso con il default (`stream`) | `span` |
 | `sample-rate` | 20 caricamenti con `tracesSampleRate=0.25` | `transaction` (+ `client_report` opzionale) |
+| `logs` | `Sentry.logger.info` con `Sentry.logger.fmt` (template) e `Sentry.logger.warn` con una chiave `password` | `log` |
 
 In streaming gli span `http.client` si chiamano solo `GET <host>`: path e URL stanno negli attributi
 `url.full` e `url.path`, e l'op in `sentry.op`. La query string non arriva perché la sandbox spegne
 `dataCollection.urlQueryParams`.
+
+In `@sentry/vue` 11 i log non hanno più un'opzione `enableLogs`: `Sentry.logger` li manda sempre, con
+`severity_number` e l'attributo `sentry.timestamp.sequence`.
 
 `@sentry/vue` 11 ha `traceLifecycle: 'stream'` come default: gli span arrivano come item `span`
 (`application/vnd.sentry.items.span.v2+json`) e non come `transaction`. Per questo gli scenari di

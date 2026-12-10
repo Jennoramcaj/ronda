@@ -17,9 +17,9 @@ var productionLimits = Limits{MaxItems: 1000, MaxItemSize: 1 << 20}
 const spanV2ContentType = "application/vnd.sentry.items.span.v2+json"
 
 // TestFixturesMeetPhase0Gate parses every promoted fixture, checks the span
-// v2 contract on every span item and checks the phase 0 gate: event,
-// transaction and client_report from sentry-laravel; the same plus span v2
-// from the JavaScript SDK.
+// v2, transaction, check_in and log contracts and checks the fixture gates:
+// event, transaction, client_report, check_in and log from sentry-laravel;
+// the same plus span v2 from the JavaScript SDK, without check-ins.
 func TestFixturesMeetPhase0Gate(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "fixtures", "envelopes")
 
@@ -73,13 +73,23 @@ func TestFixturesMeetPhase0Gate(t *testing.T) {
 					t.Errorf("%s: transaction item: %v", f, err)
 				}
 			}
+			if it.Type == "check_in" {
+				if err := checkCheckIn(it); err != nil {
+					t.Errorf("%s: check_in item: %v", f, err)
+				}
+			}
+			if it.Type == "log" {
+				if err := checkLog(it); err != nil {
+					t.Errorf("%s: log item: %v", f, err)
+				}
+			}
 			types[sdk][typ] = true
 		}
 	}
 
 	want := map[string][]string{
-		"laravel":    {"event", "transaction", "client_report"},
-		"javascript": {"event", "transaction", "span v2", "client_report"},
+		"laravel":    {"event", "transaction", "client_report", "check_in", "log"},
+		"javascript": {"event", "transaction", "span v2", "client_report", "log"},
 	}
 	for _, sdk := range []string{"laravel", "javascript"} {
 		for _, item := range want[sdk] {
@@ -207,4 +217,43 @@ func TestCheckSpanV2(t *testing.T) {
 			}
 		})
 	}
+}
+
+// checkCheckIn checks the check-in contract of phase 3 (docs/architecture.md,
+// "Job, monitor e log"): check_in_id, monitor_slug and status.
+func checkCheckIn(it Item) error {
+	var c struct {
+		CheckInID   string `json:"check_in_id"`
+		MonitorSlug string `json:"monitor_slug"`
+		Status      string `json:"status"`
+	}
+	if err := json.Unmarshal(it.Payload, &c); err != nil {
+		return err
+	}
+	if c.CheckInID == "" || c.MonitorSlug == "" || c.Status == "" {
+		return fmt.Errorf("check_in_id %q, monitor_slug %q, status %q: all required", c.CheckInID, c.MonitorSlug, c.Status)
+	}
+	return nil
+}
+
+// checkLog checks the log contract of phase 3: a container whose items have
+// timestamp, level and body.
+func checkLog(it Item) error {
+	var p struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(it.Payload, &p); err != nil {
+		return fmt.Errorf("payload is not a JSON object with an items array: %v", err)
+	}
+	if len(p.Items) == 0 {
+		return errors.New("no items")
+	}
+	for i, l := range p.Items {
+		for _, field := range []string{"timestamp", "level", "body"} {
+			if _, ok := l[field]; !ok {
+				return fmt.Errorf("log %d has no %s", i, field)
+			}
+		}
+	}
+	return nil
 }

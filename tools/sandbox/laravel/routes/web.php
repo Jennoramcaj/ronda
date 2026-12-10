@@ -2,6 +2,8 @@
 
 use App\Jobs\FlakyDigest;
 use App\Jobs\PublishDigest;
+use App\Jobs\ReleasedDigest;
+use App\Jobs\SlowDigest;
 use App\Models\Author;
 use App\Models\Post;
 use App\Sentry\BeforeSend;
@@ -146,6 +148,33 @@ Route::prefix('scenarios')->group(function () {
         PublishDigest::dispatch();
 
         return 'dispatched';
+    });
+
+    Route::get('queue-job-released', function () {
+        ReleasedDigest::dispatch();
+
+        return 'dispatched';
+    });
+
+    Route::get('queue-job-timeout', function () {
+        SlowDigest::dispatch();
+
+        return 'dispatched';
+    });
+
+    // Monolog keeps {placeholders} in the message and sends the context as attributes; only
+    // \Sentry\logger() with sprintf values sends sentry.message.template and its parameters.
+    Route::get('log-structured', function () {
+        Log::info('Order {order} shipped to {city}', [
+            'order' => 1042,
+            'city' => 'Torino',
+            'customer' => ['plan' => 'pro', 'authors' => Author::count()],
+            'password' => 'not-a-real-password',
+        ]);
+        Log::error('Payment declined for order {order}', ['order' => 1043, 'retryable' => false]);
+        \Sentry\logger()->info('Digest sent to %d authors in %s', [12, 'sandbox'], ['digest.kind' => 'weekly', 'digest.ratio' => 0.75]);
+
+        return 'logged';
     });
 
     Route::get('log', function () {

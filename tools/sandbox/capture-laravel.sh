@@ -141,7 +141,10 @@ scenario() {
 get() { curl -s -o /dev/null "$WEB/scenarios/$1"; }
 job() { get queue-job && artisan queue:work --stop-when-empty --quiet; }
 failing_job() { get queue-job-failed && artisan queue:work --stop-when-empty --quiet; }
-schedule() { artisan schedule:run --quiet; }
+released_job() { get queue-job-released && artisan queue:work --stop-when-empty --quiet; }
+# The worker kills itself on the timeout: a second run finds nothing left with one try.
+slow_job() { get queue-job-timeout && { artisan queue:work --stop-when-empty --quiet || true; } && artisan queue:work --stop-when-empty --quiet; }
+schedule() { compose exec -T -e SANDBOX_SCHEDULE="${1:-heartbeat}" laravel php artisan schedule:run --quiet; }
 many() { local i; for i in $(seq 1 "$2"); do get "$1"; done; }
 
 start_server 1.0
@@ -161,8 +164,12 @@ scenario cache-keys "transaction" "" get cache-keys
 scenario queue-job "transaction transaction" "" job
 scenario queue-job-failed "event transaction transaction transaction" "" failing_job
 scenario console-command "transaction" "" artisan sandbox:digest
-scenario scheduler "check_in check_in" "" schedule
+scenario queue-job-released "transaction transaction transaction" "" released_job
+scenario queue-job-timeout "transaction" "event log" slow_job
+scenario scheduler "check_in check_in" "" schedule heartbeat
+scenario scheduler-failed "check_in check_in" "" schedule failing
 scenario log "log transaction" "" get log
+scenario log-structured "log transaction" "" get log-structured
 scenario before-send-discard "client_report transaction" "" get before-send-discard
 # /up is in ignore_transactions: an event processor drops its transaction and sentry-php reports it.
 scenario ignored-transaction "client_report" "" curl -s -o /dev/null "$WEB/up"
