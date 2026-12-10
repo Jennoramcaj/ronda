@@ -23,6 +23,8 @@ var aggregatePolicies = map[string]aggregatePolicy{
 	"transaction_stats_1m": minutePolicy, "span_stats_1m": minutePolicy, "issue_counts_1m": minutePolicy,
 	"transaction_stats_1h": hourPolicy, "span_stats_1h": hourPolicy, "issue_counts_1h": hourPolicy,
 	"transaction_stats_1d": hourPolicy, "span_stats_1d": hourPolicy,
+	"job_stats_1m": minutePolicy, "job_stats_1h": hourPolicy, "job_stats_1d": hourPolicy,
+	"log_counts_1m": minutePolicy,
 }
 
 // withoutJobs changes continuous aggregates with no job of theirs around: a

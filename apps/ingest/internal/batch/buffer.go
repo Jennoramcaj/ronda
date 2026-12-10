@@ -20,7 +20,7 @@ var (
 )
 
 type Writer interface {
-	Write(context.Context, []store.Row, []store.Trace, map[store.OutcomeKey]int64) (store.Result, error)
+	Write(context.Context, []store.Row, []store.Items, map[store.OutcomeKey]int64) (store.Result, error)
 	Ping(context.Context) error
 }
 
@@ -34,11 +34,11 @@ type Buffer struct {
 	opt Options
 	w   Writer
 
-	// MaxRows and FlushRows count events plus trace rows: a transaction with
-	// 50 spans is 51.
+	// MaxRows and FlushRows count events plus item rows: a transaction with
+	// 50 spans is 51, a log item with 100 logs is 100.
 	mu        sync.Mutex
 	rows      []store.Row
-	traces    []store.Trace
+	traces    []store.Items
 	traceRows int
 	bytes     int
 	outcomes  map[store.OutcomeKey]int64
@@ -59,13 +59,17 @@ func rowSize(r store.Row) int {
 	return len(r.Payload) + len(r.User) + len(r.Title) + len(r.Culprit) + 256
 }
 
-func traceSize(t store.Trace) int {
+func traceSize(t store.Items) int {
 	n := 0
 	for _, x := range t.Transactions {
 		n += len(x.Payload) + len(x.User) + len(x.Name) + 256
 	}
 	for _, sp := range t.Spans {
 		n += len(sp.Description) + len(sp.SegmentName) + len(sp.Op) + 192
+	}
+	n += len(t.CheckIns) * 512
+	for _, l := range t.Logs {
+		n += len(l.Body) + len(l.Template) + 64*len(l.Attributes) + 256
 	}
 	return n
 }
@@ -93,9 +97,9 @@ func (b *Buffer) AddEvent(r store.Row) error {
 	return nil
 }
 
-// AddTrace queues the transactions and spans of one envelope, or fails with
-// ErrFull or ErrUnavailable.
-func (b *Buffer) AddTrace(t store.Trace) error {
+// AddItems queues the transactions, spans, check-ins and logs of one
+// envelope, or fails with ErrFull or ErrUnavailable.
+func (b *Buffer) AddItems(t store.Items) error {
 	if b.down.Load() {
 		return ErrUnavailable
 	}
@@ -208,7 +212,7 @@ func (b *Buffer) Flush(ctx context.Context) {
 }
 
 // write tries 1+Retries times, then drops the batch: never block forever.
-func (b *Buffer) write(ctx context.Context, rows []store.Row, traces []store.Trace, traceRows int, outcomes map[store.OutcomeKey]int64) {
+func (b *Buffer) write(ctx context.Context, rows []store.Row, traces []store.Items, traceRows int, outcomes map[store.OutcomeKey]int64) {
 	var err error
 	for attempt := 0; attempt <= b.opt.Retries; attempt++ {
 		if attempt > 0 {

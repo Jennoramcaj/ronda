@@ -41,7 +41,7 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 // columns are what this package reads and writes, by table.
 var columns = map[string][]string{
-	"projects":           {"id", "errors_per_minute", "transactions_per_minute", "allowed_origins"},
+	"projects":           {"id", "errors_per_minute", "transactions_per_minute", "logs_per_minute", "allowed_origins"},
 	"project_keys":       {"project_id", "public_key", "revoked_at"},
 	"events":             {"ts", "received_at", "project_id", "event_id", "fingerprint", "level", "platform", "environment", "release", "title", "culprit", "trace_id", "transaction", "user", "tags", "payload"},
 	"transactions":       transactionColumns,
@@ -52,6 +52,9 @@ var columns = map[string][]string{
 	"issue_environments": {"issue_id", "environment", "first_seen", "last_seen", "times_seen"},
 	"issue_activity":     {"issue_id", "kind", "environments"},
 	"client_outcomes":    {"bucket", "project_id", "category", "reason", "quantity"},
+	"monitors":           {"id", "project_id", "environment", "slug", "schedule_type", "schedule_value", "schedule_unit", "timezone", "checkin_margin", "max_runtime", "last_checkin_at", "last_status", "updated_at"},
+	"check_ins":          checkInColumns,
+	"logs":               logColumns,
 }
 
 // CheckSchema verifies that every table and column this service uses exists
@@ -95,6 +98,7 @@ type Project struct {
 	ID                    int64
 	ErrorsPerMinute       int
 	TransactionsPerMinute int
+	LogsPerMinute         int
 	AllowedOrigins        []string
 	SpanGroups            int64 // when the keys were loaded
 }
@@ -102,13 +106,13 @@ type Project struct {
 // Keys returns the active DSN keys with their project.
 func (s *Store) Keys(ctx context.Context) (map[string]Project, error) {
 	projects := map[int64]Project{}
-	rows, err := s.pool.Query(ctx, `select id, errors_per_minute, transactions_per_minute, allowed_origins from projects`)
+	rows, err := s.pool.Query(ctx, `select id, errors_per_minute, transactions_per_minute, logs_per_minute, allowed_origins from projects`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var p Project
-		if err := rows.Scan(&p.ID, &p.ErrorsPerMinute, &p.TransactionsPerMinute, &p.AllowedOrigins); err != nil {
+		if err := rows.Scan(&p.ID, &p.ErrorsPerMinute, &p.TransactionsPerMinute, &p.LogsPerMinute, &p.AllowedOrigins); err != nil {
 			return nil, err
 		}
 		projects[p.ID] = p
@@ -177,24 +181,35 @@ type OutcomeKey struct {
 	Category, Reason string
 }
 
-// Trace is what one envelope carried of a trace: transactions (from
-// transaction items or span v2 segments) and spans, already parsed.
-type Trace struct {
+// Items is what one envelope carried for the telemetry tables, already
+// parsed: transactions (from transaction items or span v2 segments), spans,
+// check-ins and logs. Events go apart, as Rows.
+type Items struct {
 	ProjectID    int64
 	ReceivedAt   time.Time
 	Transactions []*event.Transaction // their Spans are moved to Spans
 	Spans        []event.Span
 	GroupLimited bool // the project was at its span group limit when the keys were loaded
+	CheckIns     []CheckIn
+	Logs         []event.Log // their Timestamp already corrected like an event's
 }
 
-// Rows counts the rows a trace adds: buffer limits are in rows.
-func (t Trace) Rows() int { return len(t.Transactions) + len(t.Spans) }
+// CheckIn is a check-in with the time it is stored at.
+type CheckIn struct {
+	TS time.Time
+	*event.CheckIn
+}
+
+// Rows counts the rows the items add: buffer limits are in rows.
+func (t Items) Rows() int { return len(t.Transactions) + len(t.Spans) + len(t.CheckIns) + len(t.Logs) }
 
 // Result counts what a batch changed.
 type Result struct {
 	Inserted, NewIssues, Regressed int64
 	Transactions, Spans            int64
 	Repeats, GroupLimited          int64 // query_repeats rows written; spans moved to group 0
+	CheckIns, MonitorLimited       int64 // check-ins written; dropped over the monitor limit
+	Logs                           int64
 }
 
 var stagingColumns = []string{"ts", "received_at", "project_id", "event_id", "fingerprint", "fingerprint_parts",
@@ -203,7 +218,7 @@ var stagingColumns = []string{"ts", "received_at", "project_id", "event_id", "fi
 // Write stores a batch in one transaction (docs/architecture.md,
 // "Elaborazione nell'ingestion"): events through a staging table without
 // duplicates, the issues they belong to, the outbox, and client outcomes.
-func (s *Store) Write(ctx context.Context, rows []Row, traces []Trace, outcomes map[OutcomeKey]int64) (Result, error) {
+func (s *Store) Write(ctx context.Context, rows []Row, traces []Items, outcomes map[OutcomeKey]int64) (Result, error) {
 	var res Result
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if len(rows) > 0 {
@@ -213,6 +228,12 @@ func (s *Store) Write(ctx context.Context, rows []Row, traces []Trace, outcomes 
 		}
 		if len(traces) > 0 {
 			if err := writeTraces(ctx, tx, traces, &res); err != nil {
+				return err
+			}
+			if err := writeCheckIns(ctx, tx, traces, &res); err != nil {
+				return err
+			}
+			if err := writeLogs(ctx, tx, traces, &res); err != nil {
 				return err
 			}
 		}

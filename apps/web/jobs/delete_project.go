@@ -12,8 +12,8 @@ import (
 // telemetry and issues. Each step is idempotent, so a retry resumes where a
 // failed attempt stopped. Telemetry tables have no foreign key to projects,
 // so they are deleted here explicitly; issue_activity, issue_environments and
-// issue_history go with their issues, alert_rules and alert_deliveries with
-// the project.
+// issue_history go with their issues, alert_rules, alert_deliveries and
+// monitors (with monitor_activity) with the project.
 //
 // Deleting raw rows only invalidates the continuous aggregates: a refresh
 // recomputes the buckets inside its window (the last hours), while older
@@ -47,6 +47,8 @@ func (j DeleteProject) Handle(ctx context.Context) error {
 		`delete from spans where project_id = ?`,
 		`delete from span_groups where project_id = ?`,
 		`delete from query_repeats where project_id = ?`,
+		`delete from check_ins where project_id = ?`,
+		`delete from logs where project_id = ?`,
 	} {
 		if _, err := db.Exec(ctx, sql, j.ProjectID); err != nil {
 			return err

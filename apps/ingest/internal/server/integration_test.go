@@ -64,7 +64,7 @@ func integration(t *testing.T) (*pgxpool.Pool, string) {
 	t.Cleanup(admin.Close)
 	// Each test starts from empty tables.
 	_, err = admin.Exec(context.Background(), `truncate organizations, projects, project_keys, issues, issue_activity, events, client_outcomes,
-		transactions, spans, span_groups, query_repeats restart identity cascade`)
+		transactions, spans, span_groups, query_repeats, monitors, monitor_activity, check_ins, logs restart identity cascade`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,27 +210,27 @@ func TestIntegrationFixturesBecomeIssues(t *testing.T) {
 		t.Fatalf("%d events dropped", d)
 	}
 
-	// 6 Laravel events (the failing queue job adds one) and 2 Vue events; transactions, spans, logs, sessions and check-ins are not stored.
-	if n := query[int64](t, admin, `select count(*) from events where project_id = 1`); n != 6 {
-		t.Errorf("Laravel events: %d, want 6", n)
+	// 7 Laravel events (the failing queue job and the failing scheduled command add one each) and 2 Vue events.
+	if n := query[int64](t, admin, `select count(*) from events where project_id = 1`); n != 7 {
+		t.Errorf("Laravel events: %d, want 7", n)
 	}
 	if n := query[int64](t, admin, `select count(*) from events where project_id = 2`); n != 2 {
 		t.Errorf("Vue events: %d, want 2", n)
 	}
-	if n := query[int64](t, admin, `select count(*) from issues where project_id = 1`); n != 6 {
-		t.Errorf("Laravel issues: %d, want 6", n)
+	if n := query[int64](t, admin, `select count(*) from issues where project_id = 1`); n != 7 {
+		t.Errorf("Laravel issues: %d, want 7", n)
 	}
 	if n := query[int64](t, admin, `select count(*) from issues where project_id = 2`); n != 2 {
 		t.Errorf("Vue issues: %d, want 2", n)
 	}
-	if n := query[int64](t, admin, `select count(*) from issue_activity where kind = 'new'`); n != 8 {
-		t.Errorf("new issues in the outbox: %d, want 8", n)
+	if n := query[int64](t, admin, `select count(*) from issue_activity where kind = 'new'`); n != 9 {
+		t.Errorf("new issues in the outbox: %d, want 9", n)
 	}
 	if parts := query[string](t, admin, `select fingerprint_parts::text from issues where title like 'UnexpectedValueException%'`); parts != `["sandbox", "custom-fingerprint"]` {
 		t.Errorf("custom fingerprint parts: %s", parts)
 	}
-	if n := query[int64](t, admin, `select count(*) from events e join issues i using (project_id, fingerprint)`); n != 8 {
-		t.Errorf("events joined to their issue: %d, want 8", n)
+	if n := query[int64](t, admin, `select count(*) from events e join issues i using (project_id, fingerprint)`); n != 9 {
+		t.Errorf("events joined to their issue: %d, want 9", n)
 	}
 
 	// Client reports: before_send from Laravel, sample_rate from Vue.
@@ -244,14 +244,14 @@ func TestIntegrationFixturesBecomeIssues(t *testing.T) {
 	// SDK retries: the same envelopes again change nothing.
 	sendFixtures(t, h, "sentry.php.laravel", 1, keyA)
 	sendFixtures(t, h, "sentry.javascript.vue", 2, keyB)
-	if n := query[int64](t, admin, `select count(*) from events`); n != 8 {
-		t.Errorf("events after resending: %d, want 8", n)
+	if n := query[int64](t, admin, `select count(*) from events`); n != 9 {
+		t.Errorf("events after resending: %d, want 9", n)
 	}
-	if n := query[int64](t, admin, `select sum(times_seen) from issues`); n != 8 {
-		t.Errorf("times_seen after resending: %d, want 8", n)
+	if n := query[int64](t, admin, `select sum(times_seen) from issues`); n != 9 {
+		t.Errorf("times_seen after resending: %d, want 9", n)
 	}
-	if n := query[int64](t, admin, `select count(*) from issue_activity`); n != 8 {
-		t.Errorf("outbox after resending: %d, want 8", n)
+	if n := query[int64](t, admin, `select count(*) from issue_activity`); n != 9 {
+		t.Errorf("outbox after resending: %d, want 9", n)
 	}
 }
 
@@ -416,16 +416,23 @@ func TestIntegrationFreshSchemaHasHypertablesAndPolicies(t *testing.T) {
 			select proc_name || ' ' || hypertable_name || ' ' || coalesce(config->>'compress_after', config->>'drop_after', config->>'start_offset')
 			from timescaledb_information.jobs where hypertable_name is not null
 		) s`)
-	want := "client_outcomes 7 days, events 1 day compressed, " +
+	want := "check_ins 1 day compressed, client_outcomes 7 days, events 1 day compressed, logs 1 day compressed, " +
+		"policy_compression check_ins 1 day, " +
 		"policy_compression events 1 day, policy_compression issue_counts_1h 7 days, policy_compression issue_counts_1m 1 day, " +
+		"policy_compression job_stats_1d 7 days, policy_compression job_stats_1h 7 days, policy_compression job_stats_1m 1 day, " +
+		"policy_compression log_counts_1m 1 day, policy_compression logs 1 day, " +
 		"policy_compression query_repeats 1 day, " +
 		"policy_compression span_stats_1d 7 days, policy_compression span_stats_1h 7 days, policy_compression span_stats_1m 1 day, policy_compression spans 1 day, " +
 		"policy_compression transaction_stats_1d 7 days, policy_compression transaction_stats_1h 7 days, policy_compression transaction_stats_1m 1 day, policy_compression transactions 1 day, " +
 		"policy_refresh_continuous_aggregate issue_counts_1h 3 days, policy_refresh_continuous_aggregate issue_counts_1m 03:00:00, " +
+		"policy_refresh_continuous_aggregate job_stats_1d 3 days, policy_refresh_continuous_aggregate job_stats_1h 3 days, policy_refresh_continuous_aggregate job_stats_1m 03:00:00, " +
+		"policy_refresh_continuous_aggregate log_counts_1m 03:00:00, " +
 		"policy_refresh_continuous_aggregate span_stats_1d 3 days, policy_refresh_continuous_aggregate span_stats_1h 3 days, policy_refresh_continuous_aggregate span_stats_1m 03:00:00, " +
 		"policy_refresh_continuous_aggregate transaction_stats_1d 3 days, policy_refresh_continuous_aggregate transaction_stats_1h 3 days, policy_refresh_continuous_aggregate transaction_stats_1m 03:00:00, " +
-		"policy_retention client_outcomes 30 days, policy_retention events 30 days, " +
-		"policy_retention issue_counts_1h 395 days, policy_retention issue_counts_1m 30 days, policy_retention query_repeats 30 days, " +
+		"policy_retention check_ins 30 days, policy_retention client_outcomes 30 days, policy_retention events 30 days, " +
+		"policy_retention issue_counts_1h 395 days, policy_retention issue_counts_1m 30 days, " +
+		"policy_retention job_stats_1d 395 days, policy_retention job_stats_1h 395 days, policy_retention job_stats_1m 30 days, " +
+		"policy_retention log_counts_1m 30 days, policy_retention logs 30 days, policy_retention query_repeats 30 days, " +
 		"policy_retention span_stats_1d 395 days, policy_retention span_stats_1h 395 days, policy_retention span_stats_1m 30 days, policy_retention spans 7 days, " +
 		"policy_retention transaction_stats_1d 395 days, policy_retention transaction_stats_1h 395 days, policy_retention transaction_stats_1m 30 days, policy_retention transactions 30 days, " +
 		"query_repeats 1 day compressed, spans 1 day compressed, transactions 1 day compressed"
@@ -436,7 +443,7 @@ func TestIntegrationFreshSchemaHasHypertablesAndPolicies(t *testing.T) {
 		select count(*) from information_schema.columns
 		where table_schema = 'public' and data_type = 'timestamp without time zone'
 		  and table_name in ('users', 'organizations', 'organization_user', 'projects', 'project_keys',
-		                     'issues', 'issue_activity', 'events', 'client_outcomes')`); n != 0 {
+		                     'issues', 'issue_activity', 'events', 'client_outcomes', 'monitors', 'monitor_activity', 'check_ins', 'logs')`); n != 0 {
 		t.Errorf("%d application columns are timestamp without time zone", n)
 	}
 }

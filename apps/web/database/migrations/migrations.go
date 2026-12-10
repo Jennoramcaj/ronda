@@ -22,4 +22,10 @@ var All = []db.Migration{
 	{Name: "2026_12_13_100000_add_category_rate_limits", Run: addCategoryRateLimits},
 	{Name: "2026_12_13_100001_recreate_span_aggregates", Run: recreateSpanAggregates, NoTransaction: true},
 	{Name: "2026_12_13_100002_add_event_transaction", Run: addEventTransaction},
+	{Name: "2026_12_14_100000_add_job_columns", Run: addJobColumns},
+	{Name: "2026_12_14_100001_add_job_aggregates", Run: addJobAggregates, NoTransaction: true},
+	{Name: "2026_12_14_100002_add_monitor_tables", Run: addMonitorTables},
+	{Name: "2026_12_14_100003_add_logs", Run: addLogs},
+	{Name: "2026_12_14_100004_add_log_aggregates", Run: addLogAggregates, NoTransaction: true},
+	{Name: "2026_12_14_100005_add_monitor_alert_triggers", Run: addMonitorAlertTriggers},
 }

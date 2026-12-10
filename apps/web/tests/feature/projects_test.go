@@ -145,6 +145,10 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 			`insert into span_groups (project_id, group_hash, op, description, first_seen) values (?, 3, 'db', 'select ?', now())`,
 			`insert into query_repeats (ts, project_id, segment_op, segment_name, trace_id, segment_id, group_hash, repeats, total_duration_ms, sample_rate)
 			 values (now(), ?, 'http.server', '/', gen_random_uuid(), 1, 3, 6, 30, 1)`,
+			`insert into monitors (project_id, slug) values (?, 'nightly')`,
+			`insert into monitor_activity (monitor_id, kind, state, previous_state) select id, 'monitor_missed', 'missed', 'ok' from monitors where project_id = ?`,
+			`insert into check_ins (ts, project_id, monitor_id, check_in_id, status) select now(), project_id, id, gen_random_uuid(), 'ok' from monitors where project_id = ?`,
+			`insert into logs (id, ts, project_id, level, body) values (gen_random_uuid(), now(), ?, 'info', 'hello')`,
 		} {
 			if _, err := db.Exec(ctx, sql, p.ID); err != nil {
 				t.Fatal(err)
@@ -172,6 +176,7 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 	client.Attempt(jobs.DeleteProject{ProjectID: doomed.ID}).AssertSucceeded()
 
 	for _, table := range []string{"events", "client_outcomes", "issues", "transactions", "spans", "span_groups", "query_repeats",
+		"monitors", "check_ins", "logs",
 		"aggregates.transaction_stats_1m", "aggregates.span_stats_1m", "aggregates.issue_counts_1m", materialization(t, client, "transaction_stats_1h")} {
 		client.AssertDatabaseMissing(table, db.Values{"project_id": doomed.ID})
 		client.AssertDatabaseHas(table, db.Values{"project_id": kept.ID})
@@ -179,6 +184,7 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 	// Children of issues go with them, through their foreign keys.
 	client.AssertDatabaseCount("issue_environments", 1)
 	client.AssertDatabaseCount("issue_history", 1)
+	client.AssertDatabaseCount("monitor_activity", 1)
 	client.AssertDatabaseMissing("projects", db.Values{"id": doomed.ID})
 	client.Attempt(jobs.DeleteProject{ProjectID: doomed.ID}).AssertSucceeded()
 }

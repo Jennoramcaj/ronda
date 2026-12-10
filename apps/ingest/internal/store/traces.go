@@ -16,7 +16,8 @@ const GroupLimitDescription = "(group limit reached)"
 const GroupLimitReason = "span_group_limit"
 
 var transactionColumns = []string{"ts", "received_at", "project_id", "environment", "release", "trace_id", "segment_id",
-	"name", "source", "op", "status", "http_method", "http_status", "duration_ms", "sample_rate", "spans_dropped", "user", "payload"}
+	"name", "source", "op", "status", "http_method", "http_status", "duration_ms", "sample_rate", "spans_dropped", "user", "payload",
+	"message_id", "retry_count", "queue", "queue_latency_ms"}
 
 var repeatColumns = []string{"ts", "project_id", "environment", "segment_op", "segment_name", "trace_id", "segment_id",
 	"group_hash", "repeats", "total_duration_ms", "sample_rate"}
@@ -33,12 +34,13 @@ var spanColumns = []string{"ts", "project_id", "environment", "trace_id", "segme
 // limit, spans of groups not stored yet go to group 0 and are counted in
 // client_outcomes, and their query repeats are dropped. Query repeats are
 // keyed by (segment_id, group_hash, ts), so a resent transaction adds none.
-func writeTraces(ctx context.Context, tx pgx.Tx, traces []Trace, res *Result) error {
+func writeTraces(ctx context.Context, tx pgx.Tx, traces []Items, res *Result) error {
 	_, err := tx.Exec(ctx, `
 		create temp table transaction_staging (
 			ts timestamptz, received_at timestamptz, project_id bigint, environment text, release text, trace_id uuid,
 			segment_id bigint, name text, source text, op text, status text, http_method text, http_status smallint,
-			duration_ms double precision, sample_rate double precision, spans_dropped integer, "user" jsonb, payload jsonb
+			duration_ms double precision, sample_rate double precision, spans_dropped integer, "user" jsonb, payload jsonb,
+			message_id text, retry_count integer, queue text, queue_latency_ms double precision
 		) on commit drop;
 		create temp table span_staging (
 			ts timestamptz, project_id bigint, environment text, trace_id uuid, segment_id bigint, span_id bigint,
@@ -62,9 +64,20 @@ func writeTraces(ctx context.Context, tx pgx.Tx, traces []Trace, res *Result) er
 			limited[t.ProjectID] = t.ReceivedAt
 		}
 		for _, x := range t.Transactions {
+			var messageID, retry, queue, latency any
+			if j := x.Job; j != nil {
+				messageID, queue = nullable(j.MessageID), nullable(j.Queue)
+				if j.RetryCount != nil {
+					retry = *j.RetryCount
+				}
+				if j.LatencyMS != nil {
+					latency = *j.LatencyMS
+				}
+			}
 			txRows = append(txRows, []any{x.Start, t.ReceivedAt, t.ProjectID, nullable(x.Environment), nullable(x.Release),
 				x.TraceID, int64(x.SegmentID), x.Name, nullable(x.Source), x.Op, nullable(x.Status), nullable(x.HTTPMethod),
-				nullableInt(x.HTTPStatus), x.DurationMS, x.SampleRate, x.SpansDropped, nullableJSON(x.User), json.RawMessage(x.Payload)})
+				nullableInt(x.HTTPStatus), x.DurationMS, x.SampleRate, x.SpansDropped, nullableJSON(x.User), json.RawMessage(x.Payload),
+				messageID, retry, queue, latency})
 			for _, r := range x.Repeats {
 				repeatRows = append(repeatRows, []any{x.Start, t.ProjectID, nullable(x.Environment), x.Op, x.SegmentName(), x.TraceID,
 					int64(x.SegmentID), r.GroupHash, r.Count, r.TotalDurationMS, x.SampleRate})

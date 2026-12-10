@@ -60,7 +60,7 @@ type memWriter struct {
 	err  error
 }
 
-func (m *memWriter) Write(_ context.Context, rows []store.Row, _ []store.Trace, out map[store.OutcomeKey]int64) (store.Result, error) {
+func (m *memWriter) Write(_ context.Context, rows []store.Row, _ []store.Items, out map[store.OutcomeKey]int64) (store.Result, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.err != nil {

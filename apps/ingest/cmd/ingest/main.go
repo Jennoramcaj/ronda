@@ -3,6 +3,10 @@
 package main
 
 import (
+	// Check-ins name the time zone of their monitor, and the distroless image
+	// has no zoneinfo: the database is in the binary.
+	_ "time/tzdata"
+
 	"context"
 	"errors"
 	"fmt"

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Limits bound what Parse accepts. Both values must be positive: zero
@@ -26,6 +27,7 @@ type Envelope struct {
 
 type Header struct {
 	EventID string `json:"event_id"`
+	SentAt  string `json:"sent_at"`
 	SDK     struct {
 		Name    string `json:"name"`
 		Version string `json:"version"`
@@ -36,6 +38,15 @@ type Header struct {
 		SampleRate json.RawMessage `json:"sample_rate"`
 	} `json:"trace"`
 	Raw json.RawMessage `json:"-"`
+}
+
+// SentTime is sent_at, when the SDK sent the envelope, or the zero time.
+func (h Header) SentTime() time.Time {
+	t, err := time.Parse(time.RFC3339Nano, h.SentAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.UTC()
 }
 
 // SampleRate is trace.sample_rate as text, "" when absent.

@@ -26,6 +26,8 @@ COUNTS="select (select count(*) from events) || ' events, ' || (select count(*) 
   || (select count(*) from client_outcomes) || ' outcomes, ' || (select count(*) from transactions) || ' transactions, '
   || (select count(*) from spans) || ' spans, ' || (select count(*) from span_groups) || ' span groups, '
   || (select count(*) from query_repeats) || ' query repeats, '
+  || (select count(*) from monitors) || ' monitors, ' || (select count(*) from check_ins) || ' check-ins, '
+  || (select count(*) from logs) || ' logs, ' || (select count(*) from aggregates.job_stats_1h) || ' hourly job stats, '
   || (select count(*) from aggregates.transaction_stats_1h) || ' hourly transaction stats, '
   || (select count(*) from aggregates.span_stats_1h) || ' hourly span stats'"
 HYPERTABLES="select string_agg(hypertable_name || ':' || compression_enabled, ',' order by hypertable_name)
@@ -59,13 +61,14 @@ for check in COUNTS HYPERTABLES COMPRESSED POLICIES GRANTS; do
 	[ "$before" = "$after" ] || fail "$check differs: $before / $after"
 	echo "    $check: $after"
 done
-[ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "client_outcomes,events,query_repeats,spans,transactions" ] \
+[ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "check_ins,client_outcomes,events,logs,query_repeats,spans,transactions" ] \
 	|| fail "hypertables missing"
-# Compression and retention: events, transactions, spans, query_repeats and the 8 aggregates; retention of client_outcomes.
-[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 25 ] \
+# Compression and retention: events, transactions, spans, query_repeats, check_ins, logs and the 12
+# aggregates; retention of client_outcomes.
+[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 37 ] \
 	|| fail "compression and retention policies missing"
-[ "$(value $TARGET "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'")" = 8 ] \
-	&& [ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name = 'policy_refresh_continuous_aggregate' and scheduled")" = 8 ] \
+[ "$(value $TARGET "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'")" = 12 ] \
+	&& [ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name = 'policy_refresh_continuous_aggregate' and scheduled")" = 12 ] \
 	|| fail "continuous aggregates or their refresh policies missing"
 [ "$(value $TARGET "select rolcanlogin and has_database_privilege('ronda_ingest', current_database(), 'CONNECT, TEMPORARY') from pg_roles where rolname = 'ronda_ingest'")" = t ] \
 	|| fail "ronda_ingest can't log in to $TARGET"
@@ -102,5 +105,15 @@ after=$(value $TARGET "select count(*) from transactions")
 	&& [ "$(value $TARGET "select count(*) from query_repeats where project_id = $PROJECT")" -gt 0 ] \
 	|| fail "transactions $before -> $after, or no span joins its group, or no N+1 row"
 echo "    transactions $before -> $after"
+for f in scheduler-check_in-in_progress log-structured-log; do
+	curl -sf -o /dev/null -X POST --data-binary @fixtures/envelopes/sentry.php.laravel/4.31.0/$f.envelope \
+		"http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused $f"
+done
+sleep 2
+[ "$(value $TARGET "select count(*) from monitors where project_id = $PROJECT and slug = 'sandbox-heartbeat'")" = 1 ] \
+	&& [ "$(value $TARGET "select count(*) from check_ins where project_id = $PROJECT")" -gt 0 ] \
+	&& [ "$(value $TARGET "select count(*) from logs where project_id = $PROJECT")" -ge 3 ] \
+	|| fail "no monitor, check-in or logs"
+echo "    monitor, check-in and logs written"
 
 echo "OK: $TARGET is a working copy of $SOURCE"
