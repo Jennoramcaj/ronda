@@ -34,6 +34,47 @@ type Transaction struct {
 	Spans        []Span
 	SpansDropped int
 	Repeats      []Repeat // queries repeated in this transaction, only from a transaction item
+	Job          *Job     // the queue job of a queue.process transaction
+}
+
+// Job is what a queue.process transaction says of its job: one transaction
+// is one attempt (docs/architecture.md, "Job, monitor e log").
+type Job struct {
+	MessageID  string   // the same in every attempt
+	RetryCount *int     // 0 on the first attempt; nil when the SDK sent none
+	Queue      string   // "" when absent
+	LatencyMS  *float64 // from publishing to this attempt; nil when absent
+}
+
+// JobOp is the op of the transactions of queue jobs.
+const JobOp = "queue.process"
+
+// jobOf reads the messaging attributes of a queue.process transaction, from
+// contexts.trace.data or the segment's attributes.
+func jobOf(op string, get func(string) any) *Job {
+	if op != JobOp {
+		return nil
+	}
+	j := &Job{
+		MessageID: limit(strings.TrimSpace(cleanString(scalarText(get("messaging.message.id")), 1<<10)), 100),
+		Queue:     limit(cleanString(str(get("messaging.destination.name")), 1<<10), 200),
+	}
+	if n, ok := wholeNumber(get("messaging.message.retry.count")); ok && n <= 1e6 {
+		j.RetryCount = &n
+	}
+	if secs, ok := number(get("messaging.message.receive.latency")); ok && secs >= 0 && secs < 1e7 {
+		ms := secs * 1000
+		j.LatencyMS = &ms
+	}
+	return j
+}
+
+// scalarText reads a string or a number as text.
+func scalarText(v any) string {
+	if n, ok := v.(json.Number); ok {
+		return string(n)
+	}
+	return str(v)
 }
 
 // Repeat is a query group run more than once by one transaction: the N+1
@@ -135,6 +176,7 @@ func ParseTransaction(payload []byte, dscSampleRate string, lim Limits) (*Transa
 	if u, ok := m["user"].(map[string]any); ok && len(u) > 0 {
 		t.User, _ = json.Marshal(u)
 	}
+	t.Job = jobOf(t.Op, func(k string) any { return data[k] })
 
 	t.Spans, t.SpansDropped = transactionSpans(rawSpans, t, lim)
 	t.Repeats = repeats(t.Spans)

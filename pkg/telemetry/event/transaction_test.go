@@ -379,3 +379,63 @@ func TestEventsCarryTheirTraceID(t *testing.T) {
 		t.Error("no event with a trace id")
 	}
 }
+
+func TestFixtureJobs(t *testing.T) {
+	tests := []struct {
+		fixture string
+		retry   int
+		status  string
+	}{
+		{"queue-job-transaction-queue.process.envelope", 0, "ok"},
+		{"queue-job-released-transaction-queue.process-retry0.envelope", 0, "ok"},
+		{"queue-job-released-transaction-queue.process-retry1.envelope", 1, "ok"},
+		{"queue-job-failed-transaction-queue.process-retry0.envelope", 0, "internal_error"},
+		{"queue-job-failed-transaction-queue.process-retry1.envelope", 1, "internal_error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fixture, func(t *testing.T) {
+			tx, err := ParseTransaction(fixtureItem1(t, "transaction", tt.fixture).payload, "", Limits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := tx.Job
+			if j == nil || len(j.MessageID) != 36 || j.RetryCount == nil || *j.RetryCount != tt.retry || j.Queue != "default" ||
+				j.LatencyMS == nil || *j.LatencyMS <= 0 || *j.LatencyMS > 60_000 || tx.Status != tt.status {
+				t.Fatalf("job = %+v, status %q", j, tx.Status)
+			}
+		})
+	}
+	first := fixtureItem1(t, "transaction", "queue-job-failed-transaction-queue.process-retry0.envelope")
+	second := fixtureItem1(t, "transaction", "queue-job-failed-transaction-queue.process-retry1.envelope")
+	a, _ := ParseTransaction(first.payload, "", Limits{})
+	b, _ := ParseTransaction(second.payload, "", Limits{})
+	if a.Job.MessageID != b.Job.MessageID {
+		t.Errorf("attempts of one job have message ids %q and %q", a.Job.MessageID, b.Job.MessageID)
+	}
+
+	request, _ := ParseTransaction(fixtureItem1(t, "transaction", "queue-job-transaction-http.server.envelope").payload, "", Limits{})
+	if request.Job != nil {
+		t.Errorf("an http.server transaction has a job: %+v", request.Job)
+	}
+}
+
+func TestJobFields(t *testing.T) {
+	tx := func(data string) *Job {
+		t.Helper()
+		x, err := ParseTransaction([]byte(`{"timestamp":1796816768,"transaction":"J","contexts":{"trace":{"trace_id":"551a2d277976493292612be7aaaef7a2",`+
+			`"span_id":"b742618269424ef0","op":"queue.process","data":{`+data+`}}}}`), "", Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x.Job
+	}
+	if j := tx(``); j == nil || j.MessageID != "" || j.RetryCount != nil || j.LatencyMS != nil {
+		t.Errorf("empty job = %+v", j)
+	}
+	if j := tx(`"messaging.message.id":42,"messaging.message.retry.count":"3","messaging.message.receive.latency":0.5`); j.MessageID != "42" || *j.RetryCount != 3 || *j.LatencyMS != 500 {
+		t.Errorf("job = %+v", j)
+	}
+	if j := tx(`"messaging.message.id":"` + strings.Repeat("m", 500) + `","messaging.message.retry.count":-1,"messaging.message.receive.latency":-2`); len(j.MessageID) != 100 || j.RetryCount != nil || j.LatencyMS != nil {
+		t.Errorf("job = %+v", j)
+	}
+}

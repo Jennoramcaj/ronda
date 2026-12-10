@@ -112,6 +112,7 @@ func segment(m, attrs map[string]any, dscSampleRate string) (*Transaction, bool)
 	if t.Source == "url" {
 		t.Name = normalize.URL(t.Name)
 	}
+	t.Job = jobOf(t.Op, func(k string) any { return attr(attrs, k) })
 	user := map[string]any{}
 	for _, k := range []string{"id", "email", "username", "ip_address"} {
 		if v := attr(attrs, "user."+k); v != nil {
