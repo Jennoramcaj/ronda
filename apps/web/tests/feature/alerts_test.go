@@ -1,6 +1,7 @@
 package feature_test
 
 import (
+	"slices"
 	"testing"
 
 	"go.laravel.com/db"
@@ -44,7 +45,7 @@ func TestNewOrganizationsAndProjectsGetDefaultAlerts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rule.Name != "New issues and regressions" || !rule.Enabled || len(rule.Triggers) != 2 || len(rule.Environments) != 0 {
+	if rule.Name != "New issues and regressions" || !rule.Enabled || !slices.Equal(rule.Triggers, models.TextArray{"new", "regressed", "monitor_missed", "monitor_failed"}) || len(rule.Environments) != 0 {
 		t.Errorf("rule = %+v", rule)
 	}
 	client.AssertDatabaseHas("alert_rule_channel", db.Values{"alert_rule_id": rule.ID, "alert_channel_id": channel.ID})

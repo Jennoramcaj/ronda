@@ -68,13 +68,16 @@ type AlertRule struct {
 	UpdatedAt    time.Time `json:"-"`
 }
 
-// Triggers of a rule: the kinds of issue_activity.
+// Triggers of a rule: the kinds of issue_activity and of monitor_activity.
 const (
-	TriggerNew       = "new"
-	TriggerRegressed = "regressed"
+	TriggerNew              = "new"
+	TriggerRegressed        = "regressed"
+	TriggerMonitorMissed    = "monitor_missed"
+	TriggerMonitorFailed    = "monitor_failed"
+	TriggerMonitorRecovered = "monitor_recovered"
 )
 
-var Triggers = []string{TriggerNew, TriggerRegressed}
+var Triggers = []string{TriggerNew, TriggerRegressed, TriggerMonitorMissed, TriggerMonitorFailed, TriggerMonitorRecovered}
 
 // AlertDelivery is one message to one channel: queued, retried, then sent
 // or failed. It is the alert queue and its log at once.
@@ -110,6 +113,24 @@ type AlertPayload struct {
 	Issues       []AlertIssue      `json:"issues"`
 	New          int               `json:"new"`
 	Regressed    int               `json:"regressed"`
+	// A delivery about monitors has no issues: monitors and issues alert apart.
+	Monitors  []AlertMonitor `json:"monitors,omitempty"`
+	Missed    int            `json:"missed,omitempty"`
+	Failed    int            `json:"failed,omitempty"`
+	Recovered int            `json:"recovered,omitempty"`
+}
+
+// AlertMonitor is a monitor's change of state as it was when queued. The
+// slug comes from an SDK, so every format escapes it like an issue title.
+type AlertMonitor struct {
+	ID             int64      `json:"id"`
+	Kind           string     `json:"kind"`
+	Slug           string     `json:"slug"`
+	Environment    string     `json:"environment"`
+	State          string     `json:"state"`
+	LastCheckinAt  *time.Time `json:"last_checkin_at"`
+	LastStatus     string     `json:"last_status"`
+	NextExpectedAt *time.Time `json:"next_expected_at"`
 }
 
 type AlertOrganization struct {

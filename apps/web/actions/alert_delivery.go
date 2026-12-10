@@ -148,6 +148,8 @@ type alertMessage struct {
 	New          int
 	Regressed    int
 	Issues       []alertLine
+	Monitors     []models.AlertMonitor
+	Changes      int // monitors that changed, the listed and the others
 }
 
 type alertLine struct {
@@ -163,6 +165,10 @@ func buildMessage(ctx context.Context, channel *models.AlertChannel, d *models.A
 	m := alertMessage{
 		Test: d.Test, Channel: channel.Name, Organization: p.Organization.Name,
 		Headline: mails.AlertHeadline(p.New, p.Regressed), New: p.New, Regressed: p.Regressed,
+		Monitors: p.Monitors, Changes: p.Missed + p.Failed + p.Recovered,
+	}
+	if m.Changes > 0 {
+		m.Headline = mails.MonitorHeadline(p.Missed, p.Failed, p.Recovered)
 	}
 	if d.Test || p.Project == nil {
 		org, err := model.Find[models.Organization](ctx, channel.OrganizationID)
@@ -190,7 +196,9 @@ func buildMessage(ctx context.Context, channel *models.AlertChannel, d *models.A
 
 func (m alertMessage) summary() bool { return m.New+m.Regressed > SummaryOver }
 
-func (m alertMessage) more() int { return max(m.New+m.Regressed-len(m.Issues), 0) }
+func (m alertMessage) more() int {
+	return max(m.New+m.Regressed-len(m.Issues), 0) + max(m.Changes-len(m.Monitors), 0)
+}
 
 // subject names only the project and counts: titles come from SDKs and
 // never enter a header.
@@ -228,6 +236,12 @@ func sendEmail(ctx context.Context, channel *models.AlertChannel, m alertMessage
 		mailable.Issues = append(mailable.Issues, mails.AlertLine{
 			Kind: l.Kind, Title: l.Title, Culprit: l.Culprit, Level: l.Level, TimesSeen: l.TimesSeen,
 			Environments: environmentsText(l.Environments), URL: l.URL,
+		})
+	}
+	for _, mon := range m.Monitors {
+		mailable.Monitors = append(mailable.Monitors, mails.AlertMonitorLine{
+			Change: monitorChange(mon), Slug: mon.Slug, Environment: environmentsText([]string{mon.Environment}),
+			LastCheckin: checkinText(mon), NextExpected: timeText(mon.NextExpectedAt),
 		})
 	}
 	for _, user := range recipients {
@@ -317,10 +331,21 @@ func webhookBody(format models.WebhookFormat, m alertMessage) ([]byte, error) {
 	if m.Test {
 		event = "test"
 	}
-	return json.Marshal(map[string]any{
+	body := map[string]any{
 		"event": event, "organization": m.Organization, "project": m.Project, "url": m.ProjectURL,
 		"new": m.New, "regressed": m.Regressed, "issues": issues,
-	})
+	}
+	if len(m.Monitors) > 0 {
+		monitors := make([]map[string]any, 0, len(m.Monitors))
+		for _, mon := range m.Monitors {
+			monitors = append(monitors, map[string]any{
+				"kind": mon.Kind, "slug": mon.Slug, "environment": mon.Environment, "state": mon.State,
+				"last_checkin_at": mon.LastCheckinAt, "last_status": mon.LastStatus, "next_expected_at": mon.NextExpectedAt,
+			})
+		}
+		body["event"], body["monitors"], body["issues"] = "monitor_alert", monitors, nil
+	}
+	return json.Marshal(body)
 }
 
 // plainText is the message as lines of text, every value from an SDK passed
@@ -331,6 +356,11 @@ func plainText(m alertMessage, escape func(string) string) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s in %s / %s\n", escape(m.Headline), escape(m.Organization), escape(m.Project))
+	for _, mon := range m.Monitors {
+		fmt.Fprintf(&b, "• %s: %s in %s. Last check-in: %s. Next run expected: %s. %s\n", monitorChange(mon),
+			escape(truncate(mon.Slug, 200)), escape(environmentsText([]string{mon.Environment})), checkinText(mon),
+			timeText(mon.NextExpectedAt), m.ProjectURL)
+	}
 	for _, l := range m.Issues {
 		kind := "New"
 		if l.Kind == models.TriggerRegressed {
@@ -350,6 +380,34 @@ func plainText(m alertMessage, escape func(string) string) string {
 		fmt.Fprintf(&b, "And %d more: %s\n", more, m.ProjectURL)
 	}
 	return b.String()
+}
+
+// monitorChange says what happened to a monitor: missed, failed, timed out, recovered.
+func monitorChange(m models.AlertMonitor) string {
+	switch {
+	case m.Kind == models.TriggerMonitorMissed:
+		return "Missed"
+	case m.Kind == models.TriggerMonitorFailed && m.State == models.MonitorTimeout:
+		return "Timed out"
+	case m.Kind == models.TriggerMonitorFailed:
+		return "Failed"
+	}
+	return "Recovered"
+}
+
+// checkinText is a monitor's last check-in: when, and its status.
+func checkinText(m models.AlertMonitor) string {
+	if m.LastCheckinAt == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%s (%s)", timeText(m.LastCheckinAt), strings.ReplaceAll(m.LastStatus, "_", " "))
+}
+
+func timeText(t *time.Time) string {
+	if t == nil {
+		return "not scheduled"
+	}
+	return t.UTC().Format("2006-01-02 15:04 UTC")
 }
 
 // slackEscape neutralizes Slack's control sequences (<!here>, <@U1>, links)

@@ -9,6 +9,14 @@ import Dialog from '@/components/Dialog.vue';
 import RuleForm, { type Rule } from '@/components/RuleForm.vue';
 import { environmentLabel } from '@/types/issues';
 
+const triggerLabels: Record<string, string> = {
+    new: 'new issue',
+    regressed: 'regression',
+    monitor_missed: 'missed monitor',
+    monitor_failed: 'failed monitor',
+    monitor_recovered: 'recovered monitor',
+};
+
 const props = defineProps<{
     project: { name: string; slug: string };
     rules: Rule[];
@@ -59,7 +67,7 @@ function remove(rule: Rule) {
         <div class="flex flex-wrap items-start justify-between gap-4 text-sm">
             <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
                 <dt class="text-muted-foreground">When</dt>
-                <dd>{{ rule.triggers.map((t) => (t === 'new' ? 'new issue' : 'regression')).join(', ') }}</dd>
+                <dd>{{ rule.triggers.map((t) => triggerLabels[t] ?? t).join(', ') }}</dd>
                 <dt class="text-muted-foreground">Environments</dt>
                 <dd>{{ rule.environments.length ? rule.environments.map(environmentLabel).join(', ') : 'All' }}</dd>
                 <dt class="text-muted-foreground">Send to</dt>

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"time"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -70,53 +71,19 @@ func ProcessOutbox(ctx context.Context, limit int) (int, error) {
 		for _, l := range lines {
 			projectIDs = append(projectIDs, l.ProjectID)
 		}
-		projectIDs = slices.Compact(slices.Sorted(slices.Values(projectIDs)))
-		targets, err := db.Select[ruleTarget](ctx, `
-			select r.project_id, r.triggers, r.environments, c.id as channel_id
-			from alert_rules r
-			join projects p on p.id = r.project_id and p.deletion_requested_at is null
-			join alert_rule_channel rc on rc.alert_rule_id = r.id
-			join alert_channels c on c.id = rc.alert_channel_id and c.organization_id = p.organization_id
-			where r.enabled and r.project_id in (?)`, db.In(projectIDs))
-		if err != nil {
-			return 0, err
-		}
-		projects, err := db.Select[alertProject](ctx, `
-			select p.id, p.name, p.slug, o.name as org_name, o.slug as org_slug
-			from projects p join organizations o on o.id = p.organization_id where p.id in (?)`, db.In(projectIDs))
+		targets, projects, err := rulesOf(ctx, projectIDs)
 		if err != nil {
 			return 0, err
 		}
 
-		type key struct{ channel, project int64 }
-		payloads := map[key]*models.AlertPayload{}
-		var order []key
+		deliveries := newDeliveries(projects)
 		for _, l := range lines {
-			for _, channel := range matchingChannels(targets, l) {
-				k := key{channel, l.ProjectID}
-				p, ok := payloads[k]
-				if !ok {
-					p = newPayload(projects, l.ProjectID)
-					payloads[k] = p
-					order = append(order, k)
-				}
-				addIssue(p, l)
+			for _, channel := range matchingChannels(targets, l.ProjectID, l.Kind, l.Environments) {
+				addIssue(deliveries.payload(channel, l.ProjectID), l)
 			}
 		}
-
-		now := date.Now(ctx)
-		for _, k := range order {
-			projectID := k.project
-			delivery := models.AlertDelivery{
-				ChannelID:     &k.channel,
-				ProjectID:     &projectID,
-				Payload:       db.JSON[models.AlertPayload]{V: *payloads[k]},
-				Status:        models.DeliveryPending,
-				NextAttemptAt: now,
-			}
-			if err := model.Create(ctx, &delivery); err != nil {
-				return 0, err
-			}
+		if err := deliveries.create(ctx); err != nil {
+			return 0, err
 		}
 
 		ids := make([]int64, len(lines))
@@ -128,15 +95,136 @@ func ProcessOutbox(ctx context.Context, limit int) (int, error) {
 	})
 }
 
-// matchingChannels are the channels of the rules a line passes: its kind is
-// a trigger, and the rule has no environments or shares one with the line.
-func matchingChannels(targets []ruleTarget, l outboxLine) []int64 {
+// ClaimMonitorOutboxSQL takes monitor_activity lines that no other worker
+// holds, with their monitor.
+const ClaimMonitorOutboxSQL = `
+	select a.id, a.kind, a.state, a.last_checkin_at, a.last_status, a.next_expected_at,
+		m.id as monitor_id, m.project_id, m.environment, m.slug
+	from monitor_activity a join monitors m on m.id = a.monitor_id
+	order by a.id
+	limit ?
+	for update of a skip locked`
+
+type monitorLine struct {
+	ID             int64      `db:"id"`
+	Kind           string     `db:"kind"`
+	State          string     `db:"state"`
+	LastCheckinAt  *time.Time `db:"last_checkin_at"`
+	LastStatus     *string    `db:"last_status"`
+	NextExpectedAt *time.Time `db:"next_expected_at"`
+	MonitorID      int64      `db:"monitor_id"`
+	ProjectID      int64      `db:"project_id"`
+	Environment    string     `db:"environment"`
+	Slug           string     `db:"slug"`
+}
+
+// ProcessMonitorOutbox turns monitor_activity into alert deliveries like
+// ProcessOutbox does with issues: the monitors of one tick, channel and
+// project are one delivery, apart from the issues'.
+func ProcessMonitorOutbox(ctx context.Context, limit int) (int, error) {
+	return db.TransactionValue(ctx, func(ctx context.Context) (int, error) {
+		lines, err := db.Select[monitorLine](ctx, ClaimMonitorOutboxSQL, limit)
+		if err != nil || len(lines) == 0 {
+			return 0, err
+		}
+		projectIDs := make([]int64, 0, len(lines))
+		for _, l := range lines {
+			projectIDs = append(projectIDs, l.ProjectID)
+		}
+		targets, projects, err := rulesOf(ctx, projectIDs)
+		if err != nil {
+			return 0, err
+		}
+
+		deliveries := newDeliveries(projects)
+		for _, l := range lines {
+			for _, channel := range matchingChannels(targets, l.ProjectID, l.Kind, []string{l.Environment}) {
+				addMonitor(deliveries.payload(channel, l.ProjectID), l)
+			}
+		}
+		if err := deliveries.create(ctx); err != nil {
+			return 0, err
+		}
+
+		ids := make([]int64, len(lines))
+		for i, l := range lines {
+			ids[i] = l.ID
+		}
+		_, err = db.Exec(ctx, `delete from monitor_activity where id in (?)`, db.In(ids))
+		return len(lines), err
+	})
+}
+
+// rulesOf reads the enabled rules of projects with their channels, and the
+// projects with their organizations.
+func rulesOf(ctx context.Context, projectIDs []int64) ([]ruleTarget, []alertProject, error) {
+	projectIDs = slices.Compact(slices.Sorted(slices.Values(projectIDs)))
+	targets, err := db.Select[ruleTarget](ctx, `
+		select r.project_id, r.triggers, r.environments, c.id as channel_id
+		from alert_rules r
+		join projects p on p.id = r.project_id and p.deletion_requested_at is null
+		join alert_rule_channel rc on rc.alert_rule_id = r.id
+		join alert_channels c on c.id = rc.alert_channel_id and c.organization_id = p.organization_id
+		where r.enabled and r.project_id in (?)`, db.In(projectIDs))
+	if err != nil {
+		return nil, nil, err
+	}
+	projects, err := db.Select[alertProject](ctx, `
+		select p.id, p.name, p.slug, o.name as org_name, o.slug as org_slug
+		from projects p join organizations o on o.id = p.organization_id where p.id in (?)`, db.In(projectIDs))
+	return targets, projects, err
+}
+
+// deliveries gathers the payloads of one tick, one per channel and project,
+// in the order they were first needed.
+type deliveries struct {
+	projects []alertProject
+	payloads map[[2]int64]*models.AlertPayload
+	order    [][2]int64
+}
+
+func newDeliveries(projects []alertProject) *deliveries {
+	return &deliveries{projects: projects, payloads: map[[2]int64]*models.AlertPayload{}}
+}
+
+func (d *deliveries) payload(channel, project int64) *models.AlertPayload {
+	k := [2]int64{channel, project}
+	p, ok := d.payloads[k]
+	if !ok {
+		p = newPayload(d.projects, project)
+		d.payloads[k] = p
+		d.order = append(d.order, k)
+	}
+	return p
+}
+
+func (d *deliveries) create(ctx context.Context) error {
+	now := date.Now(ctx)
+	for _, k := range d.order {
+		channel, project := k[0], k[1]
+		delivery := models.AlertDelivery{
+			ChannelID:     &channel,
+			ProjectID:     &project,
+			Payload:       db.JSON[models.AlertPayload]{V: *d.payloads[k]},
+			Status:        models.DeliveryPending,
+			NextAttemptAt: now,
+		}
+		if err := model.Create(ctx, &delivery); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// matchingChannels are the channels of the rules an activity passes: its
+// kind is a trigger, and the rule has no environments or shares one with it.
+func matchingChannels(targets []ruleTarget, projectID int64, kind string, environments []string) []int64 {
 	var channels []int64
 	for _, t := range targets {
-		if t.ProjectID != l.ProjectID || !slices.Contains(t.Triggers, l.Kind) {
+		if t.ProjectID != projectID || !slices.Contains(t.Triggers, kind) {
 			continue
 		}
-		if len(t.Environments) > 0 && !slices.ContainsFunc(l.Environments, func(e string) bool { return slices.Contains(t.Environments, e) }) {
+		if len(t.Environments) > 0 && !slices.ContainsFunc(environments, func(e string) bool { return slices.Contains(t.Environments, e) }) {
 			continue
 		}
 		if !slices.Contains(channels, t.ChannelID) {
@@ -144,6 +232,30 @@ func matchingChannels(targets []ruleTarget, l outboxLine) []int64 {
 		}
 	}
 	return channels
+}
+
+// addMonitor counts a monitor's change in its delivery and keeps the first
+// ones, in the order they happened.
+func addMonitor(p *models.AlertPayload, l monitorLine) {
+	switch l.Kind {
+	case models.TriggerMonitorMissed:
+		p.Missed++
+	case models.TriggerMonitorFailed:
+		p.Failed++
+	default:
+		p.Recovered++
+	}
+	if len(p.Monitors) == AlertIssueLimit {
+		return
+	}
+	status := ""
+	if l.LastStatus != nil {
+		status = *l.LastStatus
+	}
+	p.Monitors = append(p.Monitors, models.AlertMonitor{
+		ID: l.MonitorID, Kind: l.Kind, Slug: l.Slug, Environment: l.Environment, State: l.State,
+		LastCheckinAt: l.LastCheckinAt, LastStatus: status, NextExpectedAt: l.NextExpectedAt,
+	})
 }
 
 func newPayload(projects []alertProject, projectID int64) *models.AlertPayload {

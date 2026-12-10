@@ -4,6 +4,14 @@
 {{if .Test}}
 <h1>Test notification</h1>
 <p>This is a test of the "{{.Channel}}" alert channel of {{.Organization}}. Alerts about new issues and regressions will look like this.</p>
+{{else if .Monitors}}
+<h1>{{.Headline}}</h1>
+<p>{{.Organization}} · {{.Project}}</p>
+{{range .Monitors}}
+{{template "mail::panel" (render "alert-monitor" .)}}
+{{end}}
+{{if .More}}<p>And {{.More}} more.</p>{{end}}
+{{template "mail::button" (dict "Label" "Open the project" "URL" .ProjectURL)}}
 {{else if .Summary}}
 <h1>{{.Headline}}</h1>
 <p>{{.Organization}} · {{.Project}}</p>
@@ -25,6 +33,13 @@
 {{if .Culprit}}{{.Culprit}}<br>{{end}}
 {{.Level}} · {{.TimesSeen}} {{if eq .TimesSeen 1}}event{{else}}events{{end}}{{if .Environments}} · {{.Environments}}{{end}}<br>
 <a href="{{.URL}}">{{.URL}}</a>
+{{end}}
+
+{{define "alert-monitor"}}
+<strong>{{.Change}}: {{.Slug}}</strong><br>
+Environment: {{.Environment}}<br>
+Last check-in: {{.LastCheckin}}<br>
+Next run expected: {{.NextExpected}}
 {{end}}
 
 {{define "alert-issues"}}
