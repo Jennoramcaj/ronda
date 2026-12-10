@@ -149,6 +149,9 @@ type alertMessage struct {
 	Regressed    int
 	Issues       []alertLine
 	Monitors     []models.AlertMonitor
+	Missed       int
+	Failed       int
+	Recovered    int
 	Changes      int // monitors that changed, the listed and the others
 }
 
@@ -165,7 +168,7 @@ func buildMessage(ctx context.Context, channel *models.AlertChannel, d *models.A
 	m := alertMessage{
 		Test: d.Test, Channel: channel.Name, Organization: p.Organization.Name,
 		Headline: mails.AlertHeadline(p.New, p.Regressed), New: p.New, Regressed: p.Regressed,
-		Monitors: p.Monitors, Changes: p.Missed + p.Failed + p.Recovered,
+		Monitors: p.Monitors, Missed: p.Missed, Failed: p.Failed, Recovered: p.Recovered, Changes: p.Missed + p.Failed + p.Recovered,
 	}
 	if m.Changes > 0 {
 		m.Headline = mails.MonitorHeadline(p.Missed, p.Failed, p.Recovered)
@@ -340,10 +343,11 @@ func webhookBody(format models.WebhookFormat, m alertMessage) ([]byte, error) {
 		for _, mon := range m.Monitors {
 			monitors = append(monitors, map[string]any{
 				"kind": mon.Kind, "slug": mon.Slug, "environment": mon.Environment, "state": mon.State,
-				"last_checkin_at": mon.LastCheckinAt, "last_status": mon.LastStatus, "next_expected_at": mon.NextExpectedAt,
+				"last_checkin_at": utc(mon.LastCheckinAt), "last_status": mon.LastStatus, "next_expected_at": utc(mon.NextExpectedAt),
 			})
 		}
 		body["event"], body["monitors"], body["issues"] = "monitor_alert", monitors, nil
+		body["missed"], body["failed"], body["recovered"] = m.Missed, m.Failed, m.Recovered
 	}
 	return json.Marshal(body)
 }
@@ -401,6 +405,14 @@ func checkinText(m models.AlertMonitor) string {
 		return "none"
 	}
 	return fmt.Sprintf("%s (%s)", timeText(m.LastCheckinAt), strings.ReplaceAll(m.LastStatus, "_", " "))
+}
+
+func utc(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC()
+	return &u
 }
 
 func timeText(t *time.Time) string {
