@@ -36,12 +36,10 @@ function remove(rule: Rule) {
 
 <template>
     <Head :title="`Alerts · ${project.name}`" />
-    <nav class="text-sm">
-        <Link :href="base" class="underline">{{ project.name }}</Link> /
-        <Link :href="`${base}/settings`" class="underline">Settings</Link> / Alerts
-    </nav>
-    <div class="flex items-center justify-between">
-        <h1 class="text-xl font-semibold">Alert rules</h1>
+    <div class="flex flex-wrap items-end justify-between gap-4">
+        <div>
+            <h1 class="text-2xl font-semibold tracking-tight">Alerts</h1>
+        </div>
         <Dialog v-if="canManage" v-model:open="creating" title="New rule">
             <template #trigger><Button>New rule</Button></template>
             <RuleForm
@@ -52,7 +50,7 @@ function remove(rule: Rule) {
             />
         </Dialog>
     </div>
-    <p class="text-sm text-gray-600 dark:text-gray-400">
+    <p class="text-sm text-muted-foreground">
         Rules send new issues and regressions of this project to the organization's
         <Link :href="`/orgs/${org.slug}/alerts`" class="underline">alert channels</Link>.
     </p>
@@ -60,11 +58,11 @@ function remove(rule: Rule) {
     <Card v-for="rule in rules" :key="rule.id" :title="rule.name">
         <div class="flex flex-wrap items-start justify-between gap-4 text-sm">
             <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
-                <dt class="text-gray-600 dark:text-gray-400">When</dt>
+                <dt class="text-muted-foreground">When</dt>
                 <dd>{{ rule.triggers.map((t) => (t === 'new' ? 'new issue' : 'regression')).join(', ') }}</dd>
-                <dt class="text-gray-600 dark:text-gray-400">Environments</dt>
+                <dt class="text-muted-foreground">Environments</dt>
                 <dd>{{ rule.environments.length ? rule.environments.map(environmentLabel).join(', ') : 'All' }}</dd>
-                <dt class="text-gray-600 dark:text-gray-400">Send to</dt>
+                <dt class="text-muted-foreground">Send to</dt>
                 <dd>{{ rule.channel_ids.map(channelName).join(', ') || 'Nobody' }}</dd>
             </dl>
             <div class="flex items-center gap-2">
@@ -90,6 +88,6 @@ function remove(rule: Rule) {
         </div>
     </Card>
     <Card v-if="!rules.length" title="No rules">
-        <p class="text-sm text-gray-600 dark:text-gray-400">This project sends no alerts.</p>
+        <p class="text-sm text-muted-foreground">This project sends no alerts.</p>
     </Card>
 </template>

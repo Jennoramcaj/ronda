@@ -11,7 +11,7 @@ const recovery = ref(false);
 <template>
     <Head title="Two-factor authentication" />
     <h1 class="text-lg font-semibold">Two-factor authentication</h1>
-    <p class="mt-1 mb-4 text-sm text-gray-600 dark:text-gray-400">
+    <p class="mt-1 mb-4 text-sm text-muted-foreground">
         {{ recovery ? 'Enter one of your recovery codes.' : 'Enter the 6-digit code from your authenticator app.' }}
     </p>
     <Form action="/two-factor-challenge" method="post" class="flex flex-col gap-4" v-slot="{ errors, processing }">
@@ -36,7 +36,7 @@ const recovery = ref(false);
         />
         <Button type="submit" :disabled="processing">Continue</Button>
     </Form>
-    <div class="mt-4 flex justify-between text-sm text-gray-600 dark:text-gray-400">
+    <div class="mt-4 flex justify-between text-sm text-muted-foreground">
         <button type="button" class="underline" @click="recovery = !recovery">
             {{ recovery ? 'Use your app instead' : 'Use a recovery code' }}
         </button>

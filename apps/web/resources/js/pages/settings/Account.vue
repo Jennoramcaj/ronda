@@ -5,7 +5,7 @@ import { computed, ref } from 'vue';
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
 import ConfirmsPassword from '@/components/ConfirmsPassword.vue';
-import SettingsNav from '@/components/SettingsNav.vue';
+import PageHeader from '@/components/PageHeader.vue';
 import TextField from '@/components/TextField.vue';
 
 defineProps<{
@@ -32,8 +32,7 @@ function mute(organizationId: number, muted: boolean) {
 
 <template>
     <Head title="Account" />
-    <h1 class="text-xl font-semibold">Settings</h1>
-    <SettingsNav />
+    <PageHeader title="Account" description="Your profile, password, sessions and notifications." />
 
     <Card title="Profile">
         <Form
@@ -83,11 +82,16 @@ function mute(organizationId: number, muted: boolean) {
         <ul class="flex flex-col gap-2 text-sm">
             <li v-for="m in alertMutes" :key="m.organization_id">
                 <label class="flex items-center gap-2">
-                    <input type="checkbox" :checked="!m.muted" @change="mute(m.organization_id, !m.muted)" />
+                    <input
+                        type="checkbox"
+                        :checked="!m.muted"
+                        @change="mute(m.organization_id, !m.muted)"
+                        class="size-4 accent-[var(--primary)]"
+                    />
                     Receive alerts from {{ m.name }}
                 </label>
             </li>
-            <li v-if="!alertMutes.length" class="text-gray-600 dark:text-gray-400">You're not in any organization.</li>
+            <li v-if="!alertMutes.length" class="text-muted-foreground">You're not in any organization.</li>
         </ul>
     </Card>
 

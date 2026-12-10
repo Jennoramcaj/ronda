@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { Label } from 'reka-ui';
 import { useId } from 'vue';
+
+import { Label } from '@/components/ui/label';
 
 defineProps<{
     label: string;
@@ -22,8 +23,8 @@ const id = useId();
 </script>
 
 <template>
-    <div class="flex flex-col gap-1">
-        <Label :for="id" class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ label }}</Label>
+    <div class="flex flex-col gap-1.5">
+        <Label :for="id">{{ label }}</Label>
         <input
             :id="id"
             :name="name"
@@ -37,11 +38,10 @@ const id = useId();
             :placeholder="placeholder"
             :aria-invalid="error ? 'true' : undefined"
             :aria-describedby="error || hint ? `${id}-note` : undefined"
-            class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900 shadow-xs focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 read-only:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:read-only:bg-gray-800"
-            :class="{ 'border-red-500 dark:border-red-500': error }"
+            class="h-9 w-full min-w-0 rounded-md border border-input bg-card px-3 py-1 text-sm shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground read-only:bg-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
             @input="model = ($event.target as HTMLInputElement).value"
         />
-        <p v-if="error" :id="`${id}-note`" class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>
-        <p v-else-if="hint" :id="`${id}-note`" class="text-sm text-gray-500 dark:text-gray-400">{{ hint }}</p>
+        <p v-if="error" :id="`${id}-note`" class="text-sm text-destructive">{{ error }}</p>
+        <p v-else-if="hint" :id="`${id}-note`" class="text-sm text-muted-foreground">{{ hint }}</p>
     </div>
 </template>

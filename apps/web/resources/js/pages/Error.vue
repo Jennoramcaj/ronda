@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import BrandMark from '@/components/BrandMark.vue';
+
 defineProps<{
     error: {
         status: number;
@@ -8,12 +10,12 @@ defineProps<{
 </script>
 
 <template>
-    <div class="flex min-h-screen items-center justify-center bg-white px-6 text-[#1b1b18]">
-        <main class="flex items-center gap-4 text-[#706f6c]">
-            <span class="border-r border-[#1b1b18]/10 pr-4 text-lg font-medium text-[#1b1b18]">
-                {{ error.status }}
-            </span>
-            <p class="text-sm">{{ error.message }}</p>
+    <div class="flex min-h-screen flex-col items-center justify-center gap-6 bg-background px-6 text-foreground">
+        <BrandMark />
+        <main class="flex items-center gap-4">
+            <span class="border-r pr-4 text-2xl font-semibold tabular-nums">{{ error.status }}</span>
+            <p class="text-sm text-muted-foreground">{{ error.message }}</p>
         </main>
+        <a href="/" class="text-sm text-muted-foreground underline hover:text-foreground">Back to Ronda</a>
     </div>
 </template>

@@ -7,7 +7,7 @@ import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
 import ChannelForm from '@/components/ChannelForm.vue';
 import Dialog from '@/components/Dialog.vue';
-import OrganizationNav from '@/components/OrganizationNav.vue';
+import PageHeader from '@/components/PageHeader.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
 import { type AlertChannel, deliveryTones } from '@/types/issues';
 
@@ -41,19 +41,22 @@ function remove(channel: AlertChannel) {
 
 <template>
     <Head title="Alerts" />
-    <OrganizationNav />
+    <PageHeader
+        title="Alert channels"
+        description="Where alerts go: email to roles, or webhooks. Each project picks its channels in its alert rules."
+    />
 
     <Card v-if="page.flash.webhookSecret" title="Signing secret">
         <p class="text-sm">
             Verify the <span class="font-mono">X-Ronda-Signature</span> header with this secret. It's shown only once.
         </p>
-        <p class="mt-2 rounded-md bg-gray-100 p-3 font-mono text-sm break-all select-all dark:bg-gray-800">
+        <p class="mt-2 rounded-md bg-muted p-3 font-mono text-sm break-all select-all">
             {{ page.flash.webhookSecret }}
         </p>
     </Card>
 
     <div class="flex items-center justify-between">
-        <p class="text-sm text-gray-600 dark:text-gray-400">
+        <p class="text-sm text-muted-foreground">
             Channels receive the alerts of the rules in each project's settings.
         </p>
         <Dialog v-if="canManage" v-model:open="creating" title="New channel">
@@ -96,17 +99,17 @@ function remove(channel: AlertChannel) {
             <li v-for="d in channel.deliveries" :key="d.id" class="flex flex-wrap items-baseline gap-2">
                 <Badge :tone="deliveryTones[d.status]">{{ d.status }}</Badge>
                 <span>{{ d.test ? 'Test' : (d.project ?? 'Deleted project') }}</span>
-                <span class="text-gray-600 dark:text-gray-400"><RelativeTime :at="d.created_at" /></span>
-                <span v-if="d.attempts > 1" class="text-gray-600 dark:text-gray-400">{{ d.attempts }} attempts</span>
-                <span v-if="d.last_error" class="w-full font-mono text-xs break-all text-red-700 dark:text-red-400">{{
+                <span class="text-muted-foreground"><RelativeTime :at="d.created_at" /></span>
+                <span v-if="d.attempts > 1" class="text-muted-foreground">{{ d.attempts }} attempts</span>
+                <span v-if="d.last_error" class="w-full font-mono text-xs break-all text-destructive">{{
                     d.last_error
                 }}</span>
             </li>
         </ul>
-        <p v-else class="text-sm text-gray-600 dark:text-gray-400">None yet.</p>
+        <p v-else class="text-sm text-muted-foreground">None yet.</p>
     </Card>
 
     <Card v-if="!channels.length" title="No channels">
-        <p class="text-sm text-gray-600 dark:text-gray-400">Without a channel, no alert is sent.</p>
+        <p class="text-sm text-muted-foreground">Without a channel, no alert is sent.</p>
     </Card>
 </template>

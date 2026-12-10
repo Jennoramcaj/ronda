@@ -65,9 +65,7 @@ Sentry.init({
     <ol class="flex flex-col gap-4">
         <li v-for="(step, i) in steps" :key="i" class="flex flex-col gap-2">
             <p class="text-sm font-medium">{{ i + 1 }}. {{ step.title }}</p>
-            <pre class="overflow-x-auto rounded-md bg-gray-100 p-3 font-mono text-xs dark:bg-gray-800">{{
-                step.code
-            }}</pre>
+            <pre class="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{{ step.code }}</pre>
         </li>
     </ol>
 </template>

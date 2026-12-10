@@ -8,7 +8,7 @@ import TextField from '@/components/TextField.vue';
 <template>
     <Head title="Create the first account" />
     <h1 class="text-lg font-semibold">Create the first account</h1>
-    <p class="mt-1 mb-4 text-sm text-gray-600 dark:text-gray-400">
+    <p class="mt-1 mb-4 text-sm text-muted-foreground">
         This account administers the instance. Everyone else joins by invitation.
     </p>
     <Form action="/register" method="post" class="flex flex-col gap-4" v-slot="{ errors, processing }">

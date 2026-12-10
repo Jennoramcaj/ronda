@@ -50,19 +50,17 @@ function lines(frame: Frame) {
                 <p class="mt-1 text-sm break-words whitespace-pre-wrap">{{ exception.value }}</p>
             </div>
             <label v-if="hasAppFrames" class="flex items-center gap-2 text-sm whitespace-nowrap">
-                <input v-model="onlyApp" type="checkbox" class="rounded border-gray-300 dark:border-gray-700" />
+                <input v-model="onlyApp" type="checkbox" class="size-4 rounded border-input accent-[var(--primary)]" />
                 Only app frames
             </label>
         </header>
 
-        <ol
-            class="divide-y divide-gray-200 rounded-md border border-gray-200 dark:divide-gray-800 dark:border-gray-800"
-        >
+        <ol class="divide-y divide-border overflow-hidden rounded-lg border border-border">
             <li v-for="(frame, i) in frames" :key="i">
                 <button
                     type="button"
-                    class="flex w-full items-start gap-2 px-3 py-2 text-left font-mono text-xs hover:bg-gray-50 disabled:cursor-default dark:hover:bg-gray-900"
-                    :class="{ 'text-gray-500': !frame.in_app }"
+                    class="flex w-full items-start gap-2 px-3 py-2 text-left font-mono text-xs hover:bg-muted/50 disabled:cursor-default"
+                    :class="{ 'text-muted-foreground': !frame.in_app }"
                     :disabled="!hasContext(frame)"
                     :aria-expanded="hasContext(frame) ? open.has(frame) : undefined"
                     @click="toggle(frame)"
@@ -78,17 +76,17 @@ function lines(frame: Frame) {
                 </button>
                 <pre
                     v-if="open.has(frame) && hasContext(frame)"
-                    class="overflow-x-auto bg-gray-50 py-2 font-mono text-xs dark:bg-gray-900"
+                    class="overflow-x-auto bg-muted/50 py-2 font-mono text-xs"
                 ><code><span
                     v-for="line in lines(frame)"
                     :key="line.n"
                     class="block px-3"
-                    :class="{ 'bg-red-100 dark:bg-red-950': line.current }"
-                ><span class="mr-4 inline-block w-10 text-right text-gray-500 select-none">{{ line.n }}</span>{{ line.text }}</span></code></pre>
+                    :class="{ 'border-l-2 border-data-error bg-data-error/15 font-semibold': line.current }"
+                ><span class="mr-4 inline-block w-10 text-right text-muted-foreground select-none">{{ line.n }}</span>{{ line.text }}</span></code></pre>
             </li>
-            <li v-if="!frames.length" class="px-3 py-2 text-sm text-gray-600 dark:text-gray-400">No frames.</li>
+            <li v-if="!frames.length" class="px-3 py-2 text-sm text-muted-foreground">No frames.</li>
         </ol>
-        <p v-if="exception.frames_omitted" class="text-xs text-gray-600 dark:text-gray-400">
+        <p v-if="exception.frames_omitted" class="text-xs text-muted-foreground">
             {{ exception.frames_omitted }} more frames not shown.
         </p>
     </section>

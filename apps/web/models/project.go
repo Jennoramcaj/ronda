@@ -51,16 +51,17 @@ type ProjectKey struct {
 
 // ProjectSummary is a project as the layout shows it.
 type ProjectSummary struct {
-	ID       int64    `json:"id"`
-	Name     string   `json:"name"`
-	Slug     string   `json:"slug"`
-	Platform Platform `json:"platform"`
+	ID                int64    `json:"id"`
+	Name              string   `json:"name"`
+	Slug              string   `json:"slug"`
+	Platform          Platform `json:"platform"`
+	NPlusOneThreshold int64    `json:"-"`
 }
 
 // ProjectsOf lists the organization's projects, without those being deleted.
 func ProjectsOf(ctx context.Context, organizationID int64) ([]ProjectSummary, error) {
 	return db.Select[ProjectSummary](ctx, `
-		select id, name, slug, platform from projects
+		select id, name, slug, platform, n_plus_one_threshold from projects
 		where organization_id = ? and deletion_requested_at is null order by name, id`, organizationID)
 }
 

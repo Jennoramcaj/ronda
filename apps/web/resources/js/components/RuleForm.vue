@@ -73,6 +73,7 @@ function submit() {
                     type="checkbox"
                     :checked="form.triggers.includes('new')"
                     @change="form.triggers = toggle(form.triggers, 'new')"
+                    class="size-4 accent-[var(--primary)]"
                 />
                 A new issue appears
             </label>
@@ -81,10 +82,11 @@ function submit() {
                     type="checkbox"
                     :checked="form.triggers.includes('regressed')"
                     @change="form.triggers = toggle(form.triggers, 'regressed')"
+                    class="size-4 accent-[var(--primary)]"
                 />
                 A resolved issue comes back
             </label>
-            <p v-if="errors.triggers" class="text-sm text-red-600 dark:text-red-400">{{ errors.triggers }}</p>
+            <p v-if="errors.triggers" class="text-sm text-destructive">{{ errors.triggers }}</p>
         </fieldset>
 
         <fieldset class="flex flex-col gap-2">
@@ -106,7 +108,7 @@ function submit() {
                     :list="listId"
                     aria-label="Environment"
                     placeholder="production"
-                    class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm dark:border-gray-700 dark:bg-gray-900"
+                    class="h-9 rounded-md border border-input bg-card px-3 py-1 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30"
                     @keydown.enter.prevent="addEnvironment"
                 />
                 <datalist :id="listId">
@@ -114,7 +116,7 @@ function submit() {
                 </datalist>
                 <Button variant="secondary" @click="addEnvironment">Add</Button>
             </div>
-            <p v-if="errors.environments" class="text-sm text-red-600 dark:text-red-400">{{ errors.environments }}</p>
+            <p v-if="errors.environments" class="text-sm text-destructive">{{ errors.environments }}</p>
         </fieldset>
 
         <fieldset class="flex flex-col gap-2">
@@ -124,17 +126,18 @@ function submit() {
                     type="checkbox"
                     :checked="form.channel_ids.includes(channel.id)"
                     @change="form.channel_ids = toggle(form.channel_ids, channel.id)"
+                    class="size-4 accent-[var(--primary)]"
                 />
                 {{ channel.name }} <Badge>{{ channel.type }}</Badge>
             </label>
-            <p v-if="!channels.length" class="text-sm text-gray-600 dark:text-gray-400">
+            <p v-if="!channels.length" class="text-sm text-muted-foreground">
                 The organization has no channels: create one in its Alerts page.
             </p>
-            <p v-if="errors.channel_ids" class="text-sm text-red-600 dark:text-red-400">{{ errors.channel_ids }}</p>
+            <p v-if="errors.channel_ids" class="text-sm text-destructive">{{ errors.channel_ids }}</p>
         </fieldset>
 
         <label class="flex items-center gap-2 text-sm">
-            <input v-model="form.enabled" type="checkbox" /> Enabled
+            <input v-model="form.enabled" type="checkbox" class="size-4 accent-[var(--primary)]" /> Enabled
         </label>
         <div><Button type="submit" :disabled="processing">{{ rule ? 'Save rule' : 'Create rule' }}</Button></div>
     </form>

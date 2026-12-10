@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { Head, Link, router, usePage } from '@inertiajs/vue3';
+import { Head, router, usePage } from '@inertiajs/vue3';
+import { Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, EyeOff, RotateCcw } from '@lucide/vue';
 import { computed, defineAsyncComponent, ref } from 'vue';
 
 import Badge from '@/components/Badge.vue';
+import BackLink from '@/components/BackLink.vue';
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
+import EmptyState from '@/components/EmptyState.vue';
 import PayloadDetails from '@/components/PayloadDetails.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
 import SelectField from '@/components/SelectField.vue';
 import StackTrace from '@/components/StackTrace.vue';
-import { absolute } from '@/lib/time';
+import StatTiles from '@/components/StatTiles.vue';
+import { absolute, ago } from '@/lib/time';
 import {
     environmentLabel,
     type EventView,
@@ -70,10 +74,10 @@ const navigation = computed(() => {
     const n = props.neighbors;
     const current = props.event?.event_id;
     return [
-        { label: 'First', id: n?.first },
-        { label: 'Previous', id: n?.previous },
-        { label: 'Next', id: n?.next },
-        { label: 'Latest', id: n?.latest },
+        { label: 'First', id: n?.first, icon: ChevronsLeft },
+        { label: 'Previous', id: n?.previous, icon: ChevronLeft },
+        { label: 'Next', id: n?.next, icon: ChevronRight },
+        { label: 'Latest', id: n?.latest, icon: ChevronsRight },
     ].map((item) => ({ ...item, href: item.id && item.id !== current ? eventUrl(item.id) : undefined }));
 });
 
@@ -84,6 +88,16 @@ function offset(timestamp: string | null): string {
     const seconds = (new Date(timestamp).getTime() - new Date(props.event.ts).getTime()) / 1000;
     return `${seconds >= 0 ? '+' : ''}${seconds.toFixed(Math.abs(seconds) < 10 ? 2 : 0)}s`;
 }
+
+const tiles = computed(() => [
+    { label: 'Events', value: props.issue.times_seen.toLocaleString('en') },
+    {
+        label: `Users, ${props.chartPeriod === '24h' ? 'last 24 hours' : 'last 30 days'}`,
+        value: props.affectedUsers === undefined ? '…' : props.affectedUsers.toLocaleString('en'),
+    },
+    { label: 'First seen', value: ago(props.issue.first_seen), hint: props.issue.first_release || undefined },
+    { label: 'Last seen', value: ago(props.issue.last_seen), hint: props.issue.last_release || undefined },
+]);
 
 const copied = ref(false);
 async function copyRaw() {
@@ -115,37 +129,39 @@ const timeline = computed(() => {
 
 <template>
     <Head :title="issue.title" />
-    <nav class="text-sm">
-        <Link :href="projectUrl" class="underline">{{ project.name }}</Link> / Issue #{{ issue.id }}
-    </nav>
-
-    <header class="flex flex-col gap-3">
+    <div class="flex flex-col gap-4">
+        <BackLink :href="projectUrl" label="All issues" />
         <div class="flex flex-wrap items-start justify-between gap-4">
-            <div class="min-w-0">
-                <h1 class="flex items-center gap-2 text-xl font-semibold">
+            <div class="min-w-0 flex-1">
+                <div class="mb-2 flex flex-wrap items-center gap-2">
                     <Badge :tone="levelTones[issue.level] ?? 'gray'">{{ issue.level }}</Badge>
-                    <span class="break-all">{{ issue.title }}</span>
-                </h1>
-                <p class="mt-1 font-mono text-sm break-all text-gray-600 dark:text-gray-400">{{ issue.culprit }}</p>
+                    <Badge
+                        :tone="issue.status === 'unresolved' ? 'red' : issue.status === 'resolved' ? 'green' : 'gray'"
+                        >{{ issue.status }}</Badge
+                    >
+                    <Badge v-for="env in environments" :key="env.environment" tone="indigo">
+                        {{ environmentLabel(env.environment) }} ({{ env.times_seen.toLocaleString('en') }})
+                    </Badge>
+                </div>
+                <h1 class="text-2xl font-semibold tracking-tight break-words">{{ issue.title }}</h1>
+                <p class="mt-1 font-mono text-sm break-all text-muted-foreground">{{ issue.culprit }}</p>
             </div>
-            <div class="flex flex-wrap items-end gap-2">
-                <Badge :tone="issue.status === 'unresolved' ? 'red' : issue.status === 'resolved' ? 'green' : 'gray'">
-                    {{ issue.status }}
-                </Badge>
-                <Button v-if="issue.status !== 'resolved'" variant="secondary" @click="setStatus('resolved')"
-                    >Resolve</Button
+            <div class="flex flex-wrap items-center gap-2">
+                <Button v-if="issue.status !== 'resolved'" @click="setStatus('resolved')"
+                    ><Check class="size-4" /> Resolve</Button
                 >
                 <Button v-if="issue.status !== 'ignored'" variant="secondary" @click="setStatus('ignored')"
-                    >Ignore</Button
+                    ><EyeOff class="size-4" /> Ignore</Button
                 >
                 <Button v-if="issue.status !== 'unresolved'" variant="secondary" @click="setStatus('unresolved')"
-                    >Reopen</Button
+                    ><RotateCcw class="size-4" /> Reopen</Button
                 >
                 <div class="w-48">
                     <SelectField
                         v-model="assignee"
                         label="Assignee"
                         name="assignee_id"
+                        hide-label
                         :options="assigneeOptions"
                         :error="page.props.errors?.assignee_id"
                         @change="assign"
@@ -153,162 +169,188 @@ const timeline = computed(() => {
                 </div>
             </div>
         </div>
+    </div>
 
-        <dl class="grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
-            <div>
-                <dt class="text-gray-600 dark:text-gray-400">Events</dt>
-                <dd class="text-lg font-semibold tabular-nums">{{ issue.times_seen.toLocaleString('en') }}</dd>
-            </div>
-            <div>
-                <dt class="text-gray-600 dark:text-gray-400">
-                    Users ({{ chartPeriod === '24h' ? '24 hours' : '30 days' }})
-                </dt>
-                <dd class="text-lg font-semibold tabular-nums">
-                    <template v-if="affectedUsers !== undefined">{{ affectedUsers.toLocaleString('en') }}</template>
-                    <span v-else class="inline-block h-5 w-10 animate-pulse rounded bg-gray-100 dark:bg-gray-800" />
-                </dd>
-            </div>
-            <div>
-                <dt class="text-gray-600 dark:text-gray-400">First seen</dt>
-                <dd><RelativeTime :at="issue.first_seen" /></dd>
-                <dd v-if="issue.first_release" class="font-mono text-xs break-all">{{ issue.first_release }}</dd>
-            </div>
-            <div>
-                <dt class="text-gray-600 dark:text-gray-400">Last seen</dt>
-                <dd><RelativeTime :at="issue.last_seen" /></dd>
-                <dd v-if="issue.last_release" class="font-mono text-xs break-all">{{ issue.last_release }}</dd>
-            </div>
-        </dl>
-        <div v-if="environments.length" class="flex flex-wrap gap-2">
-            <Badge v-for="env in environments" :key="env.environment" tone="indigo">
-                {{ environmentLabel(env.environment) }} · {{ env.times_seen.toLocaleString('en') }}
-            </Badge>
-        </div>
-    </header>
+    <StatTiles :items="tiles" />
 
-    <Card title="Events over time">
-        <div class="mb-2 flex gap-2" role="group" aria-label="Period">
-            <Button :variant="chartPeriod === '24h' ? 'primary' : 'secondary'" @click="showChart('24h')"
-                >24 hours</Button
-            >
-            <Button :variant="chartPeriod === '30d' ? 'primary' : 'secondary'" @click="showChart('30d')"
-                >30 days</Button
-            >
+    <Card title="Events over time" flush>
+        <template #actions>
+            <div class="inline-flex rounded-md border p-0.5" role="group" aria-label="Period">
+                <button
+                    v-for="p in ['24h', '30d'] as const"
+                    :key="p"
+                    type="button"
+                    class="cursor-pointer rounded px-2.5 py-1 text-xs font-medium"
+                    :class="
+                        chartPeriod === p
+                            ? 'bg-secondary text-foreground'
+                            : 'text-muted-foreground hover:text-foreground'
+                    "
+                    :aria-pressed="chartPeriod === p"
+                    @click="showChart(p)"
+                >
+                    {{ p === '24h' ? '24 hours' : '30 days' }}
+                </button>
+            </div>
+        </template>
+        <div class="px-3 pb-3">
+            <IssueChart v-if="chart" :points="chart" :daily="chartPeriod === '30d'" />
+            <div v-else class="h-56 animate-pulse rounded bg-muted" />
         </div>
-        <IssueChart v-if="chart" :points="chart" :daily="chartPeriod === '30d'" />
-        <div v-else class="h-40 animate-pulse rounded bg-gray-100 dark:bg-gray-800" />
     </Card>
 
-    <Card v-if="!event" title="No events">
-        <p class="text-sm text-gray-600 dark:text-gray-400">This issue's events are older than the retention period.</p>
-    </Card>
+    <EmptyState
+        v-if="!event"
+        title="No events to show"
+        description="This issue's events are older than the retention period."
+    />
 
     <template v-else>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-            <p class="text-sm">
-                Event <span class="font-mono">{{ event.event_id }}</span> ·
-                <time :datetime="event.ts">{{ absolute(event.ts) }}</time>
-                <template v-if="event.environment"> · {{ event.environment }}</template>
-                <template v-if="event.release"> · <span class="font-mono">{{ event.release }}</span></template>
-                <template v-if="event.sdk"> · {{ event.sdk }}</template>
-            </p>
-            <nav class="flex gap-2" aria-label="Events of this issue">
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-2.5">
+            <dl class="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+                <div class="flex gap-1.5">
+                    <dt class="text-muted-foreground">Event</dt>
+                    <dd class="font-mono">{{ event.event_id.slice(0, 8) }}</dd>
+                </div>
+                <div class="flex gap-1.5">
+                    <dt class="text-muted-foreground">At</dt>
+                    <dd><time :datetime="event.ts">{{ absolute(event.ts) }}</time></dd>
+                </div>
+                <div v-if="event.environment" class="flex gap-1.5">
+                    <dt class="text-muted-foreground">Environment</dt>
+                    <dd>{{ event.environment }}</dd>
+                </div>
+                <div v-if="event.release" class="flex gap-1.5">
+                    <dt class="text-muted-foreground">Release</dt>
+                    <dd class="font-mono">{{ event.release }}</dd>
+                </div>
+                <div v-if="event.sdk" class="flex gap-1.5">
+                    <dt class="text-muted-foreground">SDK</dt>
+                    <dd>{{ event.sdk }}</dd>
+                </div>
+            </dl>
+            <nav class="flex gap-1" aria-label="Events of this issue">
                 <template v-for="item in navigation" :key="item.label">
-                    <Button v-if="item.href" variant="secondary" :href="item.href" preserve-scroll>{{
-                        item.label
-                    }}</Button>
-                    <Button v-else variant="secondary" disabled>{{ item.label }}</Button>
+                    <Button
+                        v-if="item.href"
+                        variant="ghost"
+                        size="sm"
+                        :href="item.href"
+                        preserve-scroll
+                        :aria-label="`${item.label} event`"
+                    >
+                        <component :is="item.icon" class="size-4" />
+                    </Button>
+                    <Button v-else variant="ghost" size="sm" disabled :aria-label="`${item.label} event`"
+                        ><component :is="item.icon" class="size-4"
+                    /></Button>
                 </template>
             </nav>
         </div>
 
-        <Card v-if="event.exceptions.length" title="Exception">
-            <p
-                v-if="event.minified"
-                class="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100"
-            >
-                This stack trace is minified. Source maps are not supported yet.
-            </p>
-            <div class="flex flex-col gap-6">
-                <StackTrace
-                    v-for="(exception, i) in event.exceptions"
-                    :key="`${event.event_id}-${i}`"
-                    :exception="exception"
-                />
-            </div>
-        </Card>
-
-        <Card v-if="event.message" title="Message">
-            <p class="text-sm whitespace-pre-wrap">{{ event.message.formatted }}</p>
-            <template v-if="event.message.template">
-                <p class="mt-3 font-mono text-xs whitespace-pre-wrap text-gray-600 dark:text-gray-400">
-                    {{ event.message.template }}
-                </p>
-                <ol class="mt-1 list-inside list-decimal font-mono text-xs">
-                    <li v-for="(param, i) in event.message.params" :key="i">{{ param }}</li>
-                </ol>
-            </template>
-        </Card>
-
-        <PayloadDetails :details="event" />
-        <p v-if="event.trace_id" class="text-sm">
-            Trace <span class="font-mono">{{ event.trace_id }}</span>
-            <Link v-if="traceUrl" :href="traceUrl" class="ml-2 underline">View trace</Link>
-        </p>
-
-        <Card v-if="event.breadcrumbs.length" title="Breadcrumbs">
-            <ol class="flex flex-col gap-2 border-l border-gray-200 pl-4 dark:border-gray-800">
-                <li v-for="(crumb, i) in event.breadcrumbs" :key="i" class="text-sm">
-                    <p class="flex flex-wrap items-center gap-2">
-                        <span class="w-16 font-mono text-xs text-gray-500 tabular-nums">{{
-                            offset(crumb.timestamp)
-                        }}</span>
-                        <Badge v-if="crumb.category">{{ crumb.category }}</Badge>
-                        <Badge v-if="crumb.level && crumb.level !== 'info'" :tone="levelTones[crumb.level] ?? 'gray'">{{
-                            crumb.level
-                        }}</Badge>
+        <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+            <div class="flex min-w-0 flex-col gap-6">
+                <Card v-if="event.exceptions.length" title="Exception">
+                    <p
+                        v-if="event.minified"
+                        class="mb-4 rounded-md border border-data-warn/30 bg-data-warn/10 p-3 text-sm"
+                    >
+                        This stack trace is minified. Source maps are not supported yet.
                     </p>
-                    <p v-if="crumb.message" class="mt-1 font-mono text-xs break-all whitespace-pre-wrap">
-                        {{ crumb.message }}
-                    </p>
-                    <p v-if="crumb.data" class="mt-1 font-mono text-xs break-all text-gray-600 dark:text-gray-400">
-                        {{ crumb.data }}
-                    </p>
-                </li>
-            </ol>
-        </Card>
+                    <div class="flex flex-col gap-6">
+                        <StackTrace
+                            v-for="(exception, i) in event.exceptions"
+                            :key="`${event.event_id}-${i}`"
+                            :exception="exception"
+                        />
+                    </div>
+                </Card>
 
-        <Card title="Grouped by">
-            <p class="mb-2 text-sm text-gray-600 dark:text-gray-400">
-                Events with the same parts belong to this issue.
-            </p>
-            <ol class="list-inside list-decimal font-mono text-xs">
-                <li v-for="(part, i) in issue.fingerprint_parts" :key="i" class="break-all">{{ part }}</li>
-            </ol>
-        </Card>
+                <Card v-if="event.message" title="Message">
+                    <p class="text-sm whitespace-pre-wrap">{{ event.message.formatted }}</p>
+                    <template v-if="event.message.template">
+                        <p class="mt-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+                            {{ event.message.template }}
+                        </p>
+                        <ol class="mt-1 list-inside list-decimal font-mono text-xs">
+                            <li v-for="(param, i) in event.message.params" :key="i">{{ param }}</li>
+                        </ol>
+                    </template>
+                </Card>
 
-        <Card title="Raw event">
-            <div class="mb-2 flex items-center gap-3">
-                <Button variant="secondary" @click="copyRaw">{{ copied ? 'Copied' : 'Copy JSON' }}</Button>
-                <span v-if="event.raw_truncated" class="text-xs text-gray-600 dark:text-gray-400"
-                    >Cut: the event is too large to show whole.</span
+                <PayloadDetails :details="event" only="request" />
+
+                <Card
+                    v-if="event.breadcrumbs.length"
+                    title="Breadcrumbs"
+                    description="What happened before the error, oldest first."
                 >
-            </div>
-            <details>
-                <summary class="cursor-pointer text-sm">Show JSON</summary>
-                <pre
-                    class="mt-2 max-h-[32rem] overflow-auto rounded bg-gray-50 p-3 font-mono text-xs dark:bg-gray-900"
-                    >{{ event.raw }}</pre>
-            </details>
-        </Card>
-    </template>
+                    <ol class="flex flex-col gap-2.5 border-l border-border pl-4">
+                        <li v-for="(crumb, i) in event.breadcrumbs" :key="i" class="text-sm">
+                            <p class="flex flex-wrap items-center gap-2">
+                                <span class="w-16 font-mono text-xs text-muted-foreground tabular-nums">{{
+                                    offset(crumb.timestamp)
+                                }}</span>
+                                <Badge v-if="crumb.category">{{ crumb.category }}</Badge>
+                                <Badge
+                                    v-if="crumb.level && crumb.level !== 'info'"
+                                    :tone="levelTones[crumb.level] ?? 'gray'"
+                                    >{{ crumb.level }}</Badge
+                                >
+                            </p>
+                            <p v-if="crumb.message" class="mt-1 font-mono text-xs break-all whitespace-pre-wrap">
+                                {{ crumb.message }}
+                            </p>
+                            <p v-if="crumb.data" class="mt-1 font-mono text-xs break-all text-muted-foreground">
+                                {{ crumb.data }}
+                            </p>
+                        </li>
+                    </ol>
+                </Card>
 
-    <Card title="History">
-        <ol class="flex flex-col gap-2 text-sm">
-            <li v-for="(entry, i) in timeline" :key="i" class="flex gap-3">
-                <span class="w-32 shrink-0 text-gray-600 dark:text-gray-400"><RelativeTime :at="entry.at" /></span>
-                <span>{{ entry.text }}</span>
-            </li>
-        </ol>
-    </Card>
+                <Card title="Raw event">
+                    <template #actions>
+                        <Button variant="secondary" size="sm" @click="copyRaw"
+                            ><Copy class="size-4" /> {{ copied ? 'Copied' : 'Copy JSON' }}</Button
+                        >
+                    </template>
+                    <p v-if="event.raw_truncated" class="mb-2 text-xs text-muted-foreground">
+                        Cut: the event is too large to show whole.
+                    </p>
+                    <details>
+                        <summary class="cursor-pointer text-sm text-muted-foreground hover:text-foreground">
+                            Show JSON
+                        </summary>
+                        <pre class="mt-2 max-h-[32rem] overflow-auto rounded-md bg-muted/50 p-3 font-mono text-xs">{{
+                            event.raw
+                        }}</pre>
+                    </details>
+                </Card>
+            </div>
+
+            <aside class="flex min-w-0 flex-col gap-6">
+                <Card v-if="event.trace_id" title="Trace">
+                    <p class="font-mono text-xs break-all text-muted-foreground">{{ event.trace_id }}</p>
+                    <Button v-if="traceUrl" variant="secondary" size="sm" :href="traceUrl" class="mt-3"
+                        >View trace</Button
+                    >
+                    <p v-else class="mt-2 text-xs text-muted-foreground">No transaction of this trace was received.</p>
+                </Card>
+                <PayloadDetails :details="event" only="context" />
+                <Card title="Grouped by" description="Events with the same parts belong to this issue.">
+                    <ol class="list-inside list-decimal font-mono text-xs">
+                        <li v-for="(part, i) in issue.fingerprint_parts" :key="i" class="break-all">{{ part }}</li>
+                    </ol>
+                </Card>
+                <Card title="History">
+                    <ol class="flex flex-col gap-2 text-sm">
+                        <li v-for="(entry, i) in timeline" :key="i">
+                            <p>{{ entry.text }}</p>
+                            <p class="text-xs text-muted-foreground"><RelativeTime :at="entry.at" /></p>
+                        </li>
+                    </ol>
+                </Card>
+            </aside>
+        </div>
+    </template>
 </template>

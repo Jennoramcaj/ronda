@@ -2,18 +2,19 @@
 import { Head, Link } from '@inertiajs/vue3';
 
 import Card from '@/components/Card.vue';
+import EmptyState from '@/components/EmptyState.vue';
 import MetricTable from '@/components/MetricTable.vue';
-import ProjectNav from '@/components/ProjectNav.vue';
+import PageHeader from '@/components/PageHeader.vue';
+import ViewFilters from '@/components/ViewFilters.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
 import SqlBlock from '@/components/SqlBlock.vue';
 import { usePerformance } from '@/composables/usePerformance';
-import { count, duration, type PerformanceFilters, type Range, type RepeatRow, type Tabs } from '@/types/performance';
+import { count, duration, type PerformanceFilters, type Range, type RepeatRow } from '@/types/performance';
 
 const props = defineProps<{
     project: { name: string; slug: string; platform: string; n_plus_one_threshold: number };
     filters: PerformanceFilters;
     range: Range;
-    tabs: Tabs;
     environments: string[];
     repeats: RepeatRow[];
 }>();
@@ -32,16 +33,11 @@ const columns = [
 
 <template>
     <Head :title="`N+1 · ${project.name}`" />
-    <ProjectNav
-        :project="project"
-        :tabs="tabs"
-        active="n-plus-one"
-        :environment="filters.environment"
-        :period="filters.period"
-        :environments="environments"
-    />
+    <PageHeader title="N+1 queries">
+        <ViewFilters :environment="filters.environment" :period="filters.period" :environments="environments" />
+    </PageHeader>
 
-    <p class="text-sm text-gray-600 dark:text-gray-400">
+    <p class="text-sm text-muted-foreground">
         A query run at least {{ project.n_plus_one_threshold }} times in one transaction (<Link
             :href="`${base}/settings`"
             class="underline"
@@ -50,14 +46,14 @@ const columns = [
         browser are not.
     </p>
 
-    <Card v-if="!repeats.length" title="No data in this period">
-        <p class="text-sm text-gray-600 dark:text-gray-400">
-            No query repeated past the threshold. Try a longer period.
-        </p>
-    </Card>
+    <EmptyState
+        v-if="!repeats.length"
+        title="No data in this period"
+        description="No query repeated past the threshold. Try a longer period."
+    />
     <MetricTable v-else :columns="columns" :sort="filters.sort" default-sort="occurrences">
         <tr v-for="r in repeats" :key="r.segment_name + r.group_hash" class="align-top">
-            <td class="max-w-0 min-w-80 px-4 py-2">
+            <td class="w-1/2 max-w-0 min-w-80 px-4 py-2.5">
                 <span class="mb-1 block truncate font-mono text-xs font-semibold" :title="r.segment_name">{{
                     r.segment_name
                 }}</span>

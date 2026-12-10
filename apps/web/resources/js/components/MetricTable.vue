@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Link, usePage } from '@inertiajs/vue3';
+import { ArrowDown } from '@lucide/vue';
 import { computed } from 'vue';
 
 export interface MetricColumn {
@@ -22,15 +23,15 @@ function sortHref(sort: string): string {
 </script>
 
 <template>
-    <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-800">
+    <div class="overflow-x-auto rounded-xl border bg-card">
         <table class="w-full text-left text-sm">
-            <thead class="bg-gray-50 text-xs text-gray-600 uppercase dark:bg-gray-900 dark:text-gray-400">
+            <thead class="border-b bg-muted/40 text-xs text-muted-foreground">
                 <tr>
                     <th
                         v-for="column in columns"
                         :key="column.label"
                         scope="col"
-                        class="px-4 py-2 font-medium whitespace-nowrap"
+                        class="px-4 py-2.5 font-medium whitespace-nowrap"
                         :class="{ 'text-right': column.numeric }"
                         :aria-sort="column.sort && column.sort === current ? 'descending' : undefined"
                     >
@@ -38,15 +39,17 @@ function sortHref(sort: string): string {
                             v-if="column.sort"
                             :href="sortHref(column.sort)"
                             preserve-scroll
-                            class="hover:text-gray-900 dark:hover:text-gray-100"
-                            :class="{ 'text-gray-900 underline dark:text-gray-100': column.sort === current }"
-                            >{{ column.label }}</Link
+                            class="inline-flex items-center gap-1 hover:text-foreground"
+                            :class="{ 'text-foreground': column.sort === current }"
                         >
+                            {{ column.label }}
+                            <ArrowDown v-if="column.sort === current" class="size-3.5" />
+                        </Link>
                         <template v-else>{{ column.label }}</template>
                     </th>
                 </tr>
             </thead>
-            <tbody class="divide-y divide-gray-200 bg-white dark:divide-gray-800 dark:bg-gray-950">
+            <tbody class="divide-y [&>tr]:transition-colors [&>tr:hover]:bg-muted/40">
                 <slot />
             </tbody>
         </table>

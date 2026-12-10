@@ -353,10 +353,16 @@ riparte da dove era arrivato.
 
 ### Interfaccia
 
-Testi in inglese; componenti `reka-ui` + Tailwind in `resources/js/components/`; font di sistema; tema
-chiaro/scuro che segue il sistema (`prefers-color-scheme`). Layout persistente con selettore
-dell'organizzazione, elenco dei progetti e menu utente; `/` porta all'ultima organizzazione e
-all'ultimo progetto visitati (in sessione) oppure all'onboarding.
+Testi in inglese; componenti shadcn-vue (sopra `reka-ui` e Tailwind) in `resources/js/components/ui/`,
+composti dai nostri in `resources/js/components/`; font di sistema, numeri tabulari. Palette: pannello
+notturno con un solo accento ambra ("la lanterna della ronda") per elementi attivi e azioni principali;
+i dati hanno colori propri (`--data-*`, `--op-*` in `resources/css/app.css`), uguali in ogni vista. Tema
+chiaro, scuro o come il sistema, scelto dal menu utente e salvato nel browser; uno script con il nonce
+CSP lo applica prima del primo disegno. Layout persistente: barra in alto con selettore
+dell'organizzazione, selettore del progetto e menu utente; sotto, le schede del contesto (del progetto,
+mostrate solo se ha dati di quel tipo e condivise dal middleware come `currentProject`,
+dell'organizzazione o dell'account). `/` porta all'ultima organizzazione e all'ultimo progetto visitati
+(in sessione) oppure all'onboarding.
 
 ### Viste delle issue (1B-2)
 

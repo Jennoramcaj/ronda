@@ -34,10 +34,6 @@ func LoadView(r *web.Request) (View, error) {
 	}
 	filter = filter.Normalize()
 	now := date.Now(r)
-	tabs, err := telemetry.ProjectTabs(r, project.ID, project.NPlusOneThreshold)
-	if err != nil {
-		return View{}, err
-	}
 	environments, err := telemetry.PerformanceEnvironments(r, project.ID, now)
 	if err != nil {
 		return View{}, err
@@ -47,7 +43,6 @@ func LoadView(r *web.Request) (View, error) {
 		"project":      project,
 		"filters":      filter,
 		"range":        rng,
-		"tabs":         tabs,
 		"environments": environments,
 	}}, nil
 }

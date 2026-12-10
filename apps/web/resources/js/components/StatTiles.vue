@@ -1,16 +1,20 @@
 <script setup lang="ts">
-defineProps<{ items: { label: string; value: string; hint?: string }[] }>();
+// The readout of a view: one band, one cell per measure.
+defineProps<{ items: { label: string; value: string; hint?: string; tone?: 'error' }[] }>();
 </script>
 
 <template>
-    <dl class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <div
-            v-for="item in items"
-            :key="item.label"
-            class="rounded-lg border border-gray-200 bg-white px-4 py-3 dark:border-gray-800 dark:bg-gray-900"
-        >
-            <dt class="text-xs text-gray-600 dark:text-gray-400">{{ item.label }}</dt>
-            <dd class="mt-1 text-lg font-semibold tabular-nums" :title="item.hint">{{ item.value }}</dd>
+    <dl class="grid grid-cols-2 overflow-hidden rounded-xl border bg-card sm:grid-cols-3 lg:flex lg:divide-x">
+        <div v-for="item in items" :key="item.label" class="min-w-0 flex-1 border-b px-5 py-4 lg:border-b-0">
+            <dt class="text-xs text-muted-foreground">{{ item.label }}</dt>
+            <dd
+                class="mt-1 truncate text-2xl font-semibold tracking-tight tabular-nums"
+                :class="{ 'text-data-error': item.tone === 'error' }"
+                :title="item.hint"
+            >
+                {{ item.value }}
+            </dd>
+            <p v-if="item.hint" class="mt-0.5 truncate text-xs text-muted-foreground">{{ item.hint }}</p>
         </div>
     </dl>
 </template>

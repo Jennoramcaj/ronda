@@ -31,18 +31,18 @@ const columns = computed<MetricColumn[]>(() => [
 <template>
     <MetricTable :columns="columns" :sort="sort" default-sort="total_time">
         <tr v-for="g in groups" :key="g.group_hash" class="align-top">
-            <td class="max-w-0 min-w-80 px-4 py-2">
-                <span v-if="showOp" class="mb-1 block text-xs text-gray-500">{{ g.op }}</span>
+            <td class="w-1/2 max-w-0 min-w-80 px-4 py-2.5">
+                <span v-if="showOp" class="mb-1 block text-xs text-muted-foreground">{{ g.op }}</span>
                 <Link v-if="href?.(g)" :href="href(g)!" class="block hover:underline"
                     ><SqlBlock :text="g.description" clamp
                 /></Link>
                 <SqlBlock v-else :text="g.description" clamp />
             </td>
-            <td class="px-4 py-2 text-right tabular-nums">{{ count(g.count) }}</td>
-            <td class="px-4 py-2 text-right tabular-nums">{{ duration(g.avg) }}</td>
-            <td class="px-4 py-2 text-right"><DurationBadge :ms="g.p95" :slow="50" :very-slow="500" /></td>
-            <td class="px-4 py-2 text-right tabular-nums">{{ duration(g.total_time) }}</td>
-            <td v-if="showRoutes" class="px-4 py-2 text-right tabular-nums">{{ g.routes }}</td>
+            <td class="px-4 py-2.5 text-right tabular-nums">{{ count(g.count) }}</td>
+            <td class="px-4 py-2.5 text-right tabular-nums">{{ duration(g.avg) }}</td>
+            <td class="px-4 py-2.5 text-right"><DurationBadge :ms="g.p95" :slow="50" :very-slow="500" /></td>
+            <td class="px-4 py-2.5 text-right tabular-nums">{{ duration(g.total_time) }}</td>
+            <td v-if="showRoutes" class="px-4 py-2.5 text-right tabular-nums">{{ g.routes }}</td>
         </tr>
     </MetricTable>
 </template>
