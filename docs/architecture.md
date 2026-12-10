@@ -243,15 +243,15 @@ in UI unisce `issue_history` con `first_seen` e `regressed_at` della issue.
 | `spans`        | ts, project_id, environment, trace_id, segment_id, span_id, parent_span_id, op, group_hash (`bigint`), segment_name, segment_op, status, duration_ms, sample_rate (della transaction, per i conteggi pesati), http_status, cache_hit; nessuna descrizione grezza; unico `(project_id, segment_id, span_id, ts)` |
 | `span_groups`  | (project_id, group_hash) → op, descrizione normalizzata, first_seen: la descrizione di ogni gruppo, una volta sola (tabella normale) |
 | `query_repeats` | ts (della transaction), project_id, environment, segment_op, segment_name, trace_id, segment_id, group_hash, repeats, total_duration_ms, sample_rate: le query ripetute almeno 2 volte in una transaction statica (2B); unico `(project_id, segment_id, group_hash, ts)` |
-| `check_ins`    | ts, project_id, monitor, stato, durata |
-| `logs`         | ts, project_id, livello, testo, attributi (`jsonb`), trace_id |
+| `check_ins`    | ts, project_id, environment, monitor_id, check_in_id, status, duration_ms, trace_id; unico `(project_id, check_in_id, status, ts)` (3A) |
+| `logs`         | id (`uuidv7` da ingest), ts, project_id, environment, release, level, body, template, trace_id, span_id, attributes (`jsonb`); unico `(project_id, id, ts)` (3A) |
 
 ### Aggregati
 
 Le viste della dashboard non leggono mai le tabelle grezze per i grafici, ma continuous aggregates a
 1 minuto e, sopra questi, aggregati orari per i periodi lunghi (vedi
 [Trace e performance](#trace-e-performance-fase-2)): `transaction_stats_1m`/`_1h`/`_1d`,
-`span_stats_1m`/`_1h`/`_1d`, `issue_counts_1m`/`_1h`. Le viste per route, job, query, HTTP e cache sono filtri per `op` su questi.
+`span_stats_1m`/`_1h`/`_1d`, `issue_counts_1m`/`_1h`, dalla 3A `job_stats_1m`/`_1h`/`_1d` e `log_counts_1m`. Le viste per route, job, query, HTTP e cache sono filtri per `op` su questi.
 I percentili (p50, p95, p99) usano `uddsketch` di `timescaledb_toolkit`, quindi l'immagine di
 riferimento è `timescale/timescaledb-ha`, che include il toolkit.
 
@@ -404,6 +404,7 @@ dell'organizzazione o dell'account). `/` porta all'ultima organizzazione e all'u
   | `alerts.outbox` | 10 s | outbox → consegne, al massimo 1.000 righe dell'outbox per tick |
   | `alerts.deliver` | 10 s | invia le consegne dovute, al massimo 25 per tick e 60 s in tutto |
   | `alerts.prune` | 1 h | cancella le consegne più vecchie di 30 giorni |
+  | `monitors.evaluate` | 30 s | stati dei monitor e outbox `monitor_activity` (3A) |
 
 ### Alert (1C-1)
 
@@ -416,7 +417,8 @@ dell'organizzazione o dell'account). `/` porta all'ultima organizzazione e all'u
     `X-Ronda-Signature: t=<unix>,v1=<hex hmac-sha256 di "t.body">`, con un segreto per canale mostrato
     una volta e rigenerabile. In UI l'URL è mascherato (schema e host); né URL completo né segreto
     arrivano nelle props dopo la creazione.
-- **Regole, per progetto** (`alert_rules` + `alert_rule_channel`): trigger (`new`, `regressed`),
+- **Regole, per progetto** (`alert_rules` + `alert_rule_channel`): trigger (`new`, `regressed`; dalla 3A
+  `monitor_missed`, `monitor_failed`, `monitor_recovered`),
   environment (vuoto = tutti; una regola passa se un environment dell'attività è nella lista),
   canali dell'organizzazione del progetto, abilitata o no.
 - **Default:** creando un'organizzazione nasce il canale "Owners and admins" (email, owner+admin);
@@ -662,6 +664,139 @@ dell'organizzazione o dell'account). `/` porta all'ultima organizzazione e all'u
   stesso normalizzatore di `EventView` (strutture fisse, valori troncati, tutto come testo): le parti
   comuni si estraggono, non si duplicano.
 
+### Job, monitor e log (3A)
+
+Sul branch `fase-3`. Dati e calcolo degli stati, nessuna vista: le viste sono la 3B.
+
+- **Job: le transaction `queue.process`.** sentry-laravel apre una transaction per ogni *tentativo*
+  di un job, con questi attributi in `contexts.trace.data` (nomi letti dalle fixture e dal sorgente di
+  sentry-laravel 4.31):
+  - `messaging.message.id`: l'uuid del payload del job, uguale in tutti i tentativi;
+  - `messaging.message.retry.count`: `attempts() - 1`, cioè 0 al primo tentativo;
+  - `messaging.destination.name`: la coda (senza `queues:` né l'URL di SQS);
+  - `messaging.message.receive.latency`: **secondi** (float) tra la pubblicazione e l'inizio del
+    tentativo, da `sentry_publish_time` nel payload.
+
+  Diventano colonne di `transactions`: `message_id` (testo, al massimo 100 caratteri), `retry_count`,
+  `queue` e `queue_latency_ms` (la latenza convertita in millisecondi), con indice
+  `(project_id, message_id)`. Le altre transaction le hanno nulle.
+  - **Esito dei tentativi:** `JobProcessed` chiude la transaction con `ok`, `JobExceptionOccurred` con
+    `internal_error`. Un job che fa `release()` non lancia eccezioni, quindi il suo tentativo è `ok`: si
+    riconosce solo perché arriva un tentativo successivo con lo stesso `message_id`. Il timeout del
+    worker uccide il processo e la transaction di quel tentativo non parte mai (vedi le fixture).
+  - **Job fallito** = l'ultimo tentativo noto (il `retry_count` più alto, poi il `ts` più recente) per
+    quel `message_id` ha uno status diverso da `ok`. Si calcola dalle righe grezze con l'indice per
+    `message_id`, non dagli aggregati: un tentativo successivo può sempre cambiare l'esito.
+  - **Aggregati** `job_stats_1m` / `_1h` / `_1d` sulle `transactions` con `op = 'queue.process'`, per
+    (project_id, environment, name, queue):
+    - `jobs`: primi tentativi (`retry_count` 0 o assente), pesati con `1/sample_rate`;
+    - `attempts`: tutti i tentativi, pesati; `count`: tutti i tentativi, grezzi;
+    - `failed_attempts`: tentativi con `status` presente e diverso da `ok`, pesati;
+    - somma e `uddsketch` delle durate;
+    - somma, numero e `uddsketch` della latenza in coda, **solo sui primi tentativi**: un job
+      rilasciato o ritentato tiene il `sentry_publish_time` originale, quindi la latenza dei tentativi
+      successivi comprende i tentativi precedenti e il backoff.
+  - I comandi (`console.command`, `console.command.scheduled`) restano in `transaction_stats`, come le
+    stesse transaction `queue.process`.
+- **Monitor dello scheduler.**
+  - `monitors` (tabella normale): `project_id`, `environment` (`''` se assente), `slug` (al massimo 128
+    caratteri, come sentry-php), `schedule_type` (`crontab` o `interval`, nullo senza configurazione),
+    `schedule_value` (l'espressione, o il numero dell'intervallo), `schedule_unit` (`minute`, `hour`,
+    `day`, `week`, `month`, `year`), `timezone`, `checkin_margin` e `max_runtime` (minuti), `state`,
+    `last_checkin_at`, `last_status`, `next_expected_at`, `evaluated_at`, `muted`, `created_at`,
+    `updated_at`; unico `(project_id, environment, slug)`.
+  - `check_ins` (hypertable, chunk giornalieri, compressione dopo 1 giorno, retention 30 giorni): `ts`,
+    `project_id`, `environment`, `monitor_id`, `check_in_id`, `status`, `duration_ms`, `trace_id`.
+  - **Chi scrive cosa.** Ingest crea il monitor al primo check-in e, quando il check-in porta un
+    `monitor_config` valido, ne aggiorna la configurazione; aggiorna `last_checkin_at` e `last_status`.
+    I `GRANT` di `ronda_ingest` sono per colonna: `state`, `next_expected_at`, `evaluated_at` e `muted`
+    non gli sono scrivibili, sono del worker e della dashboard.
+  - **Un check-in senza timestamp.** L'item `check_in` non ha un timestamp: `ts` è il `sent_at`
+    dell'header dell'envelope, se c'è e passa le stesse regole del timestamp degli eventi, altrimenti
+    l'orario di ricezione. Così un envelope rimandato tale e quale ha lo stesso `ts`.
+  - **Deduplica:** `check_ins` è unico su `(project_id, check_in_id, status, ts)`. Uno stesso
+    `check_in_id` ha più righe, una per stato (`in_progress`, poi `ok` o `error`); un envelope
+    rimandato ripete stato e `sent_at` e non aggiunge nulla. Il monitor si aggiorna solo dalle righe
+    inserite davvero, e solo se il check-in è il più recente che conosce (`ts >= last_checkin_at`):
+    un check-in vecchio arrivato in ritardo non riporta indietro né stato né configurazione.
+  - **Durata:** sentry-laravel 4.31 manda `duration: null` anche nel check-in finale. `duration_ms` è
+    quella dell'SDK quando c'è (secondi → ms); altrimenti la vista della 3B la ricava dalla riga
+    `in_progress` con lo stesso `check_in_id`.
+  - **Tetto:** al massimo 1.000 monitor per progetto (lo slug viene dall'SDK). Oltre, i check-in di
+    slug nuovi si scartano e si contano in `client_outcomes` (`monitor`, `monitor_limit`). I check-in
+    non hanno un limite al minuto, come i client report: li limitano la dimensione degli envelope e il
+    buffer.
+  - **Configurazione** (`monitor_config` dell'SDK, mandata con il check-in `in_progress`): schedule
+    `crontab` (5 campi o un descrittore `@daily`…, al massimo 100 caratteri) o `interval` (intero da 1 a
+    10.000 con un'unità), `timezone` che `time.LoadLocation` conosce (default `UTC`), `checkin_margin`
+    da 1 a 1.440 minuti (default 1), `max_runtime` da 1 a 10.080 minuti (default 30): i default sono
+    quelli di Sentry. Una configurazione non valida non fa scartare il check-in, che si salva senza;
+    il monitor tiene quella che aveva.
+  - **Stati, calcolati solo dal tick `monitors.evaluate` del worker** (ogni 30 s). Prende con
+    `FOR UPDATE SKIP LOCKED` i monitor che possono cambiare stato: mai valutati, con un check-in
+    successivo all'ultima valutazione, con la scadenza (`next_expected_at + checkin_margin`) passata, o
+    con un `in_progress` in corso. Per ognuno:
+    - `next_expected_at` = prossima esecuzione dopo l'ultimo check-in (o dopo la creazione), calcolata
+      con `robfig/cron/v3` nel `timezone` del monitor (il parser di `go.laravel.com/schedule` non è
+      esportato e lavora solo in UTC), o aggiungendo l'intervallo;
+    - `last_status = in_progress`: `timeout` se è più vecchio di `max_runtime`, altrimenti lo stato
+      non cambia (il run è in corso, non è mancato);
+    - altrimenti, `missed` se l'ora attuale ha passato `next_expected_at + checkin_margin`;
+    - altrimenti `failed` se l'ultimo check-in è `error`, `ok` se è `ok`.
+    Lo stato iniziale è `unknown`. Un monitor senza configurazione non ha `next_expected_at` e non può
+    essere `missed`, ma può essere `failed`, `ok` e `timeout`. Un'espressione che `robfig/cron`
+    rifiuta vale come assenza di configurazione.
+  - **Outbox `monitor_activity`**, scritta nella stessa transazione solo quando lo stato cambia:
+    verso `missed` → `monitor_missed`; verso `failed` o `timeout` → `monitor_failed`; da `missed`,
+    `failed` o `timeout` verso `ok` → `monitor_recovered`. Un monitor che resta `missed` non scrive
+    altro, quindi un run mancato dà un solo alert. Un monitor `muted` cambia stato ma non scrive
+    l'outbox.
+  - **Orologio:** il tick riceve l'ora da `date.Now(ctx)` e la passa alle query come parametro, mai
+    `now()` nell'SQL: i test controllano le transizioni con un orologio finto.
+- **Alert dei monitor.** I trigger `monitor_missed`, `monitor_failed` e `monitor_recovered` si
+  aggiungono a `new` e `regressed`; il filtro per environment usa l'environment del monitor. Il tick
+  `alerts.outbox` legge anche `monitor_activity`, con lo stesso `SKIP LOCKED`; le attività dei
+  monitor diventano consegne separate da quelle delle issue (una per canale e progetto per tick), con
+  monitor, stato, ultimo check-in e prossima esecuzione attesa. Lo slug viene dall'SDK: si neutralizza
+  come titolo e culprit delle issue, e l'oggetto della mail contiene solo progetto e conteggi. La
+  migrazione aggiunge `monitor_missed` e `monitor_failed` alle regole di default dei progetti esistenti
+  (quelle che si chiamano ancora "New issues and regressions" con i soli trigger `new` e `regressed`),
+  e le nuove regole di default nascono con tutti e quattro.
+- **Log strutturati.**
+  - Item `log` (`application/vnd.sentry.items.log+json`): un contenitore con `items`, ognuno con
+    `timestamp` (secondi, float), `level`, `body`, `trace_id` e `attributes` tipizzati
+    (`{"type": "string|integer|double|boolean", "value": …}`).
+  - `logs` (hypertable, chunk giornalieri, compressione dopo 1 giorno segmentata per `project_id`,
+    retention 30 giorni): `id`, `ts`, `project_id`, `environment`, `release`, `level`, `body` (troncato
+    a 8 KB), `template`, `trace_id`, `span_id`, `attributes` (`jsonb`, valori semplici). Indici
+    `(project_id, ts desc)`, `(project_id, trace_id)` e l'unico `(project_id, id, ts)`.
+  - **Colonne dagli attributi:** `sentry.environment` → `environment`, `sentry.release` → `release`,
+    `sentry.message.template` → `template`, `sentry.trace.parent_span_id` → `span_id`; questi non
+    restano negli attributi. Gli altri `sentry.*` (SDK, origin, parametri del template) restano.
+  - **Livelli:** `trace`, `debug`, `info`, `warn`, `error`, `fatal`; un livello sconosciuto diventa `info`.
+  - **Limiti:** 1.000 log per item, 8 KB di body, 100 attributi per log (i primi in ordine di chiave),
+    chiavi fino a 200 byte, valori di testo fino a 2 KB. Scrubbing delle chiavi come per gli eventi
+    (`password`, `token`, … → `[Filtered]`); il body non si tocca, come il messaggio di un evento.
+  - **`id` e deduplica:** i log non hanno un id dall'SDK. L'`id` è un `uuidv7`: i 48 bit di tempo sono
+    i millisecondi del timestamp del log, i bit casuali vengono dallo sha256 del contenuto (timestamp
+    al nanosecondo, livello, body, trace, span e attributi). Un envelope rimandato produce gli stessi
+    id e `(project_id, id, ts)` lo scarta; due log identici nello stesso istante diventano uno solo, e
+    non c'è modo di distinguerli.
+  - `log_counts_1m` (aggregato continuo, real-time) per (project_id, environment, level), per gli
+    istogrammi; stesse policy degli aggregati al minuto.
+  - sentry-laravel manda i log del canale `sentry_logs` senza template: il messaggio di Monolog arriva
+    così com'è, placeholder `{x}` compresi, e il contesto diventa attributi (appiattiti con il punto).
+    Il template c'è solo con `\Sentry\logger()->info('… %s', [$valore])`. `@sentry/vue` 11 lo manda con
+    `Sentry.logger.fmt`.
+- **Rate limit dei log:** categoria `log_item`, colonna `projects.logs_per_minute` (default 120.000), un
+  gettone per log: un item con 100 log ne prende 100 e, se non bastano, si scarta tutto e si conta per
+  log in `client_outcomes` (`log_item`, `rate_limited`). Gli altri item dell'envelope passano.
+- **Fuso orario:** i crontab si valutano nel `timezone` del monitor. I binari di ingest e di web
+  importano `time/tzdata`: l'immagine distroless non ha `/usr/share/zoneinfo` e non deve dipendere dai
+  file di sistema.
+- **Item gestiti:** `check_in` e `log` non si contano più come `unsupported_item`; `otel_log` resta non
+  gestito.
+
 ## Funzionalità per fasi
 
 Cinque fasi, ognuna rilasciabile da sola. Alla fine della fase 1 il progetto sostituisce già
@@ -687,10 +822,10 @@ quando il criterio del gate è soddisfatto.
 - 2C: waterfall della singola trace con gli errori collegati.
 - *Gate:* numeri coerenti con Nightwatch sulla stessa app, in parallelo.
 
-**Fase 3 · Job e log**
-- Job (`queue.process`) con esito, durata e tentativi.
-- Monitor dello scheduler via check-in, alert sui run mancati.
-- Log strutturati collegati alla trace.
+**Fase 3 · Job e log** (sul branch `fase-3`)
+- 3A: dati di job (`queue.process` con esito, durata, tentativi e latenza in coda), check-in e log
+  dall'envelope agli aggregati; stati dei monitor e alert sui run mancati, falliti e ripresi; nessuna UI.
+- 3B: viste di job, monitor e log, log collegati alla trace.
 - *Gate:* tutte le app dei clienti migrate.
 
 **Fase 4 · Rifiniture**
