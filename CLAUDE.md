@@ -11,8 +11,12 @@ senza eventi persi, `docs/deploy.md` § 7): `main` non si tocca. **Fase 2 comple
 `fase-2`**, in attesa del gate della fase 1 per il merge: transaction e span da ingest agli aggregati
 continui (al minuto, orari, giornalieri), N+1 in ingestion, rate limit per categoria, viste richieste,
 query, N+1, HTTP in uscita e cache (`apps/web/telemetry`, `Range` sceglie gli aggregati), trace
-dell'organizzazione con waterfall ed errori. Il gate della fase 2 (confronto con Nightwatch) è descritto
-in `docs/gate-fase-2.md`. Non anticipare il lavoro delle fasi successive.
+dell'organizzazione con waterfall ed errori, interfaccia rifatta con shadcn-vue. Il gate della fase 2
+(confronto con Nightwatch) è descritto in `docs/gate-fase-2.md`. **Fase 3A completa sul branch `fase-3`**
+(da `fase-2`, che non si tocca): tentativi dei job (`queue.process`) con `job_stats` ai tre livelli,
+check-in e monitor (stato calcolato solo dal tick `monitors.evaluate` del worker, alert
+`monitor_missed`/`monitor_failed`/`monitor_recovered`), log strutturati con `log_counts_1m` e rate limit
+`logs_per_minute`; nessuna vista, che sono la 3B. Non anticipare il lavoro delle fasi successive.
 
 ## Layout
 
@@ -50,9 +54,9 @@ cd apps/web && npm run types:check && npm run check && npm run build
 # Per mandare le mail a Mailpit: MAIL_MAILER=smtp MAIL_HOST=127.0.0.1 MAIL_PORT=1025 MAIL_ENCRYPTION=none
 cd apps/web && laravel dev
 
-# Worker da solo (job in coda + tick alerts.outbox, alerts.deliver, alerts.prune)
+# Worker da solo (job in coda + tick alerts.outbox, alerts.deliver, alerts.prune, monitors.evaluate)
 cd apps/web && go run . queue:work
-# Un giro di outbox e consegne, subito (debug)
+# Un giro di valutazione dei monitor, outbox e consegne, subito (debug)
 cd apps/web && go run . ronda:alerts:run
 
 # Progetto e chiave DSN da console (stesso codice della UI; --owner serve per un'organizzazione nuova)
@@ -97,6 +101,10 @@ go test ./pkg/telemetry/normalize -run '^$' -fuzz FuzzNormalizeSQL -fuzztime 30s
 go test ./pkg/telemetry/normalize -run '^$' -fuzz FuzzNormalizeURL -fuzztime 30s
 cd apps/web && go test ./telemetry -run '^$' -fuzz FuzzBuildTrace -fuzztime 30s   # waterfall con genitori ostili
 go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseTransaction -fuzztime 30s
+go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseCheckIn -fuzztime 30s
+go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseLogs -fuzztime 30s
+# Log a ritmo costante: envelope con un item di 100 log (body ~200 byte, 5 attributi)
+go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 200 -logs 100 -duration 60s
 ```
 
 ## Regole non negoziabili
@@ -150,7 +158,12 @@ go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseTransaction -fuzztime 30s
 - I test che hanno bisogno di eventi li inseriscono dalle fixture vere con `storeEvent`
   (`tests/feature/telemetry_helpers_test.go`), che passa da `ronda/telemetry/event`.
 - Il lavoro periodico è un tick in `commands/alerts.go` con `When: host.IsWorker()`: mai in `web`.
-  Le righe condivise tra worker si prendono con `FOR UPDATE SKIP LOCKED`.
+  Le righe condivise tra worker si prendono con `FOR UPDATE SKIP LOCKED`. Il tempo dei tick viene da
+  `date.Now(ctx)` passato come parametro, mai `now()` nell'SQL, così i test usano l'orologio finto.
+- Lo stato dei monitor lo scrive solo il worker (`actions.EvaluateMonitors`); ingest ha i `GRANT` solo
+  per configurazione e ultimo check-in. Le attività di monitor e issue diventano consegne separate.
+- I test della dashboard girano in una transazione (`RefreshDatabase`): la concorrenza tra worker si
+  prova negli integration test di ingest, con processi `ronda:alerts:run` veri.
 - Le richieste HTTP verso URL scelti dagli utenti passano solo da `services.From(ctx).Webhooks`
   (`support/webhook`): IP risolto controllato alla connessione, niente redirect, niente proxy. Gli errori
   e `last_error` non contengono mai l'URL di un webhook (`actions.MaskURL`).

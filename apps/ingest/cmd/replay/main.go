@@ -4,8 +4,11 @@
 // again and again with a new event_id, trace_id, span ids and timestamps,
 // and as many spans as asked (the fixture's, repeated; -1 keeps them as they
 // are). Durations vary around 200 ms, so charts and percentiles have a shape.
+// With -logs N it sends log items instead, N logs each: bodies of about 200
+// bytes with 5 attributes, levels and trace ids varied.
 //
 //	go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 1 -key <public key> -rate 200 -spans 30 -duration 60s
+//	go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 1 -key <public key> -rate 200 -logs 100 -duration 60s
 package main
 
 import (
@@ -38,15 +41,20 @@ func main() {
 	spans := flag.Int("spans", 30, "spans per transaction; -1 sends the fixture's own")
 	duration := flag.Duration("duration", 30*time.Second, "how long to send")
 	workers := flag.Int("workers", 32, "concurrent requests")
+	logs := flag.Int("logs", 0, "send log items of this many logs instead of transactions")
 	flag.Parse()
-	if *key == "" || *rate <= 0 || *spans < -1 {
+	if *key == "" || *rate <= 0 || *spans < -1 || *logs < 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
 
-	tmpl, err := template(*fixture, *spans)
-	if err != nil {
-		log.Fatal(err)
+	build, rowsPerEnvelope := logEnvelope(*logs), *logs
+	if *logs == 0 {
+		tmpl, err := template(*fixture, *spans)
+		if err != nil {
+			log.Fatal(err)
+		}
+		build, rowsPerEnvelope = tmpl.envelope, len(tmpl.spans)+1
 	}
 	endpoint := fmt.Sprintf("%s/api/%d/envelope/", strings.TrimRight(*url, "/"), *project)
 	auth := "Sentry sentry_version=7, sentry_key=" + *key + ", sentry_client=ronda-replay/1"
@@ -65,7 +73,7 @@ func main() {
 	for range *workers {
 		wg.Go(func() {
 			for range jobs {
-				body := tmpl.envelope(time.Now())
+				body := build(time.Now())
 				req, _ := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 				req.Header.Set("X-Sentry-Auth", auth)
 				req.Header.Set("Content-Type", "application/x-sentry-envelope")
@@ -119,8 +127,8 @@ loop:
 	close(jobs)
 	wg.Wait()
 	secs := time.Since(start).Seconds()
-	fmt.Printf("total: sent %d, ok %d (%.0f tx/s, %.0f rows/s), 503/429 %d, other %d, not sent %d\n",
-		sent.Load(), ok.Load(), float64(ok.Load())/secs, float64(ok.Load())*float64(len(tmpl.spans)+1)/secs,
+	fmt.Printf("total: sent %d, ok %d (%.0f envelopes/s, %.0f rows/s), 503/429 %d, other %d, not sent %d\n",
+		sent.Load(), ok.Load(), float64(ok.Load())/secs, float64(ok.Load())*float64(rowsPerEnvelope)/secs,
 		unavailable.Load(), other.Load(), late.Load())
 	if e := firstErr.Load(); e != nil {
 		fmt.Println("first other:", e)
@@ -226,6 +234,49 @@ func (t *tmpl) envelope(now time.Time) []byte {
 	b.Write(payload)
 	b.WriteByte('\n')
 	return b.Bytes()
+}
+
+var (
+	levels = []string{"debug", "info", "info", "info", "warn", "error"}
+	words  = strings.Fields("order shipped payment declined user signed in cache warmed report generated invoice sent queue drained retry scheduled webhook delivered session expired export finished")
+)
+
+// logEnvelope builds envelopes of one log item with n logs, each with a body
+// of about 200 bytes, the environment and 5 attributes.
+func logEnvelope(n int) func(time.Time) []byte {
+	return func(now time.Time) []byte {
+		traceID := id(16)
+		logs := make([]map[string]any, n)
+		for i := range logs {
+			var body strings.Builder
+			for body.Len() < 190 {
+				body.WriteString(words[mrand.IntN(len(words))])
+				body.WriteByte(' ')
+			}
+			fmt.Fprintf(&body, "#%d", mrand.IntN(100000))
+			logs[i] = map[string]any{
+				"timestamp": float64(now.UnixMicro())/1e6 + float64(i)/1e6,
+				"level":     levels[mrand.IntN(len(levels))],
+				"body":      body.String(),
+				"trace_id":  traceID,
+				"attributes": map[string]any{
+					"sentry.environment": map[string]any{"type": "string", "value": "production"},
+					"user.id":            map[string]any{"type": "integer", "value": mrand.IntN(5000)},
+					"http.route":         map[string]any{"type": "string", "value": "/orders/{id}"},
+					"duration_ms":        map[string]any{"type": "double", "value": mrand.Float64() * 500},
+					"cache.hit":          map[string]any{"type": "boolean", "value": mrand.IntN(2) == 0},
+					"order.id":           map[string]any{"type": "string", "value": id(6)},
+				},
+			}
+		}
+		payload, _ := json.Marshal(map[string]any{"items": logs})
+		var b bytes.Buffer
+		fmt.Fprintf(&b, `{"sent_at":%q}`, now.UTC().Format(time.RFC3339Nano))
+		fmt.Fprintf(&b, "\n{\"type\":\"log\",\"item_count\":%d,\"content_type\":\"application/vnd.sentry.items.log+json\",\"length\":%d}\n", n, len(payload))
+		b.Write(payload)
+		b.WriteByte('\n')
+		return b.Bytes()
+	}
 }
 
 func id(n int) string {

@@ -28,7 +28,8 @@ func addLogs(ctx context.Context) error {
 			span_id     bigint,
 			attributes  jsonb       not null default '{}'
 		);
-		select create_hypertable('logs', by_range('ts', interval '1 day'));
+		-- Every query filters by project_id first: no index on ts alone.
+		select create_hypertable('logs', by_range('ts', interval '1 day'), create_default_indexes => false);
 		create unique index logs_project_id_id_ts_unique on logs (project_id, id, ts);
 		create index logs_project_id_ts_index on logs (project_id, ts desc);
 		create index logs_project_id_trace_id_index on logs (project_id, trace_id) where trace_id is not null;

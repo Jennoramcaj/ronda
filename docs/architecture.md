@@ -796,6 +796,19 @@ Sul branch `fase-3`. Dati e calcolo degli stati, nessuna vista: le viste sono la
   file di sistema.
 - **Item gestiti:** `check_in` e `log` non si contano più come `unsupported_item`; `otel_log` resta non
   gestito.
+- **Misure (3A)**, sullo stack di `compose.local.yml` (Mac a 12 core, VM OrbStack da 14 GB), `cmd/replay
+  -logs 100` dentro la rete Docker, log da ~200 byte con 5 attributi:
+  - **Ingest:** 45.000 log/s per 60 s senza `503`; a 49.000 il 2% delle richieste è `503`, a 57.000 il
+    5%. Nessun batch perso: le righe in `logs` sono esattamente i log accettati.
+  - **Spazio:** ~570 byte per log con gli indici prima della compressione, ~135 dopo (4,2×): 10 milioni
+    di log sono ~5,4 GB il primo giorno e ~1,3 GB dopo (misurati su 15,5 milioni).
+  - **Ricerca `ILIKE '%…%'`** sul body, 24 ore, 15,5 milioni di log di un progetto, `order by ts desc
+    limit 50`: 1,6 ms per un termine frequente (l'indice `(project_id, ts desc)` si ferma ai primi 50),
+    14,6 s per un termine assente (scansione di tutto il giorno, 5 worker paralleli, ~1 milione di righe
+    al secondo); un `count(*)` dei risultati 9,4 s. Per la 3B: nessun indice trigram (pg_trgm su un body
+    scritto a 45.000 righe al secondo è un costo che non serve finché la ricerca è rara), ma finestra di
+    default di 1 ora, paginazione per `(ts, id)` senza contare i risultati e un `statement_timeout` sulle
+    query di ricerca, con un messaggio che chiede di restringere l'intervallo.
 
 ## Funzionalità per fasi
 
@@ -848,6 +861,22 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   per i progetti browser.
 - Richieste in decodifica contemporanee limitate (default 32, oltre → `503`): ogni richiesta può tenere
   in memoria fino a 10 MB di body e gli eventi decodificati.
+- Check-in e log (3A): slug fino a 128 caratteri senza caratteri di controllo, crontab fino a 100
+  caratteri di soli caratteri cron, fuso che `time.LoadLocation` conosce (mai `Local`, nomi con `..`
+  rifiutati da Go), margini e durate entro limiti; al massimo 1.000 monitor per progetto. Log: 1.000 per
+  item, 8 KB di body, 100 attributi da 2 KB con chiavi da 200 byte, numeri fino a 32 cifre; un envelope
+  con più righe dell'intero buffer è `413`. Lo stato dei monitor non è scrivibile da `ronda_ingest`
+  (`GRANT` per colonna, `TestIntegrationIngestCannotWriteMonitorState`). Lo slug arriva dall'SDK: nelle
+  mail lo escapa `html/template` e non entra nell'oggetto, Slack e Discord lo ricevono neutralizzato.
+  I check-in non hanno un limite al minuto: una chiave in mani sbagliate può riempire `check_ins` del
+  proprio progetto fino alla retention, non crea monitor oltre il tetto.
+- **Aperto (review 3A): righe in chunk già compressi.** Ingest accetta timestamp fino alla retention,
+  quindi una riga più vecchia di un giorno o due finisce in un chunk compresso. Lì ogni inserimento
+  controlla l'indice unico decomprimendo i batch con cui potrebbe confliggere: ~1.000 log al secondo
+  invece di 45.000, con o senza `ON CONFLICT`. Con la chiave DSN di un progetto (pubblica in un bundle
+  browser), restando sotto `logs_per_minute`, si satura il writer condiviso e si fanno rispondere `503`
+  a tutti i progetti. Vale per ogni hypertable con un indice unico, `events` compresa: non è nato con la
+  3A. Da decidere prima del merge.
 
 ### Dashboard
 - Pensata per stare dietro una rete privata (nel deploy di riferimento, solo Tailscale), ma sicura

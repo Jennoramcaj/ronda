@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,6 +36,9 @@ var spanColumns = []string{"ts", "project_id", "environment", "trace_id", "segme
 // client_outcomes, and their query repeats are dropped. Query repeats are
 // keyed by (segment_id, group_hash, ts), so a resent transaction adds none.
 func writeTraces(ctx context.Context, tx pgx.Tx, traces []Items, res *Result) error {
+	if !slices.ContainsFunc(traces, func(t Items) bool { return len(t.Transactions)+len(t.Spans) > 0 }) {
+		return nil // a batch of check-ins and logs only
+	}
 	_, err := tx.Exec(ctx, `
 		create temp table transaction_staging (
 			ts timestamptz, received_at timestamptz, project_id bigint, environment text, release text, trace_id uuid,

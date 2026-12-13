@@ -47,7 +47,7 @@ func addMonitorTables(ctx context.Context) error {
 			duration_ms double precision,
 			trace_id    uuid
 		);
-		select create_hypertable('check_ins', by_range('ts', interval '1 day'));
+		select create_hypertable('check_ins', by_range('ts', interval '1 day'), create_default_indexes => false);
 		create unique index check_ins_project_id_check_in_id_status_ts_unique on check_ins (project_id, check_in_id, status, ts);
 		create index check_ins_project_id_monitor_id_ts_index on check_ins (project_id, monitor_id, ts desc);
 		alter table check_ins set (

@@ -411,6 +411,34 @@ primo giorno), circa 30 dopo; gli aggregati al minuto, compressi dopo un giorno,
 degli span compressi. Con 50 transaction al secondo da 30 span sono circa 40 GB per il giorno corrente e
 4 GB per ognuno dei 6 giorni successivi: tienine conto nel volume.
 
+### Aggiornare alla fase 3 (job, monitor e log)
+
+La 3A aggiunge le colonne dei job a `transactions`, `job_stats_1m`/`_1h`/`_1d`, `monitors`, `check_ins`,
+`monitor_activity`, `logs`, `log_counts_1m` e `projects.logs_per_minute`: 6 migrazioni, solo additive,
+nessun passo da superuser (il toolkit c'è già dalla fase 2).
+
+1. **Backup Now** sulla risorsa database e rilascio come al solito.
+2. Verifica:
+
+   ```sh
+   docker exec $DB psql -U postgres -d ronda -Atc "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'"   # 12
+   docker exec $DB psql -U postgres -d ronda -Atc "select name, triggers from alert_rules"   # le regole di default con monitor_missed e monitor_failed
+   ```
+
+3. **SDK.** Nelle app Laravel, `->sentryMonitor('<slug>')` sui comandi schedulati che vuoi sorvegliare
+   (`checkInMargin` e `maxRuntime` in minuti; senza, valgono 1 e 30); `SENTRY_ENABLE_LOGS=true` e il
+   canale `sentry_logs` nello stack per i log. I job in coda arrivano da soli se il tracing è attivo.
+4. **Worker.** Lo stato dei monitor lo calcola il tick `monitors.evaluate` (ogni 30 s) del worker: senza
+   worker in piedi i monitor restano `unknown` e non arriva nessun alert.
+
+**Spazio dei log.** Circa 570 byte per log con gli indici il primo giorno, 135 dopo la compressione: 10
+milioni di log al giorno sono ~5,4 GB per il giorno corrente e ~1,3 GB per ognuno dei 29 successivi.
+
+**Rollback.** Possibile: le migrazioni aggiungono soltanto. L'unica modifica ai dati è l'aggiunta di
+`monitor_missed` e `monitor_failed` ai trigger delle regole di default: l'immagine della fase 2 le
+ignora nella consegna, ma il suo form rifiuta più di due trigger, quindi quelle regole non si salvano dal
+form finché non si torna alla fase 3 (o si tolgono i due trigger a mano nel database).
+
 ## 10. Migrazione da GlitchTip
 
 Ronda riceve gli stessi SDK Sentry: per ogni app basta cambiare il DSN.
