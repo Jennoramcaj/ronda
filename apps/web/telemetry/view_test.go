@@ -291,3 +291,19 @@ func FuzzEventView(f *testing.F) {
 		}
 	})
 }
+
+// An event older than a day is stored at its arrival: the page shows the SDK's
+// own timestamp, from the payload, as the moment it occurred.
+func TestEventViewOccurredAtIsThePayloadTimestamp(t *testing.T) {
+	e, parts := fixtureEvent(t, "sentry.php.laravel/4.31.0", "unhandled-exception")
+	occurred := e.TS
+	e.TS = occurred.Add(72 * time.Hour)
+	e.ReceivedAt = e.TS
+	if v := NewEventView(e, parts); v.OccurredAt.Sub(occurred).Abs() > time.Microsecond { // float seconds in the payload
+		t.Errorf("OccurredAt = %s, want the payload's %s", v.OccurredAt, occurred)
+	}
+	e.Payload = []byte(`{}`)
+	if v := NewEventView(e, parts); !v.OccurredAt.Equal(e.TS) {
+		t.Errorf("without a payload timestamp, OccurredAt = %s, want ts %s", v.OccurredAt, e.TS)
+	}
+}

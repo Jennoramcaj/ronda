@@ -81,11 +81,18 @@ const navigation = computed(() => {
     ].map((item) => ({ ...item, href: item.id && item.id !== current ? eventUrl(item.id) : undefined }));
 });
 
+// Occurred and received apart by more than a minute: a late event, whose ts is its arrival.
+const late = computed(
+    () =>
+        !!props.event &&
+        Math.abs(new Date(props.event.received_at).getTime() - new Date(props.event.occurred_at).getTime()) > 60_000,
+);
+
 function offset(timestamp: string | null): string {
     if (!timestamp || !props.event) {
         return '';
     }
-    const seconds = (new Date(timestamp).getTime() - new Date(props.event.ts).getTime()) / 1000;
+    const seconds = (new Date(timestamp).getTime() - new Date(props.event.occurred_at).getTime()) / 1000;
     return `${seconds >= 0 ? '+' : ''}${seconds.toFixed(Math.abs(seconds) < 10 ? 2 : 0)}s`;
 }
 
@@ -212,9 +219,19 @@ const timeline = computed(() => {
                     <dt class="text-muted-foreground">Event</dt>
                     <dd class="font-mono">{{ event.event_id.slice(0, 8) }}</dd>
                 </div>
-                <div class="flex gap-1.5">
+                <template v-if="late">
+                    <div class="flex gap-1.5">
+                        <dt class="text-muted-foreground">Occurred at</dt>
+                        <dd><time :datetime="event.occurred_at">{{ absolute(event.occurred_at) }}</time></dd>
+                    </div>
+                    <div class="flex gap-1.5">
+                        <dt class="text-muted-foreground">Received at</dt>
+                        <dd><time :datetime="event.received_at">{{ absolute(event.received_at) }}</time></dd>
+                    </div>
+                </template>
+                <div v-else class="flex gap-1.5">
                     <dt class="text-muted-foreground">At</dt>
-                    <dd><time :datetime="event.ts">{{ absolute(event.ts) }}</time></dd>
+                    <dd><time :datetime="event.occurred_at">{{ absolute(event.occurred_at) }}</time></dd>
                 </div>
                 <div v-if="event.environment" class="flex gap-1.5">
                     <dt class="text-muted-foreground">Environment</dt>

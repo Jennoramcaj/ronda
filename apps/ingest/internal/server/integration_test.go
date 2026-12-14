@@ -24,8 +24,6 @@ import (
 
 	"ronda/ingest/internal/projects"
 	"ronda/ingest/internal/store"
-	"ronda/telemetry/envelope"
-	"ronda/telemetry/event"
 )
 
 // Integration tests run when RONDA_TEST_DATABASE_URL points at a Postgres
@@ -173,8 +171,12 @@ func integrationHarnessWith(t *testing.T, url string) (*harness, *pgxpool.Pool, 
 		t.Fatal(err)
 	}
 
+	// The fixtures were recorded days ago: tests that are not about late rows
+	// take them as they are. late_test.go restores the production rules.
 	cfg := testConfig()
+	cfg.EventsRetention = 10 * 365 * 24 * time.Hour
 	h := newHarness(t, cfg, db, keySource{})
+	h.srv.lateAfter = cfg.EventsRetention
 	keys := h.srv.keys
 	if err := keys.Load(ctx, db); err != nil {
 		t.Fatal(err)
@@ -451,14 +453,11 @@ func TestIntegrationTimestampsIgnoreTheSessionTimeZone(t *testing.T) {
 	u.RawQuery = q.Encode()
 
 	h, admin, _, _ := integrationHarnessWith(t, u.String())
-	file := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "unhandled-exception-event.envelope")
-	if got := h.do(t, request{key: keyA, body: readFile(t, file)}).StatusCode; got != 200 {
-		t.Fatal(got)
-	}
-	h.buf.Flush(context.Background())
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	sendBody(t, h, lateEvent(t, "c8", at))
 
-	// The fixture's own timestamp, whatever the session's time zone.
-	want := fixtureTimestamp(t, readFile(t, file)).UTC().Format("2006-01-02 15:04:05.000000")
+	// The event's own timestamp, at.5.
+	want := at.UTC().Format("2006-01-02 15:04:05") + ".500000"
 	if ts := query[string](t, admin, `select to_char(ts at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') from events`); ts != want {
 		t.Errorf("events.ts = %s UTC, want %s", ts, want)
 	}
@@ -723,13 +722,14 @@ func TestIntegrationIssueEnvironments(t *testing.T) {
 func TestIntegrationRegressionRespectsResolvedAt(t *testing.T) {
 	h, admin, _, _ := integrationHarness(t)
 	ctx := context.Background()
-	sendBody(t, h, laravelEvent(t, "c8", ""))
+	// Explicit timestamps: the fixture's own is more than LateAfter old.
+	sendBody(t, h, lateEvent(t, "c8", time.Now().Add(-3*time.Hour)))
 
 	// Resolved after the events now arriving: a late event leaves it resolved.
 	if _, err := admin.Exec(ctx, `update issues set status = 'resolved', resolved_at = (select max(ts) from events) + interval '1 hour'`); err != nil {
 		t.Fatal(err)
 	}
-	sendBody(t, h, laravelEvent(t, "e1", ""))
+	sendBody(t, h, lateEvent(t, "e1", time.Now().Add(-3*time.Hour)))
 	if s := query[string](t, admin, `select status || ' ' || times_seen || ' ' || (resolved_at is not null) || ' ' || (regressed_at is null) from issues`); s != "resolved 2 true true" {
 		t.Errorf("issue after an event older than its resolution: %s, want resolved 2 true true", s)
 	}
@@ -738,7 +738,7 @@ func TestIntegrationRegressionRespectsResolvedAt(t *testing.T) {
 	if _, err := admin.Exec(ctx, `update issues set resolved_at = (select min(ts) from events) - interval '1 hour'`); err != nil {
 		t.Fatal(err)
 	}
-	sendBody(t, h, laravelEvent(t, "e2", ""))
+	sendBody(t, h, lateEvent(t, "e2", time.Now().Add(-time.Hour)))
 	if s := query[string](t, admin, `select status || ' ' || times_seen || ' ' || (resolved_at is null) || ' ' || (regressed_at is not null) from issues`); s != "unresolved 3 true true" {
 		t.Errorf("issue after a newer event: %s, want unresolved 3 true true", s)
 	}
@@ -890,24 +890,4 @@ func fixtureEventID(t *testing.T) string {
 		t.Fatalf("no event_id in the fixture header: %v", err)
 	}
 	return h.EventID
-}
-
-// fixtureTimestamp is the timestamp of the first event item of an envelope.
-func fixtureTimestamp(t *testing.T, body []byte) time.Time {
-	t.Helper()
-	env, err := envelope.Parse(body, envelope.Limits{MaxItems: 100, MaxItemSize: 1 << 20})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, it := range env.Items {
-		if it.Type == "event" {
-			e, err := event.Parse(it.Payload, env.Header.EventID, event.DefaultLimits)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return e.Timestamp
-		}
-	}
-	t.Fatal("no event item")
-	return time.Time{}
 }
