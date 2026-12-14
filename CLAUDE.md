@@ -6,22 +6,26 @@ dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react
 **`docs/architecture.md` è la fonte di tutte le decisioni.** Leggilo prima di lavorare su una nuova
 area; se il codice deve divergere, prima si aggiorna il documento.
 
-Stato: fasi 1, 2, 3, 4A e 4B complete su `main`. **Ronda non è ancora in produzione:** il primo deploy avviene
-dopo la fase 4, e da lì si verificano in ordine i gate delle fasi 1, 2 e 3 (`docs/architecture.md`,
-"Funzionalità per fasi"; il gate della fase 2 è in `docs/gate-fase-2.md`). Si lavora su `main`, con un
-commit per step; niente branch per le fasi. Fasi fatte: 1 errori, issue, alert e deploy; 2 transaction e
-span con aggregati continui, viste di performance e trace (`apps/web/telemetry`, `Range` sceglie gli
-aggregati); 3 job, comandi, scheduler (stato dei monitor solo dal tick `monitors.evaluate` del worker) e
-log strutturati, con le loro viste. **Timestamp vecchi:** un evento più vecchio di 24 ore
-(`store.LateAfter`) si salva alla ricezione, le righe delle altre hypertable si scartano (`too_old` in
-`client_outcomes`): nessuna riga finisce in un chunk compresso. **Fase 4A completa** (debito tecnico delle fasi 1–3): correzione
-dell'orologio con `sent_at`, aggregati al minuto rinfrescati 25 ore indietro a lotti, limiter con eviction,
-pagina Usage con la fonte degli scarti, pulizie, limiti delle ricerche nei log, test indipendenti dalla
-data (le fixture si spostano a "adesso" al caricamento). **Fase 4B completa:** release health (item
-`session`/`sessions`, `did` solo come hash con il progetto, tab Releases), unione delle issue
-(`issue_aliases`, risolti da ingest), area admin `/admin` solo per `users.is_admin` (retention di istanza
-in `instance_settings` applicata alle policy, Storage, Users), correzione dell'orologio oltre 55 minuti.
-Prossima: 4C (pubblicazione), poi il primo deploy. Non anticipare il lavoro delle fasi successive.
+**Stato: pronto per il primo deploy** (tag `v0.1.0`). Le fasi 0–4 sono complete su `main`; Ronda non è
+ancora in produzione. Il primo deploy segue `docs/deploy.md` (la sequenza in cima); dopo si verificano in
+ordine i gate delle fasi 1, 2 e 3 (`docs/gates.md`), e le operazioni ricorrenti sono in
+`docs/operations.md`. Progetto personale, repository privato, senza licenza. Si lavora su `main`, con un
+commit per step; niente branch per le fasi.
+
+Cosa c'è: errori, issue (unione compresa) e alert; transaction e span con aggregati continui, viste di
+performance e trace (`apps/web/telemetry`, `Range` sceglie gli aggregati); job, comandi, scheduler (stato
+dei monitor solo dal tick `monitors.evaluate` del worker) e log; release health dalle sessioni (`did` solo
+come hash con il progetto); area admin `/admin` (retention di istanza, Storage, Users). **Timestamp
+vecchi:** dopo la correzione dell'orologio con `sent_at` (oltre 55 minuti), un evento o una sessione più
+vecchi di 24 ore (`store.LateAfter`) si salvano alla ricezione, le righe delle altre hypertable si
+scartano (`too_old`), anche span per span: nessuna riga finisce in un chunk compresso. **Batch:** le
+righe che il database rifiuta (SQLSTATE 22, 23, 54) costano solo il loro envelope, non il batch degli
+altri progetti; un progetto oltre un quarto del buffer aggiunge solo sotto i tre quarti.
+
+La 4C ha chiuso la preparazione: documento di architettura riscritto come stato attuale con il registro
+delle decisioni, catena di migrazioni riscritta (schema identico, `docs/notes/migrations-4c.md`) e da qui
+solo additiva, dipendenze aggiornate, review di sicurezza indipendente (`docs/security-review.md`),
+prova generale del deploy. Non anticipare lavoro nuovo senza un prompt di fase.
 
 ## Layout
 
@@ -32,7 +36,7 @@ pkg/telemetry/       Go puro (module `ronda/telemetry`): envelope, event (parsin
 fixtures/            envelope reali degli SDK (vedi fixtures/README.md)
 tools/sandbox/       app sandbox e runner di cattura delle fixture: codice di test, mai in build o immagini
 deploy/              Dockerfile, compose per Coolify e per la prova locale, db-setup.sql, restore-test.sh
-docs/                documento di architettura
+docs/                architettura (la fonte delle decisioni), deploy, operazioni, gate, review di sicurezza, note
 go.work              unisce i tre moduli
 ```
 
