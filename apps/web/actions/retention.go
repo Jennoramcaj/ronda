@@ -76,6 +76,17 @@ func CurrentRetention(ctx context.Context) (RetentionSettings, error) {
 		from instance_settings s left join users u on u.id = s.updated_by`)
 }
 
+// Valid reports whether every value is within its bounds and each aggregate
+// level keeps at least as long as the one below, as the form requires.
+func (r Retention) Valid() bool {
+	for kind, days := range r.byKind() {
+		if b := RetentionBounds[kind]; days < b[0] || days > b[1] {
+			return false
+		}
+	}
+	return r.Hour >= r.Minute && r.Day >= r.Hour
+}
+
 // Decreases are the kinds whose retention next keeps fewer days than now.
 func (r Retention) Decreases(from Retention) []string {
 	var out []string

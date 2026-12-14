@@ -86,10 +86,12 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Get("/email-changes/{token}", emailchanges.Show).Name("email-changes.show")
 
 		route.Get("/settings/two-factor", twofactor.Show).Name("two-factor.show")
-		route.Post("/settings/two-factor", twofactor.Store)
-		route.Put("/settings/two-factor", twofactor.Update)
 
 		sensitive := route.Middleware(middleware.RequirePassword{})
+		// Turning two-factor on, as off: with a stolen session it would hand the
+		// account's second factor to the thief (docs/security-review.md, auth 3).
+		sensitive.Post("/settings/two-factor", twofactor.Store)
+		sensitive.Put("/settings/two-factor", twofactor.Update)
 		sensitive.Delete("/settings/two-factor", twofactor.Destroy)
 		sensitive.Post("/settings/two-factor/recovery-codes", recoverycodes.Store)
 

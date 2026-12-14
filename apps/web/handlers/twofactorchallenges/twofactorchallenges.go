@@ -28,7 +28,13 @@ const (
 	untilKey = "login.two_factor.until"
 )
 
-var limit = rate.PerMinute(5)
+// Wrong codes: 5 a minute per user and address, and 20 an hour per user on
+// any address, so someone with the password can't try every code from many
+// addresses (docs/security-review.md, auth 1).
+var (
+	limit     = rate.PerMinute(5)
+	userLimit = rate.PerHour(20)
+)
 
 // Begin remembers, for Window, the user whose password was right.
 func Begin(r *web.Request, userID int64, now time.Time) {
@@ -69,12 +75,14 @@ func Store(r *web.Request) *web.Response {
 		return web.Invalid("code", "Enter the code from your app or a recovery code.")
 	}
 
-	key := fmt.Sprintf("two-factor:%d|%s", userID, r.IP())
-	if _, err := rate.Check(r, key, limit); err != nil {
-		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
-			return web.Fail(tooMany.On("code", "Too many attempts. Please try again in :seconds seconds."))
+	buckets := []bucket{{fmt.Sprintf("two-factor:%d|%s", userID, r.IP()), limit}, {fmt.Sprintf("two-factor:%d", userID), userLimit}}
+	for _, b := range buckets {
+		if _, err := rate.Check(r, b.key, b.limit); err != nil {
+			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+				return web.Fail(tooMany.On("code", "Too many attempts. Please try again in :seconds seconds."))
+			}
+			return web.Fail(err)
 		}
-		return web.Fail(err)
 	}
 
 	user, err := model.Find[models.User](r, userID)
@@ -91,8 +99,10 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if !valid {
-		if err := rate.Hit(r, key, limit); err != nil {
-			return web.Fail(err)
+		for _, b := range buckets {
+			if err := rate.Hit(r, b.key, b.limit); err != nil {
+				return web.Fail(err)
+			}
 		}
 		if form.RecoveryCode != "" {
 			return web.Invalid("recovery_code", "The recovery code is invalid.")
@@ -100,8 +110,10 @@ func Store(r *web.Request) *web.Response {
 		return web.Invalid("code", "The code is invalid.")
 	}
 
-	if err := rate.Clear(r, key); err != nil {
-		return web.Fail(err)
+	for _, b := range buckets {
+		if err := rate.Clear(r, b.key); err != nil {
+			return web.Fail(err)
+		}
 	}
 	r.Session().Forget(userKey, untilKey)
 	if err := actions.Login(r, &user); err != nil {
@@ -123,4 +135,9 @@ func expired(r *web.Request) *web.Response {
 	r.Session().Forget(userKey, untilKey)
 	inertia.Flash(r, "status", "Your login expired. Please log in again.")
 	return web.RedirectRoute("login")
+}
+
+type bucket struct {
+	key   string
+	limit rate.Limit
 }

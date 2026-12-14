@@ -3,21 +3,14 @@
 package passwordconfirmations
 
 import (
-	"errors"
-	"fmt"
-
 	"go.laravel.com/auth"
 	"go.laravel.com/inertia"
-	"go.laravel.com/rate"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"app/middleware"
-	"app/models"
 )
-
-var limit = rate.PerMinute(5)
 
 type Confirmation struct {
 	Password string `json:"password"`
@@ -34,22 +27,10 @@ func Create(r *web.Request) *web.Response {
 // Store confirms the password. The full page goes on to the page that sent
 // the user to it; the confirmation dialog stays on its page.
 func Store(r *web.Request) *web.Response {
-	key := fmt.Sprintf("confirm-password:%d", models.CurrentUser(r).ID)
-	if _, err := rate.Check(r, key, limit); err != nil {
-		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
-			return web.Fail(tooMany.On("password", "Too many attempts. Please try again in :seconds seconds."))
-		}
-		return web.Fail(err)
-	}
-	if _, err := r.Validate[Confirmation](); err != nil {
-		if _, invalid := errors.AsType[*web.InputError](err); invalid {
-			if err := rate.Hit(r, key, limit); err != nil {
-				return web.Fail(err)
-			}
-		}
-		return web.Fail(err)
-	}
-	if err := rate.Clear(r, key); err != nil {
+	if err := middleware.CheckPassword(r, "password", func() error {
+		_, err := r.Validate[Confirmation]()
+		return err
+	}); err != nil {
 		return web.Fail(err)
 	}
 	middleware.ConfirmPassword(r)

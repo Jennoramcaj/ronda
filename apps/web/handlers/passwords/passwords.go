@@ -8,6 +8,8 @@ import (
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
+
+	"app/middleware"
 )
 
 type UpdatePassword struct {
@@ -25,8 +27,11 @@ func (f *UpdatePassword) Rules() validation.Rules {
 // Update stores the new password; every other session is logged out, and
 // this one gets a new ID.
 func Update(r *web.Request) *web.Response {
-	form, err := r.Validate[UpdatePassword]()
-	if err != nil {
+	var form UpdatePassword
+	if err := middleware.CheckPassword(r, "current_password", func() (err error) {
+		form, err = r.Validate[UpdatePassword]()
+		return err
+	}); err != nil {
 		return web.Fail(err)
 	}
 	if err := auth.UpdatePassword(r, form.Password); err != nil {

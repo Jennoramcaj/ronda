@@ -46,6 +46,12 @@ func (m SecurityHeaders) Handle(r *web.Request, next web.Next) *web.Response {
 	if r.IsSecure() {
 		res.Header.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 	}
+	// Pages hold the user's data: never stored, so after a logout the browser's
+	// history can't show one from its cache (docs/security-review.md,
+	// frontend 1). Responses that set their own, such as the built assets, keep it.
+	if res.Header.Get("Cache-Control") == "" {
+		res.Header.Set("Cache-Control", "no-store")
+	}
 	return res
 }
 

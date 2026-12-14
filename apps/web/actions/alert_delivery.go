@@ -2,13 +2,17 @@ package actions
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"go.laravel.com/date"
@@ -281,9 +285,9 @@ func sendWebhook(ctx context.Context, cfg models.ChannelConfig, m alertMessage) 
 	status, err := services.From(ctx).Webhooks.Post(ctx, cfg.URL, body, header)
 	switch {
 	case errors.Is(err, webhook.ErrBadURL), errors.Is(err, webhook.ErrForbiddenAddress):
-		return permanent{redact(err.Error(), cfg.URL)}
+		return permanent{webhookError(err)}
 	case err != nil:
-		return errors.New(redact(err.Error(), cfg.URL))
+		return errors.New(webhookError(err))
 	case status >= 200 && status < 300:
 		return nil
 	case status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500:
@@ -294,12 +298,26 @@ func sendWebhook(ctx context.Context, cfg models.ChannelConfig, m alertMessage) 
 	return permanent{fmt.Sprintf("the webhook answered %d", status)}
 }
 
-// redact replaces the webhook URL, which may hold its token, with its scheme and host.
-func redact(msg, raw string) string {
-	if raw == "" {
-		return msg
+// webhookError is what a delivery keeps of a failed request: a class, never
+// the error itself, which carries the resolved addresses or whether a host
+// name exists, and every member of the organization reads it
+// (docs/security-review.md, outbound 2).
+func webhookError(err error) string {
+	var dns *net.DNSError
+	var tlsErr *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, webhook.ErrBadURL):
+		return "the URL is not a public https URL"
+	case errors.Is(err, webhook.ErrForbiddenAddress):
+		return "the URL leads to an address that is not public"
+	case errors.As(err, &dns):
+		return "the host name does not resolve"
+	case errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err):
+		return "the webhook did not answer in time"
+	case errors.As(err, &tlsErr):
+		return "the webhook's TLS certificate is not valid"
 	}
-	return strings.ReplaceAll(msg, raw, MaskURL(raw))
+	return "the webhook could not be reached"
 }
 
 // MaskURL is how a webhook URL shows outside its channel's form: scheme and
@@ -315,7 +333,9 @@ func MaskURL(raw string) string {
 func webhookBody(format models.WebhookFormat, m alertMessage) ([]byte, error) {
 	switch format {
 	case models.SlackFormat:
-		return json.Marshal(map[string]any{"text": plainText(m, slackEscape), "mrkdwn": false})
+		// No previews: a link in an issue title would make Slack fetch it.
+		return json.Marshal(map[string]any{"text": plainText(m, slackEscape), "mrkdwn": false,
+			"unfurl_links": false, "unfurl_media": false})
 	case models.DiscordFormat:
 		return json.Marshal(map[string]any{
 			"content":          truncate(plainText(m, discordEscape), 2000),
@@ -426,6 +446,7 @@ func timeText(t *time.Time) string {
 // by escaping &, < and >, and breaks @channel and @everyone with a zero-width
 // space. The message also turns markdown off.
 func slackEscape(s string) string {
+	s = flat(s)
 	s = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 	return strings.ReplaceAll(s, "@", "@​")
 }
@@ -438,7 +459,19 @@ var discordMarkdown = strings.NewReplacer(
 // discordEscape escapes Discord's markdown with backslashes and breaks
 // mentions; allowed_mentions turns them off as well.
 func discordEscape(s string) string {
-	return strings.ReplaceAll(discordMarkdown.Replace(s), "@", "@​")
+	return strings.ReplaceAll(discordMarkdown.Replace(flat(s)), "@", "@​")
+}
+
+// flat puts SDK text on one line: a line break, a line or paragraph
+// separator or any other control character would let it forge lines of
+// the alert (docs/security-review.md, outbound 5).
+func flat(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 func truncate(s string, n int) string {
@@ -455,11 +488,13 @@ func truncate(s string, n int) string {
 // the outbox. A failed test isn't retried.
 func SendTestNotification(ctx context.Context, channel *models.AlertChannel) (models.AlertDelivery, error) {
 	d := models.AlertDelivery{
-		ChannelID:     &channel.ID,
-		Test:          true,
-		Payload:       db.JSON[models.AlertPayload]{V: models.AlertPayload{Issues: []models.AlertIssue{}}},
-		Status:        models.DeliveryPending,
-		NextAttemptAt: date.Now(ctx),
+		ChannelID: &channel.ID,
+		Test:      true,
+		Payload:   db.JSON[models.AlertPayload]{V: models.AlertPayload{Issues: []models.AlertIssue{}}},
+		Status:    models.DeliveryPending,
+		// Not due yet for the worker's tick, which would take it first: the
+		// request sends it, and the worker only if the request dies.
+		NextAttemptAt: date.Now(ctx).Add(time.Minute),
 	}
 	if err := model.Create(ctx, &d); err != nil {
 		return d, err

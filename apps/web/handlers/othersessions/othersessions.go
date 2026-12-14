@@ -7,6 +7,8 @@ import (
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
+
+	"app/middleware"
 )
 
 type LogoutOtherDevices struct {
@@ -18,8 +20,11 @@ func (f *LogoutOtherDevices) Rules() validation.Rules {
 }
 
 func Destroy(r *web.Request) *web.Response {
-	form, err := r.Validate[LogoutOtherDevices]()
-	if err != nil {
+	var form LogoutOtherDevices
+	if err := middleware.CheckPassword(r, "password", func() (err error) {
+		form, err = r.Validate[LogoutOtherDevices]()
+		return err
+	}); err != nil {
 		return web.Fail(err)
 	}
 	if err := auth.UpdatePassword(r, form.Password); err != nil {

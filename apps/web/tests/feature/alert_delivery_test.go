@@ -226,7 +226,8 @@ func TestWebhookFormatsSignAndNeutralize(t *testing.T) {
 	discord := channel(t, client, &org, "Discord", models.ChannelConfig{URL: server.URL + "/discord", Format: models.DiscordFormat})
 	rule(t, client, &p, models.Triggers, nil, generic, slack, discord)
 	a := storeEvent(t, client, p.ID, "php/unhandled", client.Now(), "production")
-	hostile := "Boom @everyone @channel <!here> <@U123> *bold* _it_ ~s~ `code` [x](https://evil.example)"
+	hostile := "Boom @everyone @channel <!here> <@U123> *bold* _it_ ~s~ `code` [x](https://evil.example)" +
+		"\n• New: Forged line\u2028• New: Another\r• New: Third"
 	db.Exec(client.Context(), `update issues set title = ? where id = ?`, hostile, a.IssueID)
 	activity(t, client, a.IssueID, "new", "production")
 
@@ -260,10 +261,15 @@ func TestWebhookFormatsSignAndNeutralize(t *testing.T) {
 	}
 
 	var s struct {
-		Text   string `json:"text"`
-		Mrkdwn bool   `json:"mrkdwn"`
+		Text        string `json:"text"`
+		Mrkdwn      bool   `json:"mrkdwn"`
+		UnfurlLinks *bool  `json:"unfurl_links"`
+		UnfurlMedia *bool  `json:"unfurl_media"`
 	}
 	json.Unmarshal([]byte(bodies["/slack"]), &s)
+	if s.UnfurlLinks == nil || *s.UnfurlLinks || s.UnfurlMedia == nil || *s.UnfurlMedia {
+		t.Errorf("Slack unfurls links or media: %s", bodies["/slack"])
+	}
 	for _, live := range []string{"<!here>", "<@U123>", "@everyone", "@channel"} {
 		if strings.Contains(s.Text, live) {
 			t.Errorf("Slack text keeps %q: %s", live, s.Text)
@@ -284,6 +290,14 @@ func TestWebhookFormatsSignAndNeutralize(t *testing.T) {
 	for _, live := range []string{"@everyone", "*bold*", "`code`", "[x](https"} {
 		if strings.Contains(d.Content, live) {
 			t.Errorf("Discord content keeps %q: %s", live, d.Content)
+		}
+	}
+	// SDK text can't start a line of its own (docs/security-review.md, outbound 5).
+	for name, text := range map[string]string{"Slack": s.Text, "Discord": d.Content} {
+		for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' }) {
+			if strings.Contains(line, "Forged") && !strings.Contains(line, "Boom") {
+				t.Errorf("%s: SDK text forged a line: %q", name, line)
+			}
 		}
 	}
 }

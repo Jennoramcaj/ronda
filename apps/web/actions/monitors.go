@@ -19,14 +19,20 @@ const MonitorBatch = 1000
 // ClaimMonitorsSQL takes the monitors whose state may change, that no other
 // worker holds: never evaluated, changed by ingest since (updated_at is the
 // clock at its update, after any lock of ours), past their deadline and not
-// missed yet, or with a run in progress that may time out. The deadline uses
-// the tick's clock, a parameter; evaluated_at the database's, like updated_at.
+// missed yet and not running, or with a run in progress past its
+// max_runtime. The evaluation changes a running monitor only when it times
+// out, so claimed before that it would come back at every tick: a run that
+// can't time out yet changes nothing, and claimed at every tick thousands of
+// them would fill every batch (docs/security-review.md, data 2). The
+// deadlines use the tick's clock, a parameter; evaluated_at the database's,
+// like updated_at.
 const ClaimMonitorsSQL = `
 	select * from monitors
 	where evaluated_at is null or updated_at > evaluated_at
-	   or (next_expected_at is not null and state <> 'missed'
+	   or (next_expected_at is not null and state <> 'missed' and last_status is distinct from 'in_progress'
 	       and next_expected_at + checkin_margin * interval '1 minute' <= ?)
-	   or (last_status = 'in_progress' and state <> 'timeout')
+	   or (last_status = 'in_progress' and state <> 'timeout'
+	       and last_checkin_at + max_runtime * interval '1 minute' <= ?)
 	order by id
 	limit ?
 	for update skip locked`
@@ -38,7 +44,7 @@ const ClaimMonitorsSQL = `
 func EvaluateMonitors(ctx context.Context, limit int) (int, error) {
 	now := date.Now(ctx)
 	return db.TransactionValue(ctx, func(ctx context.Context) (int, error) {
-		monitors, err := db.Select[models.Monitor](ctx, ClaimMonitorsSQL, now, limit)
+		monitors, err := db.Select[models.Monitor](ctx, ClaimMonitorsSQL, now, now, limit)
 		if err != nil {
 			return 0, err
 		}

@@ -543,6 +543,11 @@ func TestLogSearchesRunningAtOnce(t *testing.T) {
 	if busy(&bob, "?query=checkout") || busy(&alice, "?level=error") {
 		t.Error("bob's search, or alice's without text, was refused")
 	}
+	// An attribute without an index reads the whole period too
+	// (docs/security-review.md, data 3).
+	if !busy(&alice, "?attribute=order&value=nomatch") {
+		t.Error("alice's third search, by attribute, ran")
+	}
 	c1, c2 := hold(&carol), hold(&carol) // four running: the instance's cap
 	if !busy(&bob, "?query=checkout") {
 		t.Error("a fifth search ran")

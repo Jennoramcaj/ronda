@@ -28,7 +28,10 @@ var LogPeriods = []string{"1h", "6h", "24h", "7d"}
 var LogSearchTimeout = 5 * time.Second
 
 // ErrLogSearchTimeout is a search that ran out of LogSearchTimeout.
-var ErrLogSearchTimeout = errors.New("the log search took too long")
+var ErrLogSearchTimeout = ErrTimeout
+
+// ErrTimeout is a read that ran past its statement timeout (readOnly).
+var ErrTimeout = errors.New("the query took too long")
 
 // LogPageSize is how many logs a page of the search holds.
 const LogPageSize = 50
@@ -202,7 +205,7 @@ func readOnly(ctx context.Context, timeout time.Duration, fn func(context.Contex
 	case errors.Is(err, errReadOnlyDone):
 		return nil
 	case errors.As(err, &pg) && pg.Code == "57014": // query_canceled: the statement timeout
-		return ErrLogSearchTimeout
+		return ErrTimeout
 	}
 	return err
 }
@@ -258,7 +261,7 @@ const TraceLogLimit = 500
 func TraceLogs(ctx context.Context, organizationID int64, traceID string, from, to time.Time, limit int) ([]LogRow, error) {
 	return db.Select[LogRow](ctx, `
 		select `+logColumns+` from logs
-		where project_id in (select id from projects where organization_id = ?)
+		where project_id in (select id from projects where organization_id = ? and deletion_requested_at is null)
 		  and trace_id = ?::uuid and ts >= ? and ts < ?
 		order by ts, id limit ?`, organizationID, traceID, from, to, limit)
 }

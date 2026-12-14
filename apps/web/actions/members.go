@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 
 	"app/models"
@@ -24,6 +25,9 @@ func ChangeRole(ctx context.Context, org *models.Organization, userID int64, rol
 		if err == nil && current == models.Owner && role != models.Owner {
 			err = ensureOwner(ctx, org)
 		}
+		if err == nil {
+			err = revokeInvitationsBeyond(ctx, org, userID, role)
+		}
 		return err
 	})
 }
@@ -39,11 +43,35 @@ func RemoveMember(ctx context.Context, org *models.Organization, userID int64) e
 		if err == nil {
 			err = unassign(ctx, org, userID)
 		}
+		if err == nil {
+			err = revokeInvitationsBeyond(ctx, org, userID, "")
+		}
 		if err == nil && current == models.Owner {
 			err = ensureOwner(ctx, org)
 		}
 		return err
 	})
+}
+
+// revokeInvitationsBeyond revokes the pending invitations a member sent that
+// their role no longer lets them send: every one when they leave ("") or
+// become a member, those for owners and admins when they become an admin.
+// A departing owner can't keep a link to come back (docs/security-review.md,
+// authorization 1).
+func revokeInvitationsBeyond(ctx context.Context, org *models.Organization, userID int64, role models.Role) error {
+	var roles []models.Role
+	switch role {
+	case models.Owner:
+		return nil
+	case models.Admin:
+		roles = []models.Role{models.Owner, models.Admin}
+	default:
+		roles = []models.Role{models.Owner, models.Admin, models.Member}
+	}
+	_, err := db.Exec(ctx, `update invitations set revoked_at = ?, updated_at = ?
+		where organization_id = ? and invited_by = ? and role in (?) and accepted_at is null and revoked_at is null`,
+		date.Now(ctx), date.Now(ctx), org.ID, userID, db.In(roles))
+	return err
 }
 
 // lockMember locks the organization's member rows, so concurrent changes

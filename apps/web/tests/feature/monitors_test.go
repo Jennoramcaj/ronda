@@ -1,6 +1,7 @@
 package feature_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -378,5 +379,36 @@ func TestMonitorHeadlines(t *testing.T) {
 		if got := mails.MonitorHeadline(tt.missed, tt.failed, tt.recovered); got != tt.want {
 			t.Errorf("%d %d %d: %q, want %q", tt.missed, tt.failed, tt.recovered, got, tt.want)
 		}
+	}
+}
+
+// A run in progress is claimed only once it can time out: thousands of long
+// runs must not fill every batch and leave the other monitors, of every
+// project, unevaluated (docs/security-review.md, data 2).
+func TestRunningMonitorsDontTakeTheBatch(t *testing.T) {
+	client := tests.New(t)
+	org := organization(t, client, "Acme")
+	p := project(t, client, &org, "Shop")
+	now := client.Now()
+	for i := range 5 {
+		id := newMonitor(t, client, p.ID, monitorSpec{slug: fmt.Sprintf("long-%d", i), scheduleType: "crontab", value: "* * * * *", maxRuntime: 10080, created: now.Add(-time.Hour)})
+		checkInAt(t, client, id, "in_progress", now.Add(-time.Minute))
+	}
+	late := newMonitor(t, client, p.ID, monitorSpec{slug: "late", scheduleType: "crontab", value: "* * * * *", created: now.Add(-time.Hour)})
+	checkInAt(t, client, late, "ok", now.Add(-30*time.Second))
+	// The check-ins came before the evaluation: in the test's transaction
+	// now(), the evaluation's clock, is earlier than clock_timestamp().
+	if _, err := db.Exec(client.Context(), `update monitors set updated_at = now() - interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := actions.EvaluateMonitors(client.Context(), 10); err != nil {
+		t.Fatal(err)
+	}
+	client.Travel(5 * time.Minute)
+	if _, err := actions.EvaluateMonitors(client.Context(), 5); err != nil {
+		t.Fatal(err)
+	}
+	if got := monitorState(t, client, late); got != "missed" {
+		t.Errorf("late monitor: %s, want missed: the running ones took the batch", got)
 	}
 }

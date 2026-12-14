@@ -97,6 +97,16 @@ func TestTestNotificationsSendAtOnce(t *testing.T) {
 		AssertFlash("status", "The test notification failed: the webhook answered 500")
 	client.AssertDatabaseHas("alert_deliveries", db.Values{"channel_id": hook.ID, "test": true, "status": "failed", "attempts": 1})
 	client.AssertDatabaseCount("issue_activity", 0)
+
+	// At most 5 a minute per user: each holds a request and a connection for
+	// up to 5 s (docs/security-review.md, outbound 3).
+	server.status = 200
+	for range 2 {
+		as.Post(fmt.Sprintf("/orgs/acme/alerts/channels/%d/tests", hook.ID), nil).AssertFlash("status", "Test notification sent.")
+	}
+	as.Post(fmt.Sprintf("/orgs/acme/alerts/channels/%d/tests", hook.ID), nil).
+		AssertFlash("status", "Too many test notifications: try again in a minute.")
+	client.AssertDatabaseCount("alert_deliveries", 5)
 }
 
 func TestRulesUseOnlyChannelsOfTheOrganization(t *testing.T) {

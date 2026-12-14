@@ -87,9 +87,12 @@ func UseRecoveryCode(ctx context.Context, user *models.User, code string) (bool,
 }
 
 // RegenerateRecoveryCodes replaces the user's recovery codes and returns the new ones.
+// ErrTwoFactorOff is returned for recovery codes of a user without two-factor.
+var ErrTwoFactorOff = errors.New("two-factor authentication is not enabled")
+
 func RegenerateRecoveryCodes(ctx context.Context, user *models.User) ([]string, error) {
 	if !user.HasTwoFactor() {
-		return nil, errors.New("two-factor authentication is not enabled")
+		return nil, ErrTwoFactorOff
 	}
 	codes, hashes := newRecoveryCodes()
 	return codes, model.Update(ctx, user, db.Values{"two_factor_recovery_codes": hashes})

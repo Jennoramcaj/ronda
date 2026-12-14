@@ -214,6 +214,20 @@ func routes(w world) []route {
 		everyone("PUT", "/settings/notifications", form("organization_id", fmt.Sprint(w.mailChannel.OrganizationID), "muted", "1")),
 		{"PUT", "/settings/email", form("email", "moved@example.com"), toLogin, ok, ok, ok, ok},
 		{"GET", "/email-changes/some-token", nil, toLogin, ok, ok, ok, ok},
+
+		// The account's own routes: they act on the logged-in user only.
+		{"POST", "/confirm-password", form("password", "password"), toLogin, ok, ok, ok, ok},
+		{"PUT", "/settings/profile", form("name", "Renamed"), toLogin, ok, ok, ok, ok},
+		{"PUT", "/settings/password", form("current_password", "password", "password", strongPassword, "password_confirmation", strongPassword), toLogin, ok, ok, ok, ok},
+		{"DELETE", "/settings/sessions", nil, toLogin, ok, ok, ok, ok},
+		{"POST", "/settings/two-factor", nil, toLogin, ok, ok, ok, ok},
+		{"PUT", "/settings/two-factor", form("code", "000000"), toLogin, ok, ok, ok, ok},
+		{"DELETE", "/settings/two-factor", nil, toLogin, ok, ok, ok, ok},
+		{"POST", "/settings/two-factor/recovery-codes", nil, toLogin, ok, ok, ok, ok},
+		{"POST", "/logout", nil, toLogin, toLogin, toLogin, toLogin, toLogin}, // back to the login page
+		// An invitation link is the token itself: an unknown one is a 404 for anyone.
+		{"GET", "/invitations/unknown-token", nil, notFound, notFound, notFound, notFound, notFound},
+		{"POST", "/invitations/unknown-token", form("name", "X", "password", strongPassword, "password_confirmation", strongPassword), notFound, notFound, notFound, notFound, notFound},
 	}
 }
 

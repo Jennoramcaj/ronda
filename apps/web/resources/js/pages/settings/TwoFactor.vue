@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Form, Head, router, usePage } from '@inertiajs/vue3';
-import { computed } from 'vue';
+import { Head, router, usePage } from '@inertiajs/vue3';
+import { computed, ref } from 'vue';
 
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
@@ -24,6 +24,17 @@ function regenerate() {
 
 function disable() {
     router.delete('/settings/two-factor', { preserveScroll: true });
+}
+
+function start() {
+    router.post('/settings/two-factor', {}, { preserveScroll: true });
+}
+
+// Turning two-factor on needs the password, as turning it off: the server
+// checks it too (middleware.RequirePassword).
+const code = ref('');
+function turnOn() {
+    router.put('/settings/two-factor', { code: code.value }, { preserveScroll: true });
 }
 </script>
 
@@ -64,34 +75,32 @@ function disable() {
             </p>
         </div>
 
-        <div v-else-if="setup" class="flex flex-col gap-4">
-            <p class="text-sm">Scan this code with your authenticator app, or enter the key by hand.</p>
-            <img
-                :src="setup.qr"
-                alt="QR code to add Ronda to an authenticator app"
-                class="size-48 rounded bg-white p-2"
-            />
-            <p class="font-mono text-sm break-all select-all">{{ secretGroups }}</p>
-            <Form
-                action="/settings/two-factor"
-                method="put"
-                class="flex max-w-xs flex-col gap-4"
-                v-slot="{ errors, processing }"
-            >
-                <TextField
-                    label="Code from the app"
-                    name="code"
-                    inputmode="numeric"
-                    autocomplete="one-time-code"
-                    :error="errors.code"
-                    required
+        <ConfirmsPassword v-else-if="setup" v-slot="{ confirm }">
+            <div class="flex flex-col gap-4">
+                <p class="text-sm">Scan this code with your authenticator app, or enter the key by hand.</p>
+                <img
+                    :src="setup.qr"
+                    alt="QR code to add Ronda to an authenticator app"
+                    class="size-48 rounded bg-white p-2"
                 />
-                <div><Button type="submit" :disabled="processing">Turn on</Button></div>
-            </Form>
-        </div>
+                <p class="font-mono text-sm break-all select-all">{{ secretGroups }}</p>
+                <form class="flex max-w-xs flex-col gap-4" @submit.prevent="confirm(turnOn)">
+                    <TextField
+                        v-model="code"
+                        label="Code from the app"
+                        name="code"
+                        inputmode="numeric"
+                        autocomplete="one-time-code"
+                        :error="page.props.errors?.code"
+                        required
+                    />
+                    <div><Button type="submit">Turn on</Button></div>
+                </form>
+            </div>
+        </ConfirmsPassword>
 
-        <Form v-else action="/settings/two-factor" method="post" v-slot="{ processing }">
-            <Button type="submit" :disabled="processing">Set up two-factor authentication</Button>
-        </Form>
+        <ConfirmsPassword v-else v-slot="{ confirm }">
+            <Button @click="confirm(start)">Set up two-factor authentication</Button>
+        </ConfirmsPassword>
     </Card>
 </template>

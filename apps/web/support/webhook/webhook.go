@@ -38,11 +38,12 @@ var (
 // blocked are the networks a webhook may not reach unless private addresses
 // are allowed: this host, private and shared networks (Tailscale's
 // 100.64.0.0/10 included), link-local (cloud metadata included), multicast
-// and reserved ranges, and NAT64, which maps IPv4 addresses into IPv6.
+// and reserved ranges, NAT64, which maps IPv4 addresses into IPv6, and the
+// deprecated IPv4-compatible (::/96) and site-local (fec0::/10) ranges.
 var blocked = prefixes(
 	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
 	"192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4",
-	"::/128", "::1/128", "64:ff9b::/96", "64:ff9b:1::/48", "fc00::/7", "fe80::/10", "ff00::/8",
+	"::/96", "::1/128", "64:ff9b::/96", "64:ff9b:1::/48", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8",
 )
 
 func prefixes(list ...string) []netip.Prefix {
@@ -56,7 +57,10 @@ func prefixes(list ...string) []netip.Prefix {
 // Public reports whether a webhook may connect to ip.
 func Public(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	if !ip.IsValid() {
+	// A zoned address is never public, and Prefix.Contains is false for any
+	// of them: [::1%25x] would pass every prefix (docs/security-review.md,
+	// outbound 1).
+	if !ip.IsValid() || ip.Zone() != "" {
 		return false
 	}
 	for _, p := range blocked {

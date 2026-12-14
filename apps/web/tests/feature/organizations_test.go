@@ -167,8 +167,9 @@ func TestANewPersonJoinsThroughTheLink(t *testing.T) {
 	guest.Get(link).AssertOK().AssertInertia("invitations/Show").AssertProp("mode", "register").AssertPropMissing("token_hash")
 	guest.Post(link, form("name", "New", "password", strongPassword, "password_confirmation", strongPassword)).
 		AssertRedirect("/orgs/acme").AssertAuthenticated()
-	client.AssertDatabaseHas("users", db.Values{"email": "new@example.com"})
-	client.AssertDatabaseMissing("users", db.Values{"email": "new@example.com", "email_verified_at": nil})
+	// Not verified: whoever sent the invitation has the same link
+	// (docs/security-review.md, auth 5).
+	client.AssertDatabaseHas("users", db.Values{"email": "new@example.com", "email_verified_at": nil})
 
 	// Used once.
 	client.NewBrowser().Get(link).AssertNotFound().AssertInertia("invitations/Invalid")

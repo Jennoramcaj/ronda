@@ -40,7 +40,8 @@ const categoryLabels: Record<string, string> = {
 };
 const label = (c: string) => categoryLabels[c] ?? c;
 
-// What each of ingest's drops means; the SDKs' reasons are theirs, shown as they send them.
+// What each of ingest's drops means; the SDKs' reasons are theirs, shown as they send them when the
+// protocol knows them ("other" otherwise).
 const serverReasons: Record<string, string> = {
     rate_limited: "over the project's per-minute limit for the category",
     too_old: 'timestamped more than a day before they arrived, after correcting the clock of the sending host',

@@ -40,11 +40,12 @@ func Index(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	// A text search may read the whole period: a bounded number run at once, and
-	// one past them answers at once, without a connection.
+	// A search by text or by attribute may read the whole period, since no index
+	// serves either: a bounded number run at once, and one past them answers at
+	// once, without a connection (docs/security-review.md, data 3).
 	var page telemetry.LogPage
 	busy, timedOut := false, false
-	if filter.Query != "" {
+	if filter.Query != "" || filter.Attribute != "" {
 		release, ok := services.From(r).LogSearches.Acquire(models.CurrentUser(r).ID)
 		if !ok {
 			busy = true

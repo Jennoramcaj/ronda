@@ -159,3 +159,17 @@ func TestLoginRecordsLastLogin(t *testing.T) {
 		t.Errorf("users after a login: %+v", users)
 	}
 }
+
+// The estimate takes only values the form would accept: past the bounds it
+// estimates nothing (docs/security-review.md, data 5).
+func TestTheRetentionEstimateTakesOnlyValidValues(t *testing.T) {
+	client := tests.New(t)
+	admin := instanceAdmin(t, client)
+	org := organization(t, client, "Acme")
+	p := project(t, client, &org, "Shop")
+	storeEvent(t, client, p.ID, "php/unhandled", client.Now().Add(-20*24*time.Hour), "production")
+	page := client.ActingAs(&admin).Get("/admin/retention?spans=7&events=-5&transactions=30&logs=30&check_ins=30&minute=30&hour=395&day=395").AssertOK()
+	if estimate := page.ReloadOnly("estimate").Prop[map[string]int64]("estimate"); len(estimate) != 0 {
+		t.Errorf("estimate of out-of-bounds values: %v, want none", estimate)
+	}
+}

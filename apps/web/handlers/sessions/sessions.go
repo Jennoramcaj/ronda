@@ -21,7 +21,12 @@ import (
 // Failed is the one message for an unknown email and a wrong password alike.
 const Failed = "These credentials do not match our records."
 
-var limit = rate.PerMinute(5)
+// Failed logins: 5 a minute per email and address, and 20 an hour per email
+// on any address (docs/security-review.md, auth 1).
+var (
+	limit      = rate.PerMinute(5)
+	emailLimit = rate.PerHour(20)
+)
 
 type Login struct {
 	Email    string `json:"email" transform:"lowercase"`
@@ -49,12 +54,16 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	key := "login:" + strings.ToLower(form.Email) + "|" + r.IP()
-	if _, err := rate.Check(r, key, limit); err != nil {
-		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
-			return web.Fail(tooMany.On("email", "Too many login attempts. Please try again in :seconds seconds."))
+	email := strings.ToLower(form.Email)
+	keys := []string{"login:" + email + "|" + r.IP(), "login:" + email}
+	limits := []rate.Limit{limit, emailLimit}
+	for i, key := range keys {
+		if _, err := rate.Check(r, key, limits[i]); err != nil {
+			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+				return web.Fail(tooMany.On("email", "Too many login attempts. Please try again in :seconds seconds."))
+			}
+			return web.Fail(err)
 		}
-		return web.Fail(err)
 	}
 
 	user, err := auth.Validate[models.User](r, form.Email, form.Password)
@@ -62,13 +71,17 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if user == nil {
-		if err := rate.Hit(r, key, limit); err != nil {
-			return web.Fail(err)
+		for i, key := range keys {
+			if err := rate.Hit(r, key, limits[i]); err != nil {
+				return web.Fail(err)
+			}
 		}
 		return web.Invalid("email", Failed)
 	}
-	if err := rate.Clear(r, key); err != nil {
-		return web.Fail(err)
+	for _, key := range keys {
+		if err := rate.Clear(r, key); err != nil {
+			return web.Fail(err)
+		}
 	}
 
 	if user.HasTwoFactor() {

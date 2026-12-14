@@ -2,6 +2,8 @@
 package recoverycodes
 
 import (
+	"errors"
+
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
@@ -11,6 +13,9 @@ import (
 
 func Store(r *web.Request) *web.Response {
 	codes, err := actions.RegenerateRecoveryCodes(r, models.CurrentUser(r))
+	if errors.Is(err, actions.ErrTwoFactorOff) {
+		return web.Invalid("two_factor", "Two-factor authentication is off: there are no recovery codes to replace.")
+	}
 	if err != nil {
 		return web.Fail(err)
 	}

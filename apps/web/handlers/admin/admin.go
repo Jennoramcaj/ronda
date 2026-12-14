@@ -51,6 +51,9 @@ func Retention(r *web.Request) *web.Response {
 			if err != nil {
 				return nil, err
 			}
+			if !proposed.Valid() {
+				return map[string]int64{}, nil
+			}
 			return actions.RetentionDeletes(ctx, current.Retention, proposed)
 		}),
 	})

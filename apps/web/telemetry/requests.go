@@ -182,6 +182,6 @@ func TraceExists(ctx context.Context, organizationID int64, traceID string, ts t
 	from, to := TraceWindow(&ts, ts)
 	return db.SelectOne[bool](ctx, `
 		select exists(select 1 from transactions
-			where project_id in (select id from projects where organization_id = ?)
+			where project_id in (select id from projects where organization_id = ? and deletion_requested_at is null)
 			  and trace_id = ?::uuid and ts >= ? and ts < ?)`, organizationID, traceID, from, to)
 }

@@ -4,8 +4,10 @@ package emailchanges
 
 import (
 	"errors"
+	"fmt"
 
 	"go.laravel.com/inertia"
+	"go.laravel.com/rate"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -35,6 +37,14 @@ func Store(r *web.Request) *web.Response {
 	user := models.CurrentUser(r)
 	if form.Email == user.Email {
 		return web.Invalid("email", "This is already your email address.")
+	}
+	// Each request mails an address the user picks: 3 an hour
+	// (docs/security-review.md, auth 4).
+	if _, err := rate.Attempt(r, fmt.Sprintf("email-changes:%d", user.ID), rate.PerHour(3)); err != nil {
+		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+			return web.Fail(tooMany.On("email", "Too many email changes. Please try again in :seconds seconds."))
+		}
+		return web.Fail(err)
 	}
 	if err := actions.RequestEmailChange(r, user, form.Email); err != nil {
 		return web.Fail(err)

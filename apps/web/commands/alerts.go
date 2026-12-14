@@ -40,9 +40,17 @@ func processOutbox(ctx context.Context) error {
 	return err
 }
 
+// evaluateMonitors evaluates batches until one comes back short, within
+// half the tick's interval: more monitors due than a batch wait one tick,
+// not until the next ones fall due.
 func evaluateMonitors(ctx context.Context) error {
-	_, err := actions.EvaluateMonitors(ctx, actions.MonitorBatch)
-	return err
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		n, err := actions.EvaluateMonitors(ctx, actions.MonitorBatch)
+		if err != nil || n < actions.MonitorBatch || time.Now().After(deadline) {
+			return err
+		}
+	}
 }
 
 func deliverAlerts(ctx context.Context) error {

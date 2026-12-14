@@ -136,8 +136,9 @@ func AcceptInvitation(ctx context.Context, token string, user *models.User) (mod
 }
 
 // RegisterInvited creates the account of someone who followed an invitation
-// link and adds it to the organization. Following the emailed link proves
-// the address, so the email counts as verified.
+// link and adds it to the organization. The email is not marked verified:
+// whoever sent the invitation has the same link (docs/security-review.md,
+// auth 5).
 func RegisterInvited(ctx context.Context, token, name, password string) (models.User, models.Organization, error) {
 	var org models.Organization
 	user, err := db.TransactionValue(ctx, func(ctx context.Context) (models.User, error) {
@@ -160,8 +161,7 @@ func createUser(ctx context.Context, name, email, password string, admin bool) (
 	if err != nil {
 		return models.User{}, err
 	}
-	now := date.Now(ctx)
-	user := models.User{Name: name, Email: email, Password: hashed, EmailVerifiedAt: &now, IsAdmin: admin}
+	user := models.User{Name: name, Email: email, Password: hashed, IsAdmin: admin}
 	return user, model.Create(ctx, &user)
 }
 

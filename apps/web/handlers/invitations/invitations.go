@@ -59,6 +59,11 @@ func Store(r *web.Request) *web.Response {
 // Destroy revokes a pending invitation of this organization.
 func Destroy(r *web.Request) *web.Response {
 	org, _ := middleware.CurrentOrganization(r)
+	// The least role that revokes any invitation, before the lookup: a member
+	// can't tell which ids exist (docs/security-review.md, authorization 3).
+	if err := auth.Authorize(r, models.ManageMember(org, models.Member)); err != nil {
+		return web.Fail(err)
+	}
 	invitation, err := model.Query[models.Invitation]().
 		WhereEq("organization_id", org.ID).
 		WhereNull("accepted_at").

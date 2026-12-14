@@ -55,7 +55,9 @@ func Users(ctx context.Context, projectID int64, environment, query string, r Ra
 	if withExceptions {
 		join = "right join"
 	}
-	return db.Select[UserRow](ctx, `
+	var rows []UserRow
+	err := readOnly(ctx, RawReadTimeout, func(ctx context.Context) (err error) {
+		rows, err = db.Select[UserRow](ctx, `
 		select * from (
 			select coalesce(r.id, e.id) as id, coalesce(nullif(r.name, ''), e.name, '') as name,
 				coalesce(nullif(r.email, ''), e.email, '') as email, coalesce(r.requests, 0) as requests,
@@ -72,7 +74,15 @@ func Users(ctx context.Context, projectID int64, environment, query string, r Ra
 			) e on e.id = r.id
 		) u`+where+`
 		order by `+orderBy(userSorts, sort, "requests")+`, id limit ?`, slices.Concat(args, args, qargs, []any{limit})...)
+		return err
+	})
+	return rows, err
 }
+
+// RawReadTimeout bounds the reads of the users views, which read the raw
+// transactions of the period: a member can't hold the shared database with
+// them (docs/security-review.md, data 4). Past it, ErrTimeout.
+var RawReadTimeout = 10 * time.Second
 
 // UserPoint is one chart bucket of the users of a project: the distinct
 // signed-in users, and the requests of signed-in users and of guests.
@@ -90,19 +100,26 @@ type UserPoint struct {
 func UserActivity(ctx context.Context, projectID int64, environment string, r Range) ([]UserPoint, int64, error) {
 	filter, args := r.within("ts", projectID, environment)
 	bucket, bargs := r.bucketOf("ts")
-	rows, err := db.Select[UserPoint](ctx, `
-		select `+bucket+` as t, count(distinct "user"->>'id') as users,
-			coalesce(sum(1 / sample_rate) filter (where `+hasUser+`), 0) as authenticated,
-			coalesce(sum(1 / sample_rate) filter (where not (`+hasUser+`)), 0) as guests
-		from transactions where`+filter+` and `+isRequest+`
-		group by 1`, append(bargs, args...)...)
+	var rows []UserPoint
+	var total int64
+	err := readOnly(ctx, RawReadTimeout, func(ctx context.Context) (err error) {
+		rows, err = db.Select[UserPoint](ctx, `
+			select `+bucket+` as t, count(distinct "user"->>'id') as users,
+				coalesce(sum(1 / sample_rate) filter (where `+hasUser+`), 0) as authenticated,
+				coalesce(sum(1 / sample_rate) filter (where not (`+hasUser+`)), 0) as guests
+			from transactions where`+filter+` and `+isRequest+`
+			group by 1`, append(bargs, args...)...)
+		if err != nil {
+			return err
+		}
+		total, err = db.SelectOne[int64](ctx, `
+			select count(distinct "user"->>'id') from transactions where`+filter+` and `+isRequest+` and `+hasUser, args...)
+		return err
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-	out := fillBuckets(r, rows, func(p *UserPoint) *time.Time { return &p.T })
-	total, err := db.SelectOne[int64](ctx, `
-		select count(distinct "user"->>'id') from transactions where`+filter+` and `+isRequest+` and `+hasUser, args...)
-	return out, total, err
+	return fillBuckets(r, rows, func(p *UserPoint) *time.Time { return &p.T }), total, nil
 }
 
 // TopIssue is an issue with events in a range.

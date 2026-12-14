@@ -30,6 +30,15 @@ func TestPrivateAddressesAreRefused(t *testing.T) {
 		"https://224.0.0.1/hook",
 		"https://localhost/hook",
 		"https://localhost:8443/hook",
+		// A zone in the URL: netip.Prefix.Contains is false for any zoned address
+		// (docs/security-review.md, outbound 1).
+		"https://[::1%25x]/hook",
+		"https://[::1%25lo0]:8443/hook",
+		"https://[fe80::1%25eth0]/hook",
+		"https://[fd00:ec2::254%25eth0]/hook",
+		// IPv4-compatible and site-local, deprecated but still parsed.
+		"https://[::127.0.0.1]/hook",
+		"https://[fec0::1]/hook",
 	} {
 		_, err := c.Post(context.Background(), raw, []byte(`{}`), nil)
 		if !errors.Is(err, ErrForbiddenAddress) {
