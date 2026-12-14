@@ -523,6 +523,11 @@ avvio:
 7. **Release health.** Gli SDK JavaScript mandano le sessioni da soli con una `release`
    impostata: la tab **Releases** di un progetto mostra crash-free, adozione e issue nuove per release.
    Laravel non manda sessioni: la tab mostra le release note dalle issue.
+8. **Notifiche.** I canali dell'organizzazione (Alerts) restano il posto degli alert di tutti; un
+   progetto può avere i suoi webhook (Impostazioni del progetto → Notifications: Discord, Slack o JSON
+   firmato, "new issue" sempre, e a scelta regressioni, assegnazioni e cambi di stato). Le mail
+   personali di assegnazione e di cambio di stato partono da sole con l'SMTP già configurato; ognuno
+   le spegne da Account → Notifications.
 
 **Spazio.**
 - Uno span occupa circa 300 byte con i suoi indici finché il suo chunk non è compresso (il primo
