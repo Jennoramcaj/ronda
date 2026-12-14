@@ -55,6 +55,9 @@ var columns = map[string][]string{
 	"monitors":           {"id", "project_id", "environment", "slug", "schedule_type", "schedule_value", "schedule_unit", "timezone", "checkin_margin", "max_runtime", "last_checkin_at", "last_status", "updated_at"},
 	"check_ins":          checkInColumns,
 	"logs":               logColumns,
+	"session_updates":    sessionColumns,
+	"issue_aliases":      {"project_id", "fingerprint", "issue_id"},
+	"instance_settings":  {"events_days"},
 }
 
 // CheckSchema verifies that every table and column this service uses exists
@@ -101,6 +104,14 @@ type Project struct {
 	LogsPerMinute         int
 	AllowedOrigins        []string
 	SpanGroups            int64 // when the keys were loaded
+}
+
+// EventsRetention is the instance's events retention (instance_settings,
+// set in the admin area), read at each key reload.
+func (s *Store) EventsRetention(ctx context.Context) (time.Duration, error) {
+	var days int
+	err := s.pool.QueryRow(ctx, `select events_days from instance_settings`).Scan(&days)
+	return time.Duration(days) * 24 * time.Hour, err
 }
 
 // Keys returns the active DSN keys with their project.

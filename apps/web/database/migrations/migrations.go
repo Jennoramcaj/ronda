@@ -32,4 +32,5 @@ var All = []db.Migration{
 	{Name: "2026_12_15_100000_add_session_updates", Run: addSessionUpdates},
 	{Name: "2026_12_15_100001_add_session_aggregates", Run: addSessionAggregates, NoTransaction: true},
 	{Name: "2026_12_15_100002_add_issue_aliases", Run: addIssueAliases},
+	{Name: "2026_12_15_100003_add_instance_settings", Run: addInstanceSettings},
 }

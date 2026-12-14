@@ -134,6 +134,7 @@ func routes(w world) []route {
 		return route{method, path, f, toLogin, notFound, forbidden, forbidden, ok}
 	}
 	settings := form("name", "Shop", "errors_per_minute", "100", "transactions_per_minute", "1000", "n_plus_one_threshold", "5")
+	retention := form("spans", "1", "events", "7", "transactions", "7", "logs", "7", "check_ins", "7", "minute", "7", "hour", "30", "day", "90")
 	return []route{
 		{"GET", "/", nil, toLogin, ok, ok, ok, ok},
 		{"GET", "/settings", nil, toLogin, ok, ok, ok, ok},
@@ -141,6 +142,14 @@ func routes(w world) []route {
 		{"GET", "/confirm-password", nil, toLogin, ok, ok, ok, ok},
 		{"GET", "/organizations/create", nil, toLogin, forbidden, forbidden, forbidden, forbidden},
 		{"POST", "/organizations", form("name", "New"), toLogin, forbidden, forbidden, forbidden, forbidden},
+
+		// The admin area is the instance admin's only (TestAdminArea): 404 for everyone else.
+		{"GET", "/admin", nil, toLogin, notFound, notFound, notFound, notFound},
+		{"GET", "/admin/retention", nil, toLogin, notFound, notFound, notFound, notFound},
+		{"GET", "/admin/retention?spans=1", nil, toLogin, notFound, notFound, notFound, notFound},
+		{"PUT", "/admin/retention", retention, toLogin, notFound, notFound, notFound, notFound},
+		{"GET", "/admin/storage", nil, toLogin, notFound, notFound, notFound, notFound},
+		{"GET", "/admin/users", nil, toLogin, notFound, notFound, notFound, notFound},
 
 		everyone("GET", "/orgs/acme", nil),
 		everyone("GET", "/orgs/acme/settings", nil),

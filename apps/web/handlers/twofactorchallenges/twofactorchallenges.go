@@ -104,7 +104,7 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	r.Session().Forget(userKey, untilKey)
-	if err := auth.Login(r, &user, false); err != nil {
+	if err := actions.Login(r, &user); err != nil {
 		return web.Fail(err)
 	}
 	return auth.RedirectIntendedRoute("home")

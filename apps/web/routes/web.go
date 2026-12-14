@@ -8,6 +8,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/admin"
 	"app/handlers/alertchannels"
 	"app/handlers/alertmutes"
 	"app/handlers/alertrules"
@@ -91,6 +92,13 @@ func Web(route *routing.Router, cfg *config.Config) {
 		sensitive := route.Middleware(middleware.RequirePassword{})
 		sensitive.Delete("/settings/two-factor", twofactor.Destroy)
 		sensitive.Post("/settings/two-factor/recovery-codes", recoverycodes.Store)
+
+		admins := route.Prefix("/admin").Middleware(middleware.InstanceAdmin{})
+		admins.Get("/", func(*web.Request) *web.Response { return web.RedirectRoute("admin.retention") }).Name("admin")
+		admins.Get("/retention", admin.Retention).Name("admin.retention")
+		admins.Put("/retention", admin.UpdateRetention)
+		admins.Get("/storage", admin.Storage).Name("admin.storage")
+		admins.Get("/users", admin.Users).Name("admin.users")
 
 		route.Get("/organizations/create", organizations.Create).Name("organizations.create")
 		route.Post("/organizations", organizations.Store)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 
-	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
 	"go.laravel.com/inertia"
@@ -105,7 +104,7 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if err := auth.Login(r, &user, false); err != nil {
+	if err := actions.Login(r, &user); err != nil {
 		return web.Fail(err)
 	}
 	inertia.Flash(r, "status", "Welcome to "+org.Name+".")

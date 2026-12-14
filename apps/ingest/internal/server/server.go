@@ -640,8 +640,7 @@ func (s *Server) row(payload []byte, headerEventID string, projectID int64, rece
 // store.LateAfter (or the retention) or more than a minute in the future. The
 // original stays in the payload.
 func (s *Server) eventTime(ts, received time.Time) time.Time {
-	oldest := received.Add(-min(store.LateAfter, s.cfg.EventsRetention))
-	if ts.IsZero() || ts.Before(oldest) || ts.After(received.Add(time.Minute)) {
+	if ts.IsZero() || ts.Before(s.oldest(received)) || ts.After(received.Add(time.Minute)) {
 		return received
 	}
 	return ts
@@ -652,7 +651,18 @@ func (s *Server) eventTime(ts, received time.Time) time.Time {
 // to a compressed chunk (docs/architecture.md, "Timestamp vecchi nelle altre
 // tabelle").
 func (s *Server) tooOld(ts, received time.Time) bool {
-	return !ts.IsZero() && ts.Before(received.Add(-min(store.LateAfter, s.cfg.EventsRetention)))
+	return !ts.IsZero() && ts.Before(s.oldest(received))
+}
+
+// oldest is the oldest timestamp kept as sent: store.LateAfter, or the events
+// retention if shorter (its bounds keep it at a week or more). Before the
+// first key load the retention is unknown, and LateAfter applies.
+func (s *Server) oldest(received time.Time) time.Time {
+	limit := store.LateAfter
+	if r := s.keys.EventsRetention(); r > 0 {
+		limit = min(limit, r)
+	}
+	return received.Add(-limit)
 }
 
 // dropOld counts rows dropped by tooOld, per category.

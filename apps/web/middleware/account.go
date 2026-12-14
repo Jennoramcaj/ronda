@@ -2,6 +2,8 @@
 package middleware
 
 import (
+	"app/models"
+
 	"net/http"
 	"time"
 
@@ -47,4 +49,15 @@ func (RequirePassword) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 	inertia.Flash(r, "confirmPassword", true)
 	return web.Back()
+}
+
+// InstanceAdmin lets only the instance admin through: everyone else gets a
+// 404, as if the admin area did not exist.
+type InstanceAdmin struct{}
+
+func (InstanceAdmin) Handle(r *web.Request, next web.Next) *web.Response {
+	if user := models.CurrentUser(r); user == nil || !user.IsAdmin {
+		return web.Abort(http.StatusNotFound)
+	}
+	return next(r)
 }

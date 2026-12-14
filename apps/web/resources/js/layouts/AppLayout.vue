@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { Link, usePage } from '@inertiajs/vue3';
-import { Check, ChevronsUpDown, LogOut, Monitor, Moon, Plus, Settings, ShieldCheck, Sun } from '@lucide/vue';
+import { Check, ChevronsUpDown, Database, LogOut, Monitor, Moon, Plus, Settings, ShieldCheck, Sun } from '@lucide/vue';
 import { computed } from 'vue';
 
 import BrandMark from '@/components/BrandMark.vue';
 import StatusMessage from '@/components/StatusMessage.vue';
 import { setTheme, themeChoice } from '@/composables/useTheme';
+import { adminTabs } from '@/types/admin';
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -96,6 +97,9 @@ const tabs = computed<Tab[]>(() => {
             { label: 'Alert channels', href: `${base}/alerts`, active: path.value.startsWith(`${base}/alerts`) },
             { label: 'Settings', href: `${base}/settings`, active: path.value === `${base}/settings` },
         ];
+    }
+    if (path.value.startsWith('/admin')) {
+        return adminTabs.map((t) => ({ ...t, active: path.value.startsWith(t.href) }));
     }
     if (path.value.startsWith('/settings')) {
         return [
@@ -222,6 +226,11 @@ const tabs = computed<Tab[]>(() => {
                         <DropdownMenuItem as-child>
                             <Link href="/settings/two-factor" class="flex w-full items-center gap-2"
                                 ><ShieldCheck class="size-4" /> Two-factor authentication</Link
+                            >
+                        </DropdownMenuItem>
+                        <DropdownMenuItem v-if="user.isAdmin" as-child>
+                            <Link href="/admin" class="flex w-full items-center gap-2"
+                                ><Database class="size-4" /> Instance admin</Link
                             >
                         </DropdownMenuItem>
                         <DropdownMenuSeparator />

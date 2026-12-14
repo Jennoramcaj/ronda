@@ -75,7 +75,7 @@ func Store(r *web.Request) *web.Response {
 		twofactorchallenges.Begin(r, user.ID, date.Now(r))
 		return web.RedirectRoute("two-factor.challenge")
 	}
-	if err := auth.Login(r, user, false); err != nil {
+	if err := actions.Login(r, user); err != nil {
 		return web.Fail(err)
 	}
 	return auth.RedirectIntendedRoute("home")

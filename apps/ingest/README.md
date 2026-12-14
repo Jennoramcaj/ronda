@@ -49,8 +49,8 @@ su tutte le categorie.
 
 Variabili d'ambiente, con i default: `RONDA_INGEST_ADDR` (`127.0.0.1:8090`), `RONDA_DATABASE_URL`
 (obbligatoria, come `ronda_ingest`), `RONDA_MAX_BODY_BYTES` (1 MB), `RONDA_MAX_DECOMPRESSED_BYTES`
-(10 MB), `RONDA_MAX_ITEM_BYTES` (1 MB), `RONDA_MAX_ITEMS` (100), `RONDA_KEY_REFRESH` (`30s`),
-`RONDA_EVENTS_RETENTION` (`720h`), `RONDA_FLUSH_INTERVAL` (`500ms`), `RONDA_FLUSH_ROWS` (1000),
+(10 MB), `RONDA_MAX_ITEM_BYTES` (1 MB), `RONDA_MAX_ITEMS` (100), `RONDA_KEY_REFRESH` (`30s`, anche per la retention degli eventi, letta da `instance_settings`),
+`RONDA_FLUSH_INTERVAL` (`500ms`), `RONDA_FLUSH_ROWS` (1000),
 `RONDA_BUFFER_ROWS` (10000), `RONDA_BUFFER_BYTES` (64 MB), `RONDA_WRITE_RETRIES` (3),
 `RONDA_SHUTDOWN_TIMEOUT` (`15s`), `RONDA_MAX_CONCURRENT` (32), `RONDA_IP_PER_MINUTE` (600, solo per le richieste
 dei browser, con `Origin`),
@@ -172,6 +172,7 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `SELECT check_ins.(project_id, check_in_id, status, ts)` | Chiave di `ON CONFLICT DO NOTHING` e `RETURNING` dei check-in inseriti davvero: solo quelli aggiornano il monitor |
 | `INSERT logs` | Scrittura dei log dalla tabella di staging |
 | `SELECT issue_aliases.(project_id, fingerprint, issue_id)` | Un evento con il fingerprint di una issue unita a un'altra va a quella (`issue_fingerprint`) |
+| `SELECT instance_settings.(events_days)` | La retention degli eventi, riletta a ogni ricarica delle chiavi: un timestamp più vecchio diventa quello di ricezione |
 | `INSERT session_updates` | Aggiornamenti delle sessioni e gruppi degli item `sessions` (release health) |
 | `SELECT session_updates.(project_id, key, ts)` | Chiave di `ON CONFLICT DO NOTHING`: un item rimandato non conta due volte |
 | `SELECT logs.(project_id, id, ts)` | Chiave di `ON CONFLICT DO NOTHING`: un envelope rimandato ha gli stessi id |

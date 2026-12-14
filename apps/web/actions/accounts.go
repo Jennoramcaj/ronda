@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"go.laravel.com/auth"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -36,4 +39,13 @@ func RegisterFirstUser(ctx context.Context, name, email, password string) (model
 		}
 		return user, err
 	})
+}
+
+// Login logs the user in and records when, for the admin area.
+func Login(r *web.Request, user *models.User) error {
+	if err := auth.Login(r, user, false); err != nil {
+		return err
+	}
+	_, err := db.Exec(r, `update users set last_login_at = ? where id = ?`, date.Now(r), user.ID)
+	return err
 }

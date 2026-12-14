@@ -13,18 +13,24 @@ import (
 )
 
 type Cache struct {
-	mu   sync.RWMutex
-	keys map[string]store.Project
-	byID map[int64]store.Project
+	mu        sync.RWMutex
+	keys      map[string]store.Project
+	byID      map[int64]store.Project
+	retention time.Duration
 }
 
 type source interface {
 	Keys(context.Context) (map[string]store.Project, error)
+	EventsRetention(context.Context) (time.Duration, error)
 }
 
-// Load replaces the cache with the keys from src.
+// Load replaces the cache with the keys and the events retention from src.
 func (c *Cache) Load(ctx context.Context, src source) error {
 	keys, err := src.Keys(ctx)
+	if err != nil {
+		return err
+	}
+	retention, err := src.EventsRetention(ctx)
 	if err != nil {
 		return err
 	}
@@ -33,7 +39,7 @@ func (c *Cache) Load(ctx context.Context, src source) error {
 		byID[p.ID] = p
 	}
 	c.mu.Lock()
-	c.keys, c.byID = keys, byID
+	c.keys, c.byID, c.retention = keys, byID, retention
 	c.mu.Unlock()
 	return nil
 }
@@ -69,4 +75,11 @@ func (c *Cache) Project(id int64) (store.Project, bool) {
 	defer c.mu.RUnlock()
 	p, ok := c.byID[id]
 	return p, ok
+}
+
+// EventsRetention is the instance's events retention as last loaded.
+func (c *Cache) EventsRetention() time.Duration {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.retention
 }

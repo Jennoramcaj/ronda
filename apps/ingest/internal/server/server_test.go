@@ -36,7 +36,7 @@ const (
 func testConfig() config.Config {
 	return config.Config{
 		MaxBodyBytes: 1 << 20, MaxDecompressedBytes: 10 << 20, MaxItemBytes: 1 << 20, MaxItems: 100,
-		KeyRefresh: time.Minute, EventsRetention: 30 * 24 * time.Hour,
+		KeyRefresh:    time.Minute,
 		FlushInterval: time.Hour, FlushRows: 1000, BufferRows: 10000, BufferBytes: 64 << 20, WriteRetries: 0,
 		IPPerMinute: 10000, RateLimitKeys: 1000, MaxConcurrent: 4, MaxSpanGroups: 20000,
 	}
@@ -46,6 +46,9 @@ func testConfig() config.Config {
 type keySource map[string]store.Project
 
 func (k keySource) Keys(context.Context) (map[string]store.Project, error) { return k, nil }
+func (keySource) EventsRetention(context.Context) (time.Duration, error) {
+	return 30 * 24 * time.Hour, nil
+}
 
 var testKeys = keySource{
 	keyA: {ID: 1, ErrorsPerMinute: 10000, TransactionsPerMinute: 10000, AllowedOrigins: []string{"https://shop.example.com"}},

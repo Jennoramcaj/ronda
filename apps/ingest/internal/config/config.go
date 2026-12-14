@@ -21,9 +21,8 @@ type Config struct {
 	MaxItemBytes         int   // RONDA_MAX_ITEM_BYTES
 	MaxItems             int   // RONDA_MAX_ITEMS per envelope
 
-	KeyRefresh      time.Duration // RONDA_KEY_REFRESH: how long a revoked key keeps working
-	MaxSpanGroups   int64         // RONDA_MAX_SPAN_GROUPS: span groups per project, checked at each key refresh
-	EventsRetention time.Duration // RONDA_EVENTS_RETENTION: older event timestamps use the receive time
+	KeyRefresh    time.Duration // RONDA_KEY_REFRESH: how long a revoked key keeps working
+	MaxSpanGroups int64         // RONDA_MAX_SPAN_GROUPS: span groups per project, checked at each key refresh
 
 	FlushInterval  time.Duration // RONDA_FLUSH_INTERVAL
 	FlushRows      int           // RONDA_FLUSH_ROWS: rows per write (a transaction with 30 spans is 31)
@@ -49,7 +48,6 @@ func FromEnv() (Config, error) {
 		MaxItems:             r.int("RONDA_MAX_ITEMS", 100),
 		KeyRefresh:           r.duration("RONDA_KEY_REFRESH", 30*time.Second),
 		MaxSpanGroups:        int64(r.int("RONDA_MAX_SPAN_GROUPS", 20000)),
-		EventsRetention:      r.duration("RONDA_EVENTS_RETENTION", 30*24*time.Hour),
 		FlushInterval:        r.duration("RONDA_FLUSH_INTERVAL", 500*time.Millisecond),
 		FlushRows:            r.int("RONDA_FLUSH_ROWS", 1000),
 		BufferRows:           r.int("RONDA_BUFFER_ROWS", 10000),
