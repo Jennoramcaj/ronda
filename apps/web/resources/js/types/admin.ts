@@ -16,4 +16,5 @@ export const adminTabs = [
     { label: 'Retention', href: '/admin/retention' },
     { label: 'Storage', href: '/admin/storage' },
     { label: 'Users', href: '/admin/users' },
+    { label: 'API keys', href: '/admin/api-keys' },
 ];

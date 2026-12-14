@@ -37,6 +37,7 @@ type world struct {
 	queryGroup   string
 	monitor      int64 // shop's
 	betaMonitor  int64
+	apiKey       models.APIKey // the owner's
 }
 
 func newWorld(t *testing.T, client *laraveltest.Client) world {
@@ -93,6 +94,9 @@ func newWorld(t *testing.T, client *laraveltest.Client) world {
 		t.Fatal(err)
 	}
 	if w.rule, err = model.Query[models.AlertRule]().WhereEq("project_id", shop.ID).WhereNull("channel_id").First(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, w.apiKey, err = actions.CreateAPIKey(client.Context(), &owner, actions.NewAPIKey{Name: "Laptop", Permission: models.APIRead, Days: 30}); err != nil {
 		t.Fatal(err)
 	}
 	return w
@@ -156,6 +160,8 @@ func routes(w world) []route {
 		{"PUT", "/admin/retention", retention, toLogin, notFound, notFound, notFound, notFound},
 		{"GET", "/admin/storage", nil, toLogin, notFound, notFound, notFound, notFound},
 		{"GET", "/admin/users", nil, toLogin, notFound, notFound, notFound, notFound},
+		{"GET", "/admin/api-keys", nil, toLogin, notFound, notFound, notFound, notFound},
+		{"DELETE", fmt.Sprintf("/admin/api-keys/%d", w.apiKey.ID), nil, toLogin, notFound, notFound, notFound, notFound},
 
 		everyone("GET", "/orgs/acme", nil),
 		everyone("GET", "/orgs/acme/settings", nil),
@@ -238,6 +244,10 @@ func routes(w world) []route {
 		{"PUT", "/settings/two-factor", form("code", "000000"), toLogin, ok, ok, ok, ok},
 		{"DELETE", "/settings/two-factor", nil, toLogin, ok, ok, ok, ok},
 		{"POST", "/settings/two-factor/recovery-codes", nil, toLogin, ok, ok, ok, ok},
+		{"GET", "/settings/api-keys", nil, toLogin, ok, ok, ok, ok},
+		{"POST", "/settings/api-keys", form("name", "K", "permission", "read", "expires_in_days", "30"), toLogin, ok, ok, ok, ok},
+		// A key is its owner's only: anyone else's is a 404.
+		{"DELETE", fmt.Sprintf("/settings/api-keys/%d", w.apiKey.ID), nil, toLogin, notFound, notFound, notFound, ok},
 		{"POST", "/logout", nil, toLogin, toLogin, toLogin, toLogin, toLogin}, // back to the login page
 		// An invitation link is the token itself: an unknown one is a 404 for anyone.
 		{"GET", "/invitations/unknown-token", nil, notFound, notFound, notFound, notFound, notFound},

@@ -1,10 +1,12 @@
-// Package admin is the area of the instance admin: retention, storage and
-// users (docs/architecture.md, "Retention"). middleware.InstanceAdmin guards
+// Package admin is the area of the instance admin: retention, storage,
+// users and API keys (docs/architecture.md, "Retention"). middleware.InstanceAdmin guards
 // every route.
 package admin
 
 import (
 	"context"
+	"net/http"
+	"strconv"
 	"time"
 
 	"go.laravel.com/date"
@@ -103,4 +105,33 @@ func Users(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	return inertia.Render("admin/Users", inertia.Props{"users": users})
+}
+
+// APIKeys lists every API key of the instance, without secrets.
+func APIKeys(r *web.Request) *web.Response {
+	keys, err := actions.APIKeys(r, 0)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if keys == nil {
+		keys = []actions.APIKeyRow{}
+	}
+	return inertia.Render("admin/ApiKeys", inertia.Props{"keys": keys})
+}
+
+// RevokeAPIKey revokes anyone's key.
+func RevokeAPIKey(r *web.Request) *web.Response {
+	id, err := strconv.ParseInt(r.PathValue("key"), 10, 64)
+	if err != nil {
+		return web.Abort(http.StatusNotFound)
+	}
+	revoked, err := actions.RevokeAPIKey(r, id, 0)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if !revoked {
+		return web.Abort(http.StatusNotFound)
+	}
+	inertia.Flash(r, "status", "Key revoked.")
+	return web.RedirectRoute("admin.api-keys")
 }

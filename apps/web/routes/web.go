@@ -10,6 +10,7 @@ import (
 
 	"app/handlers/admin"
 	"app/handlers/alertchannels"
+	"app/handlers/apikeys"
 	"app/handlers/alertmutes"
 	"app/handlers/alertrules"
 	"app/handlers/caches"
@@ -91,6 +92,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Get("/email-changes/{token}", emailchanges.Show).Name("email-changes.show")
 
 		route.Get("/settings/two-factor", twofactor.Show).Name("two-factor.show")
+		route.Get("/settings/api-keys", apikeys.Index).Name("api-keys.index")
+		route.Post("/settings/api-keys", apikeys.Store).Middleware(middleware.RequirePassword{})
+		route.Delete("/settings/api-keys/{key}", apikeys.Destroy)
 
 		sensitive := route.Middleware(middleware.RequirePassword{})
 		// Turning two-factor on, as off: with a stolen session it would hand the
@@ -106,6 +110,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 		admins.Put("/retention", admin.UpdateRetention)
 		admins.Get("/storage", admin.Storage).Name("admin.storage")
 		admins.Get("/users", admin.Users).Name("admin.users")
+		admins.Get("/api-keys", admin.APIKeys).Name("admin.api-keys")
+		admins.Delete("/api-keys/{key}", admin.RevokeAPIKey)
 
 		route.Get("/organizations/create", organizations.Create).Name("organizations.create")
 		route.Post("/organizations", organizations.Store)

@@ -109,6 +109,7 @@ const tabs = computed<Tab[]>(() => {
                 href: '/settings/two-factor',
                 active: path.value === '/settings/two-factor',
             },
+            { label: 'API keys', href: '/settings/api-keys', active: path.value === '/settings/api-keys' },
         ];
     }
     return [];

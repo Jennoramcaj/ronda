@@ -59,6 +59,7 @@ declare module '@inertiajs/core' {
             confirmPassword?: boolean;
             invitationLink?: { url: string; expires_at: string; emailed: boolean };
             webhookSecret?: string;
+            apiKey?: { name: string; token: string };
         };
     }
 }
