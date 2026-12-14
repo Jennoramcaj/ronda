@@ -980,8 +980,9 @@ cancellando e non deve aspettare.
 - **Protezione SSRF dei webhook** (`support/webhook`, l'unico client HTTP verso URL scelti dagli utenti):
   il dialer controlla l'IP **risolto**, al momento della connessione (contro il DNS rebinding), e
   rifiuta loopback, reti private, link-local (metadata cloud compresi), `100.64.0.0/10` (Tailscale), ULA,
-  `0.0.0.0/8`, multicast, broadcast e indirizzi non specificati, anche se scritti come IPv4 in IPv6. Solo
-  `https`, nessun proxy da variabili d'ambiente, nessun redirect (un 3xx è un errore), timeout totale
+  `0.0.0.0/8`, multicast, broadcast e indirizzi non specificati, anche se scritti come IPv4 in IPv6,
+  IPv4-compatibili (`::/96`) e site-local (`fec0::/10`), e ogni indirizzo con una zona IPv6
+  (`[::1%25x]`: `netip.Prefix.Contains` è falso per tutti). Solo `https`, nessun proxy da variabili d'ambiente, nessun redirect (un 3xx è un errore), timeout totale
   5 s, risposta letta fino a 64 KB. Eccezioni: `RONDA_WEBHOOK_ALLOW_PRIVATE` e
   `RONDA_WEBHOOK_ALLOW_HTTP`, false di default. La validazione alla creazione del canale è un aiuto per
   l'utente, non sostituisce il controllo del dialer.
