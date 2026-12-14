@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"go.laravel.com/auth"
@@ -26,6 +27,23 @@ type User struct {
 
 	CreatedAt time.Time `json:"-"`
 	UpdatedAt time.Time `json:"-"`
+}
+
+// AuthIdentifier is the ID as text, as fmt.Sprint wrote it before v0.3.0:
+// sessions and remember cookies keep matching their users.
+func (u User) AuthIdentifier() string {
+	return strconv.FormatInt(u.ID, 10)
+}
+
+func (u User) AuthPassword() string {
+	return u.Password
+}
+
+func (u User) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+	return *u.RememberToken
 }
 
 func CurrentUser(ctx context.Context) *User {

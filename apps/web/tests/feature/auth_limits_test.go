@@ -198,3 +198,16 @@ func TestPagesAreNotStored(t *testing.T) {
 		}
 	}
 }
+
+func TestAnExpiredFormGoesBackWithAMessage(t *testing.T) {
+	client := tests.New(t)
+	user := client.Create(factories.User)
+	page := "http://example.com/settings"
+	stale := client.ActingAs(&user).WithHeader("Sec-Fetch-Site", "cross-site").WithHeader("Referer", page)
+
+	stale.Put("/settings/profile", form("name", "Changed", "email", user.Email)).AssertForbidden()
+	stale.WithHeader("X-Inertia", "true").Put("/settings/profile", form("name", "Changed", "email", user.Email)).
+		AssertRedirect(page)
+	client.ActingAs(&user).Get("/settings").AssertFlash("status", "The page expired. Please try again.")
+	client.AssertDatabaseHas("users", db.Values{"id": user.ID, "name": user.Name})
+}

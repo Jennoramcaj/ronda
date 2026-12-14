@@ -1,7 +1,9 @@
 package bootstrap
 
 import (
+	"errors"
 	"log/slog"
+	"net/http"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -9,6 +11,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/inertia"
+	lmiddleware "go.laravel.com/middleware"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
@@ -44,6 +47,7 @@ func Options() laravel.Options {
 		Configure: func(cfg *config.Config, env *config.Env) {
 			trustedProxies = env.List("RONDA_TRUSTED_PROXIES")
 		},
+		Errors: web.Errors{Render: renderError},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 			m.Proxies = trustedProxies
 			headers := middleware.SecurityHeaders{}
@@ -94,6 +98,16 @@ func register(app *laravel.Registrar) error {
 	}
 	if mailer == "log" && env.String("APP_ENV", "") == "production" {
 		slog.Warn("MAIL_MAILER is log in production: emails, with their password reset and invitation links, are written to the log instead of being sent. Set MAIL_MAILER=smtp.")
+	}
+	return nil
+}
+
+// renderError sends an expired Inertia form back to its page with a message,
+// instead of the generic 403 page that a CSRF mismatch gets since v0.3.0.
+func renderError(r *web.Request, err error) *web.Response {
+	if errors.Is(err, lmiddleware.ErrCSRFTokenMismatch) && r.Header.Get("X-Inertia") != "" {
+		inertia.Flash(r, "status", "The page expired. Please try again.")
+		return web.Back().WithStatus(http.StatusSeeOther)
 	}
 	return nil
 }
