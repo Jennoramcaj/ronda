@@ -45,6 +45,7 @@ type Server struct {
 	projectLimit *ratelimit.Limiter
 	ready        atomic.Bool
 	now          func() time.Time
+	lateAfter    time.Duration // store.LateAfter; fixture tests relax it
 	// slots bounds the requests reading and decoding a body at once: each may
 	// hold its decompressed body and decoded events in memory.
 	slots chan struct{}
@@ -79,6 +80,7 @@ func New(cfg config.Config, keys *projects.Cache, buf *batch.Buffer) *Server {
 		ipLimit:      ratelimit.New(cfg.RateLimitKeys),
 		projectLimit: ratelimit.New(cfg.RateLimitKeys),
 		now:          time.Now,
+		lateAfter:    store.LateAfter,
 		slots:        make(chan struct{}, max(1, cfg.MaxConcurrent)),
 	}
 	return s
@@ -555,8 +557,14 @@ func (s *Server) row(payload []byte, headerEventID string, projectID int64, rece
 	if e.ID == [16]byte{} {
 		rand.Read(e.ID[:])
 	}
+	ts := s.eventTime(e.Timestamp, received)
+	occurred := ts
+	if !e.Timestamp.IsZero() && !e.Timestamp.After(received.Add(time.Minute)) {
+		occurred = e.Timestamp
+	}
 	return store.Row{
-		TS:               s.eventTime(e.Timestamp, received),
+		TS:               ts,
+		OccurredAt:       occurred,
 		ReceivedAt:       received,
 		ProjectID:        projectID,
 		EventID:          e.ID,
@@ -577,9 +585,11 @@ func (s *Server) row(payload []byte, headerEventID string, projectID int64, rece
 }
 
 // eventTime is the event's own timestamp unless it is missing, older than
-// the retention or more than a minute in the future.
+// store.LateAfter (or the retention) or more than a minute in the future. The
+// original stays in the payload.
 func (s *Server) eventTime(ts, received time.Time) time.Time {
-	if ts.IsZero() || ts.Before(received.Add(-s.cfg.EventsRetention)) || ts.After(received.Add(time.Minute)) {
+	oldest := received.Add(-min(s.lateAfter, s.cfg.EventsRetention))
+	if ts.IsZero() || ts.Before(oldest) || ts.After(received.Add(time.Minute)) {
 		return received
 	}
 	return ts

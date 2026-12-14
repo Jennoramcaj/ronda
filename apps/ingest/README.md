@@ -61,9 +61,13 @@ legge `X-Forwarded-For`).
 
 - **Deduplica per `(project_id, event_id, ts)`.** TimescaleDB vuole la colonna di partizione in ogni
   indice unico, quindi un retry dell'SDK è riconosciuto solo se ha lo stesso timestamp. Un evento senza
-  timestamp (o con un timestamp fuori finestra: più vecchio della retention o più di 1 minuto nel
-  futuro) prende l'orario di ricezione, e il suo retry viene salvato una seconda volta, contando due
-  volte nella issue.
+  timestamp, più vecchio di 24 ore (`store.LateAfter`) o più di 1 minuto nel futuro prende l'orario di
+  ricezione, e per lui si cercano le copie già salvate nelle ultime 24 ore prima dell'insert: un retry
+  arrivato più di 24 ore dopo la prima copia viene salvato una seconda volta, contando due volte nella
+  issue.
+- **Timestamp vecchi.** Le 24 ore tengono ogni riga fuori dai chunk compressi, dove un inserimento
+  decomprime un batch per controllare l'indice unico (docs/architecture.md, "Sicurezza"). Il timestamp
+  originale resta nel payload, e la regressione di una issue risolta si decide su quello.
 - **Batch persi.** Se la scrittura fallisce dopo `RONDA_WRITE_RETRIES` tentativi, il batch si scarta: gli
   SDK hanno già ricevuto `200`. La perdita si vede in `/metrics`
   (`ronda_ingest_events_dropped_total`) e nei log.
@@ -113,7 +117,7 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `SELECT projects.events_per_minute` | Non lo legge più: serve all'immagine della fase 1 in caso di rollback, si toglie con la colonna |
 | `SELECT project_keys.(project_id, public_key, revoked_at)` | Cache delle chiavi attive (`revoked_at is null`) |
 | `INSERT events` | Scrittura degli eventi dalla tabella di staging |
-| `SELECT events.(project_id, event_id, ts)` | Chiave di `ON CONFLICT DO NOTHING` e `RETURNING` delle righe inserite davvero |
+| `SELECT events.(project_id, event_id, ts)` | Chiave di `ON CONFLICT DO NOTHING`, `RETURNING` delle righe inserite davvero e ricerca delle copie di un evento salvato alla ricezione |
 | `INSERT issues.(project_id, fingerprint, fingerprint_parts, title, culprit, level, platform, first_seen, last_seen, times_seen, first_release, last_release, created_at, updated_at)` | Creazione di una issue nuova nell'upsert |
 | `UPDATE issues.(times_seen, last_seen, last_release, updated_at)` | `DO UPDATE` dell'upsert per gli eventi inseriti |
 | `UPDATE issues.(status, resolved_at, regressed_at)` | Regressione: da `resolved` a `unresolved`, azzera `resolved_at` e segna quando |

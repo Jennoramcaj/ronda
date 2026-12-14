@@ -469,6 +469,8 @@ func TestEventTime(t *testing.T) {
 	}{
 		{"recent", now.Add(-time.Hour), now.Add(-time.Hour)},
 		{"missing", time.Time{}, now},
+		{"23 hours old", now.Add(-23 * time.Hour), now.Add(-23 * time.Hour)},
+		{"two days old", now.Add(-48 * time.Hour), now},
 		{"older than retention", now.Add(-31 * 24 * time.Hour), now},
 		{"30 seconds ahead", now.Add(30 * time.Second), now.Add(30 * time.Second)},
 		{"2 minutes ahead", now.Add(2 * time.Minute), now},

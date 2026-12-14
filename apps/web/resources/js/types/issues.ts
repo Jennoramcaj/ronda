@@ -93,6 +93,7 @@ export interface PayloadDetails {
 export interface EventView extends PayloadDetails {
     event_id: string;
     ts: string;
+    occurred_at: string;
     received_at: string;
     level: string;
     platform: string;

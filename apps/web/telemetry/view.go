@@ -31,6 +31,7 @@ const (
 type EventView struct {
 	EventID     string    `json:"event_id"`
 	TS          time.Time `json:"ts"`
+	OccurredAt  time.Time `json:"occurred_at"` // the SDK's timestamp: ts is the arrival for an event older than a day
 	ReceivedAt  time.Time `json:"received_at"`
 	Level       string    `json:"level"`
 	Platform    string    `json:"platform"`
@@ -108,6 +109,7 @@ func NewEventView(e Event, fingerprintParts []string) EventView {
 	v := EventView{
 		EventID:          e.EventID,
 		TS:               e.TS,
+		OccurredAt:       e.TS,
 		ReceivedAt:       e.ReceivedAt,
 		Level:            e.Level,
 		Platform:         e.Platform,
@@ -125,6 +127,9 @@ func NewEventView(e Event, fingerprintParts []string) EventView {
 		return v
 	}
 
+	if t := timestamp(m["timestamp"]); t != nil {
+		v.OccurredAt = *t
+	}
 	if v.Platform == "" {
 		v.Platform = cut(text(m["platform"]), 32)
 	}
