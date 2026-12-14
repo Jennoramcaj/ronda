@@ -28,6 +28,9 @@ x-web-environment: &web-environment
   DATABASE_URL: ${DATABASE_URL:?}
   RONDA_INGEST_URL: ${RONDA_INGEST_URL:?}
   SESSION_DRIVER: database
+  # Sessions hold flashed recovery codes and invitation links for a request: encrypted with APP_KEY
+  # (docs/security-review.md, auth 6).
+  SESSION_ENCRYPT: "true"
   SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-true}
   SESSION_SAME_SITE: lax
   SESSION_LIFETIME: ${SESSION_LIFETIME:-10080}

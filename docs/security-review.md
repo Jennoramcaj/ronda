@@ -1,0 +1,178 @@
+# Review di sicurezza indipendente (4C)
+
+Prima del primo deploy. Il codice era stato scritto e rivisto dallo stesso agente: questa review l'hanno
+fatta sette subagent con un contesto nuovo, uno per area. Ognuno ha ricevuto solo i percorsi del codice,
+la sezione "Sicurezza" di `docs/architecture.md` e l'elenco delle cose da cercare, non la storia di come
+il codice è stato costruito; ha lavorato in sola lettura e ha riportato ogni problema con gravità, file,
+riga e scenario.
+
+Ogni segnalazione è stata poi verificata nel codice prima di toccarlo. Le vere sono state corrette con un
+test che fallisce prima della correzione (eseguito contro il codice vecchio) e passa dopo; le altre sono
+accettate o scartate con il motivo.
+
+**Esiti:** **C** corretta · **A** accettata (rischio residuo, con il motivo) · **F** falso positivo.
+
+**Commit delle correzioni:**
+- `aaf15de` fix(ingest);
+- `aa5fc01` fix(web);
+- `9dc6148` fix(deploy);
+- il commit di questo documento, per la sessione cifrata (auth 6).
+
+## Riepilogo
+
+| Area | Critiche | Alte | Medie | Basse | Info | Corrette |
+|---|---|---|---|---|---|---|
+| 1 · Ingest | 0 | 4 | 2 | 3 | 4 | 9 |
+| 2 · Autenticazione | 0 | 0 | 2 | 3 | 4 | 6 |
+| 3 · Autorizzazione | 0 | 0 | 0 | 2 | 2 | 4 (+1 bug trovato dalla matrice) |
+| 4 · Dati e query | 0 | 0 | 1 | 3 | 2 | 5 |
+| 5 · Frontend | 0 | 0 | 0 | 2 | 1 | 2 |
+| 6 · Uscite | 0 | 1 | 1 | 5 | 1 | 7 |
+| 7 · Deploy | 0 | 0 | 2 | 7 | 4 | 8 |
+
+Nessuna segnalazione critica. Le cinque alte (quattro di ingest, una delle uscite) sono tutte corrette.
+Nessuna segnalazione è un falso positivo intero; due lo sono in parte (dati 4, auth 5).
+
+## 1 · Ingest (superficie pubblica)
+
+Codice: `apps/ingest`, `pkg/telemetry`, permessi di `ronda_ingest`. Minaccia: chiunque su internet, con la
+chiave DSN pubblica di un progetto.
+
+| # | Gravità | Segnalazione | Esito |
+|---|---|---|---|
+| 1 | Alta | Un valore che Postgres rifiuta fa fallire l'intero batch condiviso: numeri JSON che `jsonb` non tiene (`1e200000`), `http_status` oltre lo `smallint`, `user.id` di qualche KB oltre la larghezza dell'indice del filtro utente. Il batch di tutti i progetti viene ritentato e poi perso, e intanto ingest risponde `503` a tutti. | **C** `aaf15de`. Un errore del database sulle righe (SQLSTATE 22, 23, 54) mentre il database risponde al ping è colpa del batch: lo si scrive a pezzi, dimezzando fino all'evento o all'envelope rifiutato, e si perde solo quello. Permessi mancanti, deadlock e connessioni restano interruzioni (`503`). In più `http_status` fuori da 100–599 non si tiene e `user.id` si taglia a 200 caratteri. Test: `TestIntegrationARefusedRowCostsOnlyItsEnvelope` (il progetto 2 perdeva il suo evento e ingest restava in `503`), `TestTransactionValuesFitTheirColumns`. |
+| 2 | Alta | I 32 slot di decodifica si prendono prima di leggere il body: 32 upload lenti tengono gli slot per 30 s e tutti gli altri ricevono `503`. | **C** `aaf15de`. Il body (al massimo 1 MB) si legge prima dello slot, entro 10 s; gli slot limitano solo decompressione e parsing. Test: `TestSlowUploadsDontTakeTheDecodeSlots` (`503` dietro 8 upload lenti, ora `200`). |
+| 3 | Alta | Gli item `span` senza segmento non costano gettoni, e il buffer è condiviso: una chiave lo riempie e tutti ricevono `503`. | **C** `aaf15de`. Un item `span` senza segmento costa un gettone di transaction. Un progetto tiene al massimo un quarto del buffer: oltre, il `503` va a lui e non agli altri. Test: `TestSpanItemsWithoutSegmentCostAToken`, `TestAProjectGetsAQuarterOfTheBuffer`. Il prezzo è che un solo progetto con un picco riceve `503` prima, con un quarto del buffer (2.500 righe di default; `RONDA_BUFFER_ROWS` lo alza). |
+| 4 | Alta | I timestamp degli span figli non si controllano: span di giorni prima finiscono in chunk compressi (il blocco del writer che la regola delle 24 ore evita), span nel futuro creano chunk che la retention non toglie mai. | **C** `aaf15de`. Ogni span e ogni segmento si controlla contro la finestra accettata (non più vecchio delle righe accettate, al più un minuto nel futuro); gli altri si contano (`too_old`, o `span_limit_or_invalid` nel futuro). Test: `TestIntegrationChildSpansOutsideTheWindowAreDropped` (3 span e 2 chunk fuori dal giorno; ora 1 e 0). |
+| 5 | Media-alta | I client report creano chiavi illimitate in `client_outcomes` (categorie e motivi sono testo dell'SDK): 10.000 righe per richiesta. | **C** `aaf15de`. Categorie e motivi della lista del protocollo, gli altri diventano `other`; un tipo di item sconosciuto è `other`. Test: `TestClientReportsHaveBoundedKeys` (5.001 chiavi da una richiesta, ora 2). |
+| 6 | Media | `normalizeFunction` è quadratica: nomi pieni di `{closure:}` costano 100 volte la CPU, prima del rate limit. | **C** `aaf15de`. Una sola passata. Test: `TestNormalizeFunctionIsLinear` (1.614 allocazioni per 1.600 closure, ora una manciata). |
+| 7 | Bassa | Il tetto dei gruppi di span si controlla ogni 30 s. | **A**. È documentato come tetto morbido. I rate limit e la quota del buffer limitano quanto un progetto aggiunge in 30 s, e la correzione 4 toglie i gruppi con `first_seen` nel futuro, che la pulizia non avrebbe mai tolto. |
+| 8 | Bassa | Le quantità degli outcome possono superare `bigint`. | **C** `aaf15de`. Le quantità si saturano a 2⁵⁰, nel buffer e nell'SQL. Coperto da `TestClientReportsHaveBoundedKeys`. |
+| 9 | Bassa | `sentAt` si corregge dentro il ciclo degli item: il secondo check-in di un envelope riceve la correzione due volte. | **C** `aaf15de`. Test: `TestIntegrationEveryCheckInOfAnEnvelopeGetsOneCorrection` (1 check-in su 2, ora 2). |
+| 10a | Info | CORS: un progetto senza origini accetta POST da qualunque `Origin`. | **A**. Serve agli SDK lato server, e la chiave è pubblica comunque. |
+| 10b | Info | `/metrics` è pubblico. | **A**. Ha cinque contatori di volume e lo usa il monitor degli eventi persi; la guida lo dice. |
+| 10c | Info | Il `did` hashato senza sale si può invertire per valori indovinabili, da chi legge il database. | **A**. Chi legge il database legge già le email degli eventi. Un HMAC con un segreto di istanza in ingest resta un'idea per dopo. |
+| 10d | Info | I proxy fidati sono vuoti di default. | **C**, vedi deploy 1. |
+
+## 2 · Autenticazione
+
+Codice: registrazione, login, 2FA, reset, inviti, cambio email, sessioni, conferma della password.
+
+| # | Gravità | Segnalazione | Esito |
+|---|---|---|---|
+| 1 | Media | I limiti di login e della sfida 2FA sono per IP: chi ha la password prova tutti i codici TOTP cambiando indirizzo. | **C** `aa5fc01`. Oltre ai limiti per indirizzo: codici sbagliati 20 l'ora per utente, login falliti 20 l'ora per email, su qualunque indirizzo. Test: `TestTwoFactorCodesAreLimitedPerUserOnAnyIP`, `TestLoginFailuresAreLimitedPerEmailOnAnyIP`. Il prezzo: chi conosce l'email può bloccare i login di quell'account per un'ora; la dashboard sta sulla tailnet. |
+| 2 | Media | Il cambio password e "log out other sessions" controllano la password attuale senza limite: con una sessione rubata si indovina la password, poi si spegne la 2FA. | **C** `aa5fc01`. I due form e la conferma della password usano un solo contatore (5 errori al minuto per utente, `middleware.CheckPassword`). Test: `TestFormsThatCheckThePasswordAreLimited`. |
+| 3 | Bassa | Accendere la 2FA non chiede la password: un ladro di sessione si prende il secondo fattore e chiude fuori il proprietario. | **C** `aa5fc01`. `POST`/`PUT /settings/two-factor` stanno dietro `RequirePassword`, e la UI chiede la password. Test: `TestTurningTwoFactorOnNeedsThePassword`. |
+| 4 | Bassa | I cambi email non hanno limiti: l'istanza manda mail a indirizzi scelti dall'utente. | **C** `aa5fc01`. 3 l'ora per utente. Test: `TestEmailChangesAreLimited`. |
+| 5 | Bassa | L'invitante ha lo stesso link dell'invitato: può creare lui l'account, con l'email segnata come verificata. | **C**, in parte **F** `aa5fc01`. `email_verified_at` non decide nessun accesso, quindi il "verificato" era solo un'affermazione falsa: ora non si imposta. L'invitante può ancora creare l'account per l'indirizzo che ha invitato, nella sua organizzazione; il vero titolare lo riprende con un reset della password. Gli inviti di chi viene rimosso: autorizzazione 1. Test: `TestANewPersonJoinsThroughTheLink` (asserzione invertita). |
+| 6a | Info | Accendere o spegnere la 2FA non chiude le altre sessioni. | **A**. La password cambiata le chiude, e così "log out other sessions". |
+| 6b | Info | Nessuna durata assoluta delle sessioni, solo 7 giorni di inattività. | **A**. Una scelta documentata; la dashboard è sulla tailnet. |
+| 6c | Info | `SESSION_ENCRYPT` non è impostato: codici di recupero e link d'invito flashati restano in chiaro in `sessions.payload` per una richiesta. | **C**, commit di questo documento. `SESSION_ENCRYPT=true` nella Compose di produzione; verificato nella prova generale. |
+| 6d | Info | Il reset della password ha un tempo diverso per email esistenti e no. | **A**. Pochi millisecondi, a 5 richieste al minuto per IP. |
+
+## 3 · Autorizzazione
+
+Codice: ogni route di `web`, policy, middleware, matrice degli accessi.
+
+| # | Gravità | Segnalazione | Esito |
+|---|---|---|---|
+| 1 | Bassa | Gli inviti in sospeso sopravvivono alla rimozione o alla retrocessione di chi li ha mandati: un owner in uscita tiene un link per tornare owner. | **C** `aa5fc01`. Rimuovere o retrocedere un membro revoca gli inviti che il suo ruolo non può più mandare. Test: `TestInvitationsGoWithTheirSendersRole`. |
+| 2 | Bassa | I log di una trace e il link "View trace" leggono anche i progetti in cancellazione. | **C** `aa5fc01`. Test: `TestTraceLogsAndLinksSkipDeletedProjects`. |
+| 3 | Info | Revocare un invito cerca la riga prima del ruolo: un member distingue gli id esistenti (403 contro 404). | **C** `aa5fc01`. Test: `TestMembersCantProbeInvitations`. |
+| 4 | Info | La matrice degli accessi non ha le route dell'account. | **C** `aa5fc01`: undici righe. La matrice ha poi trovato un bug: chiedere i codici di recupero senza 2FA rispondeva `500`, ora un errore di validazione. |
+
+Controlli senza esito della review: route una per una, figli cercati per il padre, id dal body, ruoli
+(ultimo owner, inviti, cambi di ruolo), `/admin`, trace tra organizzazioni, unione delle issue.
+
+## 4 · Dati e query
+
+Codice: `apps/web/telemetry`, `actions`, `jobs`, `commands`, lo store di ingest.
+
+| # | Gravità | Segnalazione | Esito |
+|---|---|---|---|
+| 1 | Media | Cancellare un progetto fa fallire i batch con i suoi eventi (chiave esterna di `issues` e `monitors`) per i 30 s di cache delle chiavi: perdita dei dati degli altri progetti e `503` a tutti. | **C** `aaf15de`, con ingest 1: la violazione della chiave esterna (classe 23) costa solo l'envelope del progetto cancellato. Test: `TestIntegrationARefusedRowCostsOnlyItsEnvelope`. |
+| 2 | Bassa-media | I monitor con un run in corso si prendono a ogni tick fino a `max_runtime` (fino a 7 giorni) e riempiono il lotto da 1.000: gli altri monitor, anche di altre organizzazioni, non si valutano e i loro run mancati non danno alert. | **C** `aa5fc01`. Un run in corso si prende solo quando può andare in timeout, e una scadenza passata non lo riprende finché corre (la valutazione non lo cambierebbe). Il tick valuta lotti finché uno torna corto, entro 15 s. Test: `TestRunningMonitorsDontTakeTheBatch` (verificato contro la query vecchia). |
+| 3 | Bassa-media | Le ricerche nei log per attributo non prendono uno slot, e senza indice leggono tutto il periodo. | **C** `aa5fc01`. Test: in `TestLogSearchesRunningAtOnce`. |
+| 4 | Bassa | Letture grezze senza `statement_timeout`: vista utenti, filtro per utente, trace senza indicazione temporale. | **C** per la vista utenti e la sua attività `aa5fc01`, che ora leggono `READ ONLY` con un timeout di 10 s. Test: `TestUsersViewsHaveATimeout`. **F** per il filtro per utente e la trace: il filtro usa l'indice parziale `(project_id, "user"->>'id', ts)` e legge le sole righe di quell'utente; la trace usa la chiave unica `(project_id, trace_id, …)` (misurata: 50 ms su 7 giorni). |
+| 5a | Info | Log di una trace da progetti in cancellazione. | **C**, vedi autorizzazione 2. |
+| 5b | Info | La stima della retention prende valori non validati. | **C** `aa5fc01`. Fuori dai limiti non si stima niente. Test: `TestTheRetentionEstimateTakesOnlyValidValues`. |
+
+Controlli senza esito della review:
+- nessuna concatenazione SQL di input: solo costanti o valori da whitelist;
+- `project_id` in ogni query;
+- `ILIKE` sempre escapato;
+- unione e azioni sulle issue dentro il progetto;
+- canali delle regole dentro l'organizzazione;
+- nessuna scrittura della telemetria da `web` fuori dal worker.
+
+## 5 · Frontend
+
+Codice: `resources/js`, viste del server, props di Inertia, header.
+
+| # | Gravità | Segnalazione | Esito |
+|---|---|---|---|
+| 1 | Bassa | Le pagine non hanno `Cache-Control: no-store`: dopo un logout, la cronologia del browser può mostrare una pagina dalla cache (anche il segreto TOTP durante l'attivazione). | **C** `aa5fc01`. Ogni risposta senza un suo `Cache-Control` ha `no-store`; gli asset tengono il loro. Test: `TestPagesAreNotStored`. |
+| 2 | Bassa | Accendere la 2FA senza password. | **C**, è autenticazione 3. |
+| 3 | Info | Il documento non dice di `style-src 'unsafe-inline'` né delle eccezioni a "nessun segreto nelle props". | **C**, nel documento di architettura (questo commit). |
+
+Controlli senza esito della review:
+- nessun `v-html`, `innerHTML` o `eval`;
+- titoli, tooltip di ECharts e link costruiti senza dati ostili come HTML;
+- props senza segreti oltre agli usi una tantum;
+- CSP con nonce e `strict-dynamic`.
+
+## 6 · Uscite
+
+Codice: `support/webhook`, `support/smtp`, alert, mail.
+
+| # | Gravità | Segnalazione | Esito |
+|---|---|---|---|
+| 1 | Alta | Un indirizzo IPv6 con zona (`[::1%25x]`, `[fe80::1%25eth0]`) passa il filtro SSRF: `netip.Prefix.Contains` è falso per ogni indirizzo con zona. La review l'ha provato con una connessione reale a loopback. | **C** `aa5fc01`. Gli indirizzi con zona non sono mai pubblici; bloccati anche `::/96` e `fec0::/10` (punto 8). Test: in `TestPrivateAddressesAreRefused` (con il codice vecchio: `connection refused` su `[::1%x]`, cioè la connessione partiva). |
+| 2 | Bassa-media | Gli errori di consegna, letti da tutti i membri, contengono gli indirizzi risolti e dicono se un nome interno esiste. | **C** `aa5fc01`. Una consegna fallita tiene una classe di errore. Test: `TestWebhookErrorsAreClasses`. |
+| 3 | Bassa | Notifiche di prova senza limite, ognuna con una connessione tenuta per 5 s. | **C** `aa5fc01`. 5 al minuto per utente. Test: in `TestTestNotificationsSendAtOnce`. |
+| 4 | Bassa | I webhook lenti di un'organizzazione ritardano gli alert delle altre. | **A**. Al massimo 25 consegne per tick, 5 s l'una; i canali li creano solo admin e owner. Un tetto per canale si aggiunge se serve. |
+| 5 | Bassa | Gli a capo nel testo dell'SDK forgiano righe intere nei messaggi Slack e Discord. | **C** `aa5fc01`. Il testo dell'SDK va su una riga (controlli, U+2028, U+2029). Test: in `TestWebhookFormatsSignAndNeutralize`. |
+| 6 | Bassa | Slack fa l'anteprima dei link negli alert. | **C** `aa5fc01`. `unfurl_links` e `unfurl_media` falsi. Stesso test. |
+| 7 | Bassa | Se il worker prende per primo la consegna di prova, l'handler va in panic su un puntatore nullo. | **C** `aa5fc01`. La consegna di prova non è dovuta per il worker per un minuto, e l'handler regge il caso. |
+| 8 | Info | `::/96` e `fec0::/10` non bloccati. | **C**, con il punto 1. |
+
+Controlli senza esito della review:
+- redirect e proxy;
+- DNS rebinding;
+- notazioni IP;
+- limiti di tempo e di dimensione;
+- URL mai negli errori né nelle props;
+- segreti di firma;
+- header delle mail;
+- SMTP in chiaro rifiutato.
+
+## 7 · Deploy
+
+Codice: Dockerfile, Compose, `db-setup.sql`, CI, guida.
+
+| # | Gravità | Segnalazione | Esito |
+|---|---|---|---|
+| 1 | Media | `RONDA_TRUSTED_PROXIES` vuota di default. Ingest vede solo il proxy di Coolify, quindi chiunque esaurisce il limite per IP di tutti i browser di tutti i progetti; `web` vede solo il gateway. | **C** `9dc6148`. Due variabili obbligatorie, una per servizio, ognuna con il solo suo proxy (`RONDA_INGEST_TRUSTED_PROXIES`, `RONDA_WEB_TRUSTED_PROXIES` /32). |
+| 2 | Media | Il job di deploy manda il token di Coolify senza obbligo di HTTPS, e chiede l'API di Coolify raggiungibile dai runner. | **C** `9dc6148`. `curl --proto '=https' --proto-redir '=https'`; la guida chiede un webhook `https` e consiglia un runner nella tailnet. |
+| 3 | Bassa | Il deploy scarica sempre `latest`, non il commit approvato. | **A**, con la regola nella guida: deploy dall'ultima pipeline di `main`, tag sha per fissare una versione. Verificare dal job che la pipeline sia l'ultima chiederebbe l'API di GitLab. |
+| 4 | Bassa | `ronda` ha `CREATEROLE` a runtime. | **C** `9dc6148`. `db-setup.sql` crea `ronda_ingest`, e `ronda` non può creare ruoli; la migrazione crea il ruolo solo dove manca. La fotografia dello schema non cambia. |
+| 5 | Bassa | Il ripristino gira come superuser su oggetti che `ronda` può scrivere. | **A**. TimescaleDB non lascia ripristinare i chunk a `ronda` (provato: `permission denied for schema _timescaledb_internal`). La guida lo dice: dopo una sospetta compromissione, si ripristina un backup di prima. |
+| 6 | Bassa | Immagini di build e di CI non fissate per digest; `govulncheck@latest`. | **C** `9dc6148`. |
+| 7 | Bassa | La guida mette password sulla riga di comando e lascia il dump in `/tmp`. | **C** `9dc6148`. `--password-stdin`, `read -s`, `\password`; dump in una cartella privata, cancellato alla fine. |
+| 8 | Bassa | Il bucket dei backup non è richiesto privato e cifrato. | **C** `9dc6148`. La guida chiede bucket privato, cifrato, con versioning e chiave senza cancellazione, e `APP_KEY` conservata a parte. |
+| 9 | Bassa | `web` è raggiungibile da tutti i container sulla rete di Coolify. | **C** in parte `9dc6148`. `web` si fida solo del gateway (/32), quindi un altro container non può fingersi un client. Raggiungerla resta possibile, come con ogni servizio della rete; il login e la CSRF valgono comunque. |
+| 10a | Info | Coolify dà a ogni servizio tutte le variabili della risorsa? | Aggiunto alle verifiche di Coolify nella guida (`docker inspect` di ingest: senza `APP_KEY` né `DATABASE_URL`). |
+| 10b | Info | La porta 8080 è fissa in `tailscale serve` e può essere occupata. | **C** `9dc6148`. La guida controlla che la porta sia libera e usa `RONDA_WEB_PORT`. |
+| 10c | Info | `/metrics` ha cinque contatori, non tre. | **C**, nella guida. |
+| 10d | Info | Chi sulla tailnet raggiunge la dashboard. | **C**, nella guida: le ACL di Tailscale limitano l'host. |
+
+## Strumenti
+
+| Strumento | Esito |
+|---|---|
+| `govulncheck` v1.11.0 (tre moduli) | nessuna vulnerabilità |
+| `npm audit` | 0 vulnerabilità |
+| Trivy su `ronda:local` | binari puliti; 4 avvisi Debian di gravità sconosciuta (`ca-certificates`, `tzdata`) sull'immagine distroless di base, già all'ultimo digest pubblicato |
+| fuzzing di `ParseEvent` e `ParseTransaction` | 15 s ciascuno, dopo le correzioni del parser, senza crash |
+
+Tutti i test di `app/...` e `ronda/...` passano dopo le correzioni.

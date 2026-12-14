@@ -168,7 +168,10 @@ nella stessa transazione in cui li scrive:
    hash del `did` delle sessioni). Poi il rate limit, item per item.
 4. Accoda in un buffer in memoria di dimensione fissa (`RONDA_BUFFER_ROWS`, `RONDA_BUFFER_BYTES`) e
    scrive a batch (ogni 500 ms o 1.000 righe). Buffer pieno o database irraggiungibile → `503`, mai una
-   coda illimitata. Le richieste in decodifica contemporanee sono limitate (default 32, oltre → `503`).
+   coda illimitata. Un progetto tiene al massimo un quarto del buffer: uno che manda più di quanto il
+   writer smaltisce riceve lui i `503`, non gli altri. Il body si legge (entro 10 s) prima di prendere
+   uno dei posti di decodifica, che sono limitati (default 32, oltre → `503`): un upload lento tiene
+   solo la sua connessione.
 5. Scrive ogni batch in una sola transazione:
    - `COPY` in tabelle di staging temporanee (`ON COMMIT DROP`);
    - `INSERT … SELECT … ON CONFLICT DO NOTHING` nelle hypertable, sulle chiavi uniche che contengono
@@ -181,8 +184,15 @@ nella stessa transazione in cui li scrive:
      environment degli eventi del batch che l'hanno prodotta;
    - monitor creati o aggiornati dai check-in inseriti;
    - upsert dei conteggi in `client_outcomes`.
-   Se la transazione fallisce si ritenta un numero limitato di volte (`RONDA_WRITE_RETRIES`), poi il batch
-   si scarta con un log chiaro e si conta in `/metrics`: mai blocchi infiniti.
+   Un batch contiene le righe di tutti i progetti, quindi un errore si distingue:
+   - **errore delle righe** (SQLSTATE 22, 23, 54: un numero che `jsonb` non tiene, un vincolo violato,
+     come la chiave esterna di un progetto cancellato mentre la sua chiave è ancora in cache, una riga
+     più larga di un indice), con il database che risponde al ping: il batch si scrive a pezzi,
+     dimezzando fino all'evento o all'envelope rifiutato, e si perde solo quello. La riga ostile di un
+     progetto non costa le righe degli altri né mette ingest in `503`;
+   - **ogni altro errore** (database irraggiungibile, permesso mancante, deadlock): si ritenta un numero
+     limitato di volte (`RONDA_WRITE_RETRIES`), intanto ingest risponde `503`, poi il batch si scarta con
+     un log chiaro e si conta in `/metrics`. Mai blocchi infiniti.
 
 **Regressione.** Una issue `resolved` torna `unresolved` solo se il batch ha un suo evento avvenuto dopo
 `issues.resolved_at` (impostato da `web` quando la risolve); un evento più vecchio, arrivato in ritardo,
@@ -239,7 +249,9 @@ con reason `too_old` e la loro categoria (`transaction`, `span`, `log_item`, `mo
 ricezione falserebbe durate, aggregati e run degli scheduler, e il loro retry non si riconoscerebbe.
 - **Trace:** una trace con l'inizio mancante o più di 1 minuto nel futuro si sposta tutta della stessa
   correzione, così mantiene la sua forma; se il suo inizio (il primo tra segmenti e span dell'item) è più
-  vecchio di 24 ore, l'item si scarta intero, con i suoi span e le sue ripetizioni.
+  vecchio di 24 ore, l'item si scarta intero, con i suoi span e le sue ripetizioni. Poi ogni span e ogni
+  segmento si controlla da solo: uno fuori dalla finestra (più vecchio delle righe accettate o più di
+  un minuto nel futuro) si scarta e si conta, perché l'SDK sceglie l'ora di ognuno.
 - **Log:** log per log. Un log senza timestamp o nel futuro prende la ricezione.
 - **Check-in:** l'item non ha un timestamp: `ts` è il `sent_at` dell'envelope dopo la correzione, se passa
   le stesse regole, altrimenti la ricezione. Un check-in arrivato con più di un giorno di ritardo non
@@ -247,6 +259,9 @@ ricezione falserebbe durate, aggregati e run degli scheduler, e il loro retry no
 - Le righe scartate non consumano il rate limit, e un envelope di soli item vecchi risponde `200`: un
   retry non li renderebbe più giovani.
 - I `client_report` vanno sempre nel bucket del minuto di ricezione, qualunque timestamp portino.
+  Categorie e motivi si tengono se sono nella lista del protocollo, altrimenti diventano `other` (anche
+  un tipo di item sconosciuto): testo libero come chiave darebbe a una chiave DSN migliaia di righe per
+  richiesta. Le quantità si saturano a 2⁵⁰.
 
 ### Rate limit
 
@@ -256,14 +271,14 @@ fermerebbe. I limiti sono quindi per progetto e per categoria, in token bucket s
 | Categoria | Limite (colonna di `projects`, default) | Un gettone per |
 |---|---|---|
 | `error` | `errors_per_minute`, 1.000 | item `event` |
-| `transaction` | `transactions_per_minute`, 60.000 | item `transaction`, segmento di un item `span` v2 |
+| `transaction` | `transactions_per_minute`, 60.000 | item `transaction`, segmento di un item `span` v2 (un item `span` senza segmento ne costa uno) |
 | `log_item` | `logs_per_minute`, 120.000 | log (un item da 100 log ne prende 100, e senza abbastanza gettoni si scarta tutto) |
 | `session` | il valore di `transactions_per_minute`, in un bucket suo | aggiornamento o gruppo di sessioni |
 
 - Le sessioni sono tante quanti gli avvii delle app: il limite degli errori taglierebbe un'app con
   traffico.
-- Client report, span senza segmento e check-in non hanno un limite proprio, ma restano soggetti ai limiti
-  di dimensione e al buffer.
+- Client report e check-in non hanno un limite proprio, ma restano soggetti ai limiti di dimensione e
+  alla quota del buffer di ogni progetto.
 - Si decide item per item, dopo il parsing e prima del buffer: gli item oltre il limite si scartano e gli
   altri si accettano. `429` solo se tutti gli item dell'envelope sono stati limitati; altrimenti `200`, e
   `X-Sentry-Rate-Limits` riporta le sole categorie limitate (scope `project`). Gli scarti si contano in
@@ -635,7 +650,8 @@ l'organizzazione senza owner.
 - Il link si mostra una sola volta in UI, a chi crea l'invito, e parte via mail in coda. Nessun URL
   firmato: il token è già il segreto.
 - Chi ha già un account accetta solo da loggato con la stessa email dell'invito. Chi non ce l'ha crea
-  l'account dal link, con l'email dell'invito, che risulta verificata.
+  l'account dal link, con l'email dell'invito, che non risulta verificata: chi ha mandato l'invito ha lo
+  stesso link. Rimuovere o retrocedere un membro revoca gli inviti che il suo ruolo non può più mandare.
 - Un invito scaduto, revocato, già usato o inesistente mostra la stessa pagina d'errore generica.
 - Owner invita con qualsiasi ruolo; admin solo member.
 
@@ -657,10 +673,14 @@ Ogni nuova tabella di telemetria va aggiunta a questo job.
   sessione si rigenera dopo login, logout e cambio password; dalle impostazioni si chiudono le altre.
 - **Conferma della password:** le azioni sensibili richiedono la password confermata negli ultimi 15
   minuti (timestamp in sessione), controllata sul server (`middleware.RequirePassword`) e chiesta in UI
-  (`ConfirmsPassword`): disattivare la 2FA, rigenerare i codici di recupero, cambiare email, revocare una
-  chiave, rimuovere un membro o cambiarne il ruolo, cancellare un progetto, abbassare la retention.
+  (`ConfirmsPassword`): attivare e disattivare la 2FA, rigenerare i codici di recupero, cambiare email,
+  revocare una chiave, rimuovere un membro o cambiarne il ruolo, cancellare un progetto, abbassare la
+  retention. I form che controllano la password attuale (la conferma, il cambio password, "log out other
+  sessions") hanno un solo contatore: 5 errori al minuto per utente.
 - **Password:** minimo 12 caratteri, massimo 72 **byte** (limite di bcrypt, che oltre troncherebbe senza
   avviso).
+- **Sessioni nel database cifrate** (`SESSION_ENCRYPT=true`): i codici di recupero e i link d'invito
+  passano dalla sessione per una richiesta.
 - **2FA**, facoltativa per tutti, ruolo compreso (un tempo obbligatoria per owner e admin; l'obbligo è
   stato tolto per scelta del progetto):
   - TOTP RFC 6238 (SHA1, 6 cifre, passo di 30 s, tolleranza ±1 passo), scritto con la standard library;
@@ -671,8 +691,11 @@ Ogni nuova tabella di telemetria va aggiunta a questo job.
 - **Login:** `auth.Validate` sulla password; con la 2FA attiva l'id dell'utente va in sessione per 5
   minuti, poi il login dopo il codice. Stesso messaggio d'errore per email inesistente e password
   sbagliata. Il login aggiorna `users.last_login_at`.
-- **Rate limit** (contano solo i fallimenti): login per email+IP, sfida 2FA per utente+IP, reset della
-  password e accettazione degli inviti per IP.
+- **Rate limit** (contano solo i fallimenti): login per email+IP (5 al minuto) e per email su qualunque
+  IP (20 l'ora), sfida 2FA per utente+IP (5 al minuto) e per utente su qualunque IP (20 l'ora), reset
+  della password e accettazione degli inviti per IP; cambi email 3 l'ora per utente; notifiche di prova
+  5 al minuto per utente. Il limite per utente su qualunque IP impedisce di provare tutti i codici TOTP
+  da molti indirizzi; il prezzo è che chi conosce un'email può bloccarne i login per un'ora.
 - **Cambio email:** richiede la password confermata. Un link di verifica va al nuovo indirizzo (token di
   32 byte salvato come sha256 in `email_changes`, scadenza 60 minuti, uso singolo, si apre da loggati come
   lo stesso utente) e una notifica al vecchio. Una nuova richiesta annulla le precedenti. L'indirizzo
@@ -979,7 +1002,9 @@ cancellando e non deve aspettare.
 
 L'ingestion è un endpoint pubblico e la chiave DSN non è un segreto: finisce nei bundle JavaScript e
 nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, non fidarsi della chiave.
-Ogni fase si è chiusa con una review di sicurezza del codice; gli esiti sono incorporati qui sotto.
+Ogni fase si è chiusa con una review di sicurezza del codice; prima del primo deploy una review
+indipendente, area per area ([`security-review.md`](security-review.md)). Gli esiti sono incorporati qui
+sotto.
 
 ### Ingestion
 
@@ -1037,17 +1062,22 @@ Ogni fase si è chiusa con una review di sicurezza del codice; gli esiti sono in
 - Header su ogni risposta: CSP con nonce per richiesta (`script-src 'nonce-…' 'strict-dynamic'`,
   `img-src 'self' data:` per il QR, `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`,
   `form-action 'self'`), `Referrer-Policy: same-origin`, `Permissions-Policy` che nega camera, microfono,
-  geolocalizzazione, pagamenti e simili, HSTS solo sulle richieste HTTPS. History di Inertia cifrata e
-  cancellata al logout.
+  geolocalizzazione, pagamenti e simili, HSTS solo sulle richieste HTTPS, `Cache-Control: no-store` sulle
+  pagine (dopo un logout la cronologia non ne mostra una dalla cache). `style-src` ammette
+  `'unsafe-inline'` per gli stili in linea di Vue e della barra di Inertia; gli script restano solo con
+  il nonce. History di Inertia cifrata e cancellata al logout.
 - Nessun redirect verso URL presi dall'input; `web.Back` usa il Referer solo dallo stesso host
-  (`middleware.SameOriginReferer`). Nessun segreto (segreto TOTP, hash dei codici, token, password, URL
-  dei webhook) nelle props di Inertia.
+  (`middleware.SameOriginReferer`). Nessun segreto (hash dei codici, token, password, URL dei webhook)
+  nelle props di Inertia, con eccezioni volute e una tantum: il segreto TOTP durante l'attivazione, i
+  codici di recupero, il link di un invito appena creato e il segreto di un canale appena creato o
+  rigenerato, mostrati una volta a chi li ha chiesti.
 - **Query:** solo parametri legati; nell'SQL entrano solo costanti del package (aggregato scelto da
   `Range`, frammenti delle misure, ordinamenti da whitelist, livelli dell'istogramma, il valore del
   `statement_timeout`). I valori della richiesta (environment, route, `group_hash` letto come intero,
   `trace_id` come uuid, classe e coda di un job, livelli, cursori RFC 3339 + uuid) entrano solo come
   parametri, validati prima. Il testo delle ricerche passa da `escapeLike`, il filtro su un attributo è un
-  documento JSON costruito con `json.Marshal`. Le ricerche nei log girano `READ ONLY` con un timeout.
+  documento JSON costruito con `json.Marshal`. Le ricerche nei log (per testo o per attributo, con un
+  posto tra quelli limitati) e la vista utenti girano `READ ONLY` con un timeout.
   Nei nomi di tabella dell'area admin e di `jobs.DeleteProject` entrano solo nomi letti dal catalogo di
   TimescaleDB.
 - Un gruppo, una trace, un monitor, un job, i log o una issue di un altro progetto rispondono `404` o
