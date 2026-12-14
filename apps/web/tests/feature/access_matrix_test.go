@@ -158,6 +158,7 @@ func routes(w world) []route {
 		admins("POST", "/orgs/acme/projects", form("name", "Web", "platform", "javascript")),
 		everyone("GET", "/orgs/acme/projects/shop", nil),
 		everyone("GET", "/orgs/acme/projects/shop/settings", nil),
+		everyone("GET", "/orgs/acme/projects/shop/settings/usage?period=7d", nil),
 		admins("PUT", "/orgs/acme/projects/shop", settings),
 		admins("DELETE", "/orgs/acme/projects/shop", nil),
 		admins("POST", "/orgs/acme/projects/shop/keys", form("label", "New")),
@@ -263,6 +264,7 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 		{method: "GET", path: "/orgs/beta/projects/shop/jobs"},
 		{method: "GET", path: "/orgs/beta/projects/shop/logs"},
 		{method: "GET", path: "/orgs/beta/projects/shop/scheduler"},
+		{method: "GET", path: "/orgs/beta/projects/shop/settings/usage"},
 	} {
 		if got := outcome(send(as, r)); got != notFound {
 			t.Errorf("%s %s: got %s, want 404", r.method, r.path, got)

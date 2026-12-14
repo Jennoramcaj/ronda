@@ -211,8 +211,16 @@ Intervallo 60 secondi. Note:
 - Il worker non ha porte: il suo stato è l'healthcheck del container (heartbeat dei tick più vecchio di
   2 minuti → `unhealthy`), visibile in Coolify.
 
+- La pagina **Usage** di ogni progetto (Settings → Usage) dice cosa è arrivato e cosa si è perso
+  prima di arrivare al database: gli item salvati per categoria e quelli scartati, per motivo e fonte
+  (gli SDK con i loro client report, o ingest: `rate_limited`, `too_old`, …), con un avviso in testa se
+  nelle ultime 24 ore ingest ha scartato dati per il limite al minuto o per timestamp troppo vecchi.
+  `/metrics` conta i batch persi dopo l'accettazione; Usage gli scarti voluti, prima.
+
 **Gate della fase 1**: due settimane in produzione sulle proprie app senza eventi persi, cioè con il
-monitor "Eventi persi" sempre verde e nessuna riga `dropping batch` nei log di ingest.
+monitor "Eventi persi" sempre verde, nessuna riga `dropping batch` nei log di ingest, e nella pagina
+Usage di ogni progetto nessun avviso, né errori scartati da ingest se non quelli spiegati (per esempio
+un limite al minuto troppo basso, da alzare).
 
 ## 8. Backup e ripristino
 

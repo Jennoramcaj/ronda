@@ -317,7 +317,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				continue
 			}
 			if dropped > 0 {
-				outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: "span", Reason: droppedSpanReason}] += int64(dropped)
+				outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Source: store.SourceServer, Category: "span", Reason: droppedSpanReason}] += int64(dropped)
 			}
 			// Each segment is a transaction; spans without theirs have no limit.
 			parsed = append(parsed, limitedItem{category: "span", cost: len(txs), txs: txs, spans: spans})
@@ -357,7 +357,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 			dropOld(outcomes, projectID, received, map[string]int{"log_item": len(logs) - len(kept)})
 			logs = kept
 			if dropped > 0 {
-				outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: "log_item", Reason: droppedLogReason}] += int64(dropped)
+				outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Source: store.SourceServer, Category: "log_item", Reason: droppedLogReason}] += int64(dropped)
 			}
 			parsed = append(parsed, limitedItem{category: "log_item", cost: len(logs), logs: logs})
 		case "client_report":
@@ -469,7 +469,7 @@ func (s *Server) allow(p store.Project, it limitedItem) (bool, time.Duration) {
 func (it limitedItem) countDropped(outcomes map[store.OutcomeKey]int64, projectID int64, received time.Time) {
 	add := func(category string, n int) {
 		if n > 0 {
-			outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: category, Reason: rateLimitedReason}] += int64(n)
+			outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Source: store.SourceServer, Category: category, Reason: rateLimitedReason}] += int64(n)
 		}
 	}
 	if it.row != nil {
@@ -518,7 +518,7 @@ func unsupported(it envelope.Item, projectID int64, received time.Time, outcomes
 	if h.ItemCount > 0 && h.ItemCount <= 1e6 {
 		quantity = h.ItemCount // span and log containers carry several
 	}
-	outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: category, Reason: unsupportedReason}] += quantity
+	outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Source: store.SourceServer, Category: category, Reason: unsupportedReason}] += quantity
 }
 
 // readBody reads the body within the compressed limit and decompresses it
@@ -640,7 +640,7 @@ func (s *Server) tooOld(ts, received time.Time) bool {
 func dropOld(outcomes map[store.OutcomeKey]int64, projectID int64, received time.Time, counts map[string]int) {
 	for category, n := range counts {
 		if n > 0 {
-			outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: category, Reason: tooOldReason}] += int64(n)
+			outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Source: store.SourceServer, Category: category, Reason: tooOldReason}] += int64(n)
 		}
 	}
 }
@@ -736,7 +736,7 @@ func clientReport(payload []byte, projectID int64, received time.Time, outcomes 
 		if d.Quantity <= 0 || d.Quantity > 1e9 || category == "" || reason == "" {
 			continue
 		}
-		outcomes[store.OutcomeKey{Bucket: bucket, ProjectID: projectID, Category: category, Reason: reason}] += d.Quantity
+		outcomes[store.OutcomeKey{Bucket: bucket, ProjectID: projectID, Source: store.SourceSDK, Category: category, Reason: reason}] += d.Quantity
 	}
 	return nil
 }

@@ -148,7 +148,7 @@ func countMonitorLimited(ctx context.Context, tx pgx.Tx, res *Result) error {
 		if err := rows.Scan(&id, &bucket, &n); err != nil {
 			return err
 		}
-		outcomes[OutcomeKey{Bucket: bucket.UTC(), ProjectID: id, Category: "monitor", Reason: MonitorLimitReason}] += n
+		outcomes[OutcomeKey{Bucket: bucket.UTC(), ProjectID: id, Source: SourceServer, Category: "monitor", Reason: MonitorLimitReason}] += n
 		res.MonitorLimited += n
 	}
 	if err := rows.Err(); err != nil || len(outcomes) == 0 {

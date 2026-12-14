@@ -192,8 +192,15 @@ type Row struct {
 type OutcomeKey struct {
 	Bucket           time.Time // truncated to the minute
 	ProjectID        int64
+	Source           string // SourceSDK or SourceServer
 	Category, Reason string
 }
+
+// Sources of an outcome: a client report of the SDK, or a drop of ingest.
+const (
+	SourceSDK    = "sdk"
+	SourceServer = "server"
+)
 
 // Items is what one envelope carried for the telemetry tables, already
 // parsed: transactions (from transaction items or span v2 segments), spans,
@@ -405,17 +412,17 @@ const batchEnvironments = `(select array_agg(distinct coalesce(s.environment, ''
 func writeOutcomes(ctx context.Context, tx pgx.Tx, outcomes map[OutcomeKey]int64) error {
 	n := len(outcomes)
 	buckets, projects := make([]time.Time, 0, n), make([]int64, 0, n)
-	categories, reasons, quantities := make([]string, 0, n), make([]string, 0, n), make([]int64, 0, n)
+	sources, categories, reasons, quantities := make([]string, 0, n), make([]string, 0, n), make([]string, 0, n), make([]int64, 0, n)
 	for k, q := range outcomes {
-		buckets, projects = append(buckets, k.Bucket), append(projects, k.ProjectID)
+		buckets, projects, sources = append(buckets, k.Bucket), append(projects, k.ProjectID), append(sources, k.Source)
 		categories, reasons, quantities = append(categories, k.Category), append(reasons, k.Reason), append(quantities, q)
 	}
 	_, err := tx.Exec(ctx, `
-		insert into client_outcomes (bucket, project_id, category, reason, quantity)
-		select * from unnest($1::timestamptz[], $2::bigint[], $3::text[], $4::text[], $5::bigint[])
-		on conflict (project_id, bucket, category, reason)
+		insert into client_outcomes (bucket, project_id, source, category, reason, quantity)
+		select * from unnest($1::timestamptz[], $2::bigint[], $3::text[], $4::text[], $5::text[], $6::bigint[])
+		on conflict (project_id, bucket, source, category, reason)
 		do update set quantity = client_outcomes.quantity + excluded.quantity`,
-		buckets, projects, categories, reasons, quantities)
+		buckets, projects, sources, categories, reasons, quantities)
 	return err
 }
 

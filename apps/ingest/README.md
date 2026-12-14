@@ -68,6 +68,10 @@ legge `X-Forwarded-For`).
 - **Correzione dell'orologio.** Con `sent_at` nell'header, una differenza con la ricezione oltre 60 s
   (e fino a 30 giorni) sposta tutti i timestamp dell'envelope prima delle altre regole, come Relay di
   Sentry (docs/architecture.md, "Elaborazione nell'ingestion").
+- **Fonte degli scarti.** In `client_outcomes` `source` è `sdk` per i client report degli SDK (reason e
+  categoria come li mandano) e `server` per quello che scarta ingest (`rate_limited`, `too_old`,
+  `unsupported_item`, `span_group_limit`, `monitor_limit`, `span_limit_or_invalid`,
+  `log_limit_or_invalid`): un client report può usare gli stessi nomi, la fonte no.
 - **Timestamp vecchi.** Le 24 ore tengono ogni riga fuori dai chunk compressi, dove un inserimento
   decomprime un batch per controllare l'indice unico (docs/architecture.md, "Sicurezza"). Il timestamp
   originale resta nel payload, e la regressione di una issue risolta si decide su quello. Fuori dagli
@@ -140,8 +144,8 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `SELECT issue_environments.(first_seen, last_seen, times_seen)` | Letti da `DO UPDATE` (`least`, `greatest`, somma) |
 | `INSERT issue_activity.(issue_id, kind, environments)` | Outbox delle issue nuove e delle regressioni, con gli environment degli eventi che le hanno prodotte |
 | `USAGE issue_activity_id_seq` | Default `bigserial` dell'id dell'outbox |
-| `INSERT client_outcomes` | Upsert dei conteggi dei client report e degli item non gestiti |
-| `SELECT client_outcomes.(bucket, project_id, category, reason)` | Chiave di `ON CONFLICT` dell'upsert |
+| `INSERT client_outcomes` | Upsert dei conteggi dei client report (`source` `sdk`) e degli scarti di ingest (`server`) |
+| `SELECT client_outcomes.(bucket, project_id, source, category, reason)` | Chiave di `ON CONFLICT` dell'upsert |
 | `SELECT client_outcomes.quantity` | Letto da `DO UPDATE` (`quantity + excluded.quantity`) |
 | `UPDATE client_outcomes.quantity` | `DO UPDATE` dell'upsert |
 | `INSERT transactions` | Scrittura delle transaction dalla tabella di staging, con `spans_dropped` |

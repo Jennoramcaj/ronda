@@ -1012,8 +1012,14 @@ L'elenco chiuso dalla 3B, con la decisione della 4A per ogni voce.
    [Elaborazione nell'ingestion](#elaborazione-nellingestion)), prima delle regole delle 24 ore e della
    retention.
 5. **Deduplica a 24 ore** degli eventi salvati alla ricezione. **Limite accettato** (vedi Limiti noti).
-6. **Dati scartati visibili solo via SQL.** **Risolto in 4A:** la fonte (`sdk` o `server`) in
-   `client_outcomes` e la pagina "Usage" del progetto.
+6. **Dati scartati visibili solo via SQL.** **Risolto in 4A:** `client_outcomes.source` distingue i
+   client report degli SDK (`sdk`, reason e categoria come li mandano) dagli scarti di ingest
+   (`server`): prima non si potevano distinguere, perché un client report può usare gli stessi nomi.
+   La pagina **Usage** del progetto (Settings → Usage, per tutti i membri; 24 h, 7 e 30 giorni) mostra
+   per categoria gli item salvati (dagli aggregati orari di errori, transaction e span, da
+   `log_counts_1m` e dai `check_ins`) e quelli scartati per motivo e fonte, un grafico e un avviso in
+   testa se nelle ultime 24 ore ingest ha scartato dati per `rate_limited` o `too_old`. Serve anche
+   al gate della fase 1 (docs/deploy.md, § 7).
 7. **Vista utenti e filtro utente sulle righe grezze.** **Limite accettato** (vedi Limiti noti).
 8. **Ricerca testuale nei log senza indice trigram.** **Limite accettato** (vedi Limiti noti); la
    concorrenza delle ricerche, che era il rischio per il pool, è **risolta in 4A**: al massimo 2 ricerche

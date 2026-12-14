@@ -40,23 +40,26 @@ func createTelemetryTables(ctx context.Context) error {
 		select add_compression_policy('events', interval '1 day');
 		select add_retention_policy('events', interval '30 days');
 
-		-- Counts of what SDKs dropped (client_report items), one row per minute and key.
+		-- Counts of what was dropped, one row per minute and key: source sdk for the
+		-- client_report items of the SDKs, server for ingest's own drops. A client
+		-- report's reason is the SDK's text, so only the source tells them apart.
 		create table client_outcomes (
 			bucket     timestamptz not null,
 			project_id bigint      not null,
+			source     text        not null,
 			category   text        not null,
 			reason     text        not null,
 			quantity   bigint      not null
 		);
 		select create_hypertable('client_outcomes', by_range('bucket', interval '7 days'));
-		create unique index client_outcomes_key_unique on client_outcomes (project_id, bucket, category, reason);
+		create unique index client_outcomes_key_unique on client_outcomes (project_id, bucket, source, category, reason);
 		select add_retention_policy('client_outcomes', interval '30 days');
 
 		-- RETURNING, the ON CONFLICT target and DO UPDATE read these columns, so Postgres asks for SELECT on them.
 		grant insert on events to ronda_ingest;
 		grant select (project_id, event_id, ts) on events to ronda_ingest;
 		grant insert on client_outcomes to ronda_ingest;
-		grant update (quantity), select (bucket, project_id, category, reason, quantity) on client_outcomes to ronda_ingest;
+		grant update (quantity), select (bucket, project_id, source, category, reason, quantity) on client_outcomes to ronda_ingest;
 	`)
 	return err
 }

@@ -183,7 +183,7 @@ func limitGroups(ctx context.Context, tx pgx.Tx, limited map[int64]time.Time, re
 		if err := rows.Scan(&id, &n); err != nil {
 			return err
 		}
-		outcomes[OutcomeKey{Bucket: limited[id].Truncate(time.Minute), ProjectID: id, Category: "span", Reason: GroupLimitReason}] = n
+		outcomes[OutcomeKey{Bucket: limited[id].Truncate(time.Minute), ProjectID: id, Source: SourceServer, Category: "span", Reason: GroupLimitReason}] = n
 		res.GroupLimited += n
 	}
 	if err := rows.Err(); err != nil || len(outcomes) == 0 {

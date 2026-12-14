@@ -57,7 +57,9 @@ function destroy() {
     <PageHeader
         title="Settings"
         description="DSN keys, rate limits, allowed origins and the N+1 threshold of this project."
-    />
+    >
+        <Button variant="secondary" :href="`${base}/settings/usage`">Usage</Button>
+    </PageHeader>
 
     <Card v-if="canManage" title="Project">
         <Form :action="base" method="put" class="flex max-w-xl flex-col gap-4" v-slot="{ errors, processing }">
