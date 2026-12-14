@@ -413,6 +413,17 @@ degli span compressi. Con 50 transaction al secondo da 30 span sono circa 40 GB 
 
 ### Aggiornare alla fase 3 (job, monitor e log)
 
+**Prova (3B).** Su `compose.local.yml`, da un database con lo schema e i dati della fase 1 creati
+dall'immagine di `main` (hotfix dei timestamp compreso: 10 migrazioni, `db-setup.sql` di `main`, un
+utente, 7 issue di cui una risolta, client report, la regola e il canale di default, una consegna
+inviata) all'immagine di `fase-3`: `db-setup.sql` della release (aggiunge `timescaledb_toolkit`),
+16 migrazioni al primo colpo, issue identiche (stesso hash di stato, `resolved_at` e conteggi),
+consegna intatta, la regola di default con `monitor_missed` e `monitor_failed`, 12 aggregati; job,
+comandi, scheduler e log ricevuti dall'ingest nuovo e visibili nelle viste; `restore-test.sh` verde.
+`restore-test.sh` confronta anche i conteggi degli aggregati orari: dopo un backfill (righe arrivate
+ore dopo il loro bucket al minuto, già materializzato vuoto) la copia può differire dall'originale
+finché un refresh completo non li allinea; con dati arrivati in tempo reale non succede.
+
 La 3A aggiunge le colonne dei job a `transactions`, `job_stats_1m`/`_1h`/`_1d`, `monitors`, `check_ins`,
 `monitor_activity`, `logs`, `log_counts_1m` e `projects.logs_per_minute`: 6 migrazioni, solo additive,
 nessun passo da superuser (il toolkit c'è già dalla fase 2).
@@ -425,10 +436,18 @@ nessun passo da superuser (il toolkit c'è già dalla fase 2).
    docker exec $DB psql -U postgres -d ronda -Atc "select name, triggers from alert_rules"   # le regole di default con monitor_missed e monitor_failed
    ```
 
-3. **SDK.** Nelle app Laravel, `->sentryMonitor('<slug>')` sui comandi schedulati che vuoi sorvegliare
+3. **Timestamp vecchi.** Da questa release ingest scarta transaction, span, check-in e log più vecchi
+   di 24 ore (`too_old` in `client_outcomes`); gli eventi restano e prendono l'orario di ricezione.
+   Un'app con l'orologio indietro di più di un giorno perde i suoi job e log:
+
+   ```sh
+   docker exec $DB psql -U postgres -d ronda -Atc "select project_id, category, sum(quantity) from client_outcomes where reason = 'too_old' group by 1, 2"
+   ```
+
+4. **SDK.** Nelle app Laravel, `->sentryMonitor('<slug>')` sui comandi schedulati che vuoi sorvegliare
    (`checkInMargin` e `maxRuntime` in minuti; senza, valgono 1 e 30); `SENTRY_ENABLE_LOGS=true` e il
    canale `sentry_logs` nello stack per i log. I job in coda arrivano da soli se il tracing è attivo.
-4. **Worker.** Lo stato dei monitor lo calcola il tick `monitors.evaluate` (ogni 30 s) del worker: senza
+5. **Worker.** Lo stato dei monitor lo calcola il tick `monitors.evaluate` (ogni 30 s) del worker: senza
    worker in piedi i monitor restano `unknown` e non arriva nessun alert.
 
 **Spazio dei log.** Circa 570 byte per log con gli indici il primo giorno, 135 dopo la compressione: 10

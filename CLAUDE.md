@@ -16,7 +16,13 @@ dell'organizzazione con waterfall ed errori, interfaccia rifatta con shadcn-vue.
 (da `fase-2`, che non si tocca): tentativi dei job (`queue.process`) con `job_stats` ai tre livelli,
 check-in e monitor (stato calcolato solo dal tick `monitors.evaluate` del worker, alert
 `monitor_missed`/`monitor_failed`/`monitor_recovered`), log strutturati con `log_counts_1m` e rate limit
-`logs_per_minute`; nessuna vista, che sono la 3B. Non anticipare il lavoro delle fasi successive.
+`logs_per_minute`. **Fase 3B completa sul branch `fase-3`**, quindi **fase 3 completa, in attesa dei gate
+delle fasi 1 e 2**: viste di job, comandi (le pagine delle richieste per un altro `telemetry.Kind`),
+scheduler (run accoppiati e run mancati, mute e delete) e log (ricerca keyset in sola lettura con
+`statement_timeout`, istogramma, Live), log nella trace e nell'evento. **Timestamp vecchi:** un evento più
+vecchio di 24 ore (`store.LateAfter`) si salva alla ricezione, le righe delle altre hypertable si
+scartano (`too_old` in `client_outcomes`): nessuna riga finisce in un chunk compresso (hotfix su `main`,
+docs/architecture.md § Sicurezza). Non anticipare il lavoro delle fasi successive.
 
 ## Layout
 

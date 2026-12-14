@@ -1026,6 +1026,19 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   solo altrove è `404` (test dedicati). I `parent_span_id` vengono dagli SDK: l'albero regge cicli e
   genitori inesistenti (`FuzzBuildTrace`), e letture e righe sono limitate (200 transaction, 20.000
   span, 100 errori, 2.000 righe).
+- Viste della fase 3 (review di fine fase): ogni query riceve il `project_id` (i log di una trace, i
+  progetti dell'organizzazione della route); classe e coda di un job, livelli, testo, `trace_id`,
+  attributo e cursore della ricerca dei log entrano solo come parametri, validati prima (livelli da
+  whitelist, trace esadecimale, cursore RFC 3339 + uuid, lunghezze massime); il testo passa da
+  `escapeLike` e il filtro su un attributo è un documento JSON costruito con `json.Marshal`, mai con
+  stringhe. Nell'SQL entrano solo costanti: i livelli dell'istogramma e il `statement_timeout`, un intero.
+  La ricerca gira `READ ONLY` con il timeout `SET LOCAL` (provato con 1 ms nei test). Il monitor, un job
+  o i log di un altro progetto sono `404` o "nessun dato" (`TestAnotherProjectsMonitorsJobsAndLogs`).
+  Mute e delete richiedono `ManageProjects`; `web` scrive su `monitors` solo `muted` e la cancellazione,
+  lo stato resta del worker. Body, attributi, slug e frase dello schedule si mostrano come testo.
+- **Aperto (review 3B):** la ricerca testuale nei log costa fino a 5 s di una connessione del pool: un
+  membro con molte schede aperte può occupare il pool della dashboard per qualche secondo. Accettato
+  finché i membri sono persone fidate; un limite di ricerche per utente se serve.
 
 ### Dati personali
 - Binding SQL disattivati di default e scrubbing lato server delle chiavi sensibili (`password`,

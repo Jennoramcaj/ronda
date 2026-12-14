@@ -17,6 +17,12 @@ PROBE=ronda-restore-probe
 trap 'rm -f "$DUMP"; docker rm -f "$PROBE" >/dev/null 2>&1 || true' EXIT
 
 psql() { "${COMPOSE[@]}" exec -T db psql -U postgres -v ON_ERROR_STOP=1 -X "$@"; }
+# fresh prints a fixture moved to now: ingest drops transactions, check-ins and logs older than a day.
+fresh() {
+	perl -MPOSIX=strftime -0777 -ne 'my ($t) = /"(?:start_)?timestamp":(\d+(?:\.\d+)?)/; my $d = time() - 60 - ($t // time());
+		s/"(start_timestamp|timestamp|end_timestamp)":(\d+(?:\.\d+)?)/sprintf(q("%s":%.6f), $1, $2 + $d)/ge;
+		my $now = strftime("%Y-%m-%dT%H:%M:%SZ", gmtime()); s/"sent_at":"[^"]*"/"sent_at":"$now"/g; print' "$1"
+}
 value() { psql -d "$1" -Atc "$2"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -96,18 +102,17 @@ after=$(value $TARGET "select count(*) from events")
 [ "$after" = $((before + 1)) ] || fail "events $before -> $after, want one more"
 echo "    events $before -> $after"
 before=$(value $TARGET "select count(*) from transactions")
-curl -sf -o /dev/null -X POST --data-binary @fixtures/envelopes/sentry.php.laravel/4.31.0/n-plus-one-transaction.envelope \
-	"http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused the transaction"
+fresh fixtures/envelopes/sentry.php.laravel/4.31.0/n-plus-one-transaction.envelope |
+	curl -sf -o /dev/null -X POST --data-binary @- "http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused the transaction"
 sleep 2
 after=$(value $TARGET "select count(*) from transactions")
-# The fixture may already be in the copy: resent, it is a duplicate.
-[ "$after" -ge "$before" ] && [ "$(value $TARGET "select count(*) from spans s join span_groups g using (project_id, group_hash) where s.project_id = $PROJECT")" -gt 0 ] \
+[ "$after" -gt "$before" ] && [ "$(value $TARGET "select count(*) from spans s join span_groups g using (project_id, group_hash) where s.project_id = $PROJECT")" -gt 0 ] \
 	&& [ "$(value $TARGET "select count(*) from query_repeats where project_id = $PROJECT")" -gt 0 ] \
 	|| fail "transactions $before -> $after, or no span joins its group, or no N+1 row"
 echo "    transactions $before -> $after"
 for f in scheduler-check_in-in_progress log-structured-log; do
-	curl -sf -o /dev/null -X POST --data-binary @fixtures/envelopes/sentry.php.laravel/4.31.0/$f.envelope \
-		"http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused $f"
+	fresh fixtures/envelopes/sentry.php.laravel/4.31.0/$f.envelope |
+		curl -sf -o /dev/null -X POST --data-binary @- "http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused $f"
 done
 sleep 2
 [ "$(value $TARGET "select count(*) from monitors where project_id = $PROJECT and slug = 'sandbox-heartbeat'")" = 1 ] \

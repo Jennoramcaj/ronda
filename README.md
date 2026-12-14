@@ -8,7 +8,9 @@ Inertia + Vue, un database Postgres con TimescaleDB.
 branch `fase-2`, completa: transaction e span degli SDK, le viste di performance in stile Nightwatch
 (richieste e route, query, N+1, HTTP in uscita, cache) sopra aggregati continui di TimescaleDB, e la
 trace con il waterfall dal browser al server e gli errori collegati. Il confronto con Nightwatch che
-chiude la fase è in [`docs/gate-fase-2.md`](docs/gate-fase-2.md).
+chiude la fase è in [`docs/gate-fase-2.md`](docs/gate-fase-2.md). Sul branch `fase-3`, completa: job in
+coda con i loro tentativi, comandi, scheduler (check-in, run mancati e alert), log strutturati con ricerca
+e log collegati alla trace; in attesa dei gate delle fasi 1 e 2.
 L'ingestion riceve eventi e client report dagli SDK Sentry e li raggruppa in issue. La dashboard ha
 account con 2FA facoltativa, organizzazioni, membri, inviti, progetti e chiavi DSN, la lista e il
 dettaglio delle issue, e gli alert su nuove issue e regressioni via email (SMTP) e webhook. Si
