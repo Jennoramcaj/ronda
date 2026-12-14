@@ -147,8 +147,8 @@ func LoadTrace(ctx context.Context, organizationID int64, traceID string, from, 
 
 	d.Events, err = db.Select[traceEvent](ctx, `
 		select e.project_id, e.event_id::text as event_id, e.ts, e.title, e.level,
-			coalesce(e.payload->'contexts'->'trace'->>'span_id', '') as span_id, i.id as issue_id
-		from events e left join issues i on i.project_id = e.project_id and i.fingerprint = e.fingerprint
+			coalesce(e.payload->'contexts'->'trace'->>'span_id', '') as span_id, `+issueOfEvent+` as issue_id
+		from events e`+eventIssue+`
 		where e.project_id in (?) and e.trace_id = ?::uuid and e.ts >= ? and e.ts < ?
 		order by e.ts limit ?`, db.In(ids), traceID, from, to.Add(traceWindow), maxTraceEvents)
 	return d, err

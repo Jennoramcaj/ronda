@@ -226,7 +226,7 @@ func RecentJobs(ctx context.Context, projectID int64, environment string, r Rang
 	}
 	issues, err := db.Select[AttemptIssue](ctx, `
 		select distinct replace(e.trace_id::text, '-', '') as trace_id, i.id as issue_id, i.title, i.level
-		from events e join issues i on i.project_id = e.project_id and i.fingerprint = e.fingerprint
+		from events e`+eventIssue+` join issues i on i.id = `+issueOfEvent+`
 		where e.project_id = ? and e.ts >= ? and e.ts < ? and e.trace_id in (?)
 		order by 2`, projectID, from, window.End, db.In(traces))
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -64,7 +65,7 @@ func SetIssueStatus(ctx context.Context, project *models.Project, ids []int64, s
 // AssignIssue gives an issue to a member of the organization, or to nobody
 // when assigneeID is nil.
 func AssignIssue(ctx context.Context, org *models.Organization, issue *models.Issue, assigneeID *int64, userID int64) error {
-	var data models.AssigneeChange
+	var data models.HistoryData
 	if assigneeID != nil {
 		name, err := db.SelectOne[string](ctx, `
 			select u.name from users u join organization_user ou on ou.user_id = u.id
@@ -75,7 +76,7 @@ func AssignIssue(ctx context.Context, org *models.Organization, issue *models.Is
 		if err != nil {
 			return err
 		}
-		data = models.AssigneeChange{AssigneeID: assigneeID, AssigneeName: &name}
+		data = models.HistoryData{AssigneeID: assigneeID, AssigneeName: &name}
 	}
 	if equal(issue.AssigneeID, assigneeID) {
 		return nil
@@ -108,4 +109,114 @@ func IssueHistory(ctx context.Context, issue *models.Issue) ([]models.IssueHisto
 
 func equal(a, b *int64) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+// ErrMergeTooFew is returned when a merge names fewer than two issues of the project.
+var ErrMergeTooFew = errors.New("merge needs two issues or more")
+
+// MergeIssues merges issues of a project into the oldest by first_seen
+// (docs/architecture.md, "Unione delle issue"), in one transaction, and
+// returns the one that stays. Each merged issue's fingerprint, and those
+// already merged into it, become aliases of the one that stays, so ingest
+// sends their events there; counts, releases and environments add up; the
+// history says what was merged; the merged issues are deleted. The issues
+// are locked in id order: two merges that cross wait for each other, and the
+// second finds an issue gone and stops, so no alias points to a deleted
+// issue. All or nothing: an id outside the project changes nothing.
+func MergeIssues(ctx context.Context, project *models.Project, ids []int64, userID int64) (models.Issue, error) {
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+	return db.TransactionValue(ctx, func(ctx context.Context) (models.Issue, error) {
+		issues, err := db.Select[models.Issue](ctx,
+			`select * from issues where project_id = ? and id in (?) order by id for update`, project.ID, db.In(ids))
+		if err != nil {
+			return models.Issue{}, err
+		}
+		if len(issues) != len(ids) {
+			return models.Issue{}, ErrIssueNotInProject
+		}
+		if len(issues) < 2 {
+			return models.Issue{}, ErrMergeTooFew
+		}
+		slices.SortStableFunc(issues, func(a, b models.Issue) int {
+			if c := a.FirstSeen.Compare(b.FirstSeen); c != 0 {
+				return c
+			}
+			return int(a.ID - b.ID)
+		})
+		target, merged := issues[0], issues[1:]
+		now := date.Now(ctx)
+		for _, b := range merged {
+			parts, err := json.Marshal(b.FingerprintParts.V)
+			if err != nil {
+				return target, err
+			}
+			for _, sql := range []struct {
+				query string
+				args  []any
+			}{
+				{`update issue_aliases set issue_id = ? where project_id = ? and issue_id = ?`, []any{target.ID, project.ID, b.ID}},
+				{`insert into issue_aliases (project_id, fingerprint, issue_id, fingerprint_parts, title, created_at)
+					values (?, ?, ?, ?::jsonb, ?, ?)`, []any{project.ID, b.Fingerprint, target.ID, string(parts), b.Title, now}},
+				{`insert into issue_environments (issue_id, environment, first_seen, last_seen, times_seen)
+					select ?, environment, first_seen, last_seen, times_seen from issue_environments where issue_id = ?
+					on conflict (issue_id, environment) do update set
+						first_seen = least(issue_environments.first_seen, excluded.first_seen),
+						last_seen = greatest(issue_environments.last_seen, excluded.last_seen),
+						times_seen = issue_environments.times_seen + excluded.times_seen`, []any{target.ID, b.ID}},
+				{`delete from issues where project_id = ? and id = ?`, []any{project.ID, b.ID}},
+			} {
+				if _, err := db.Exec(ctx, sql.query, sql.args...); err != nil {
+					return target, err
+				}
+			}
+			title := b.Title
+			data, err := json.Marshal(models.HistoryData{MergedIssueID: &b.ID, MergedTitle: &title})
+			if err != nil {
+				return target, err
+			}
+			if _, err := db.Exec(ctx, `insert into issue_history (issue_id, user_id, action, data, created_at)
+				values (?, nullif(?, 0), 'merged', ?::jsonb, ?)`, target.ID, userID, string(data), now); err != nil {
+				return target, err
+			}
+		}
+		// Counts, first and last seen, and the releases at both ends, over all of them.
+		if _, err := db.Exec(ctx, `
+			update issues set times_seen = ?, first_seen = ?, last_seen = ?,
+				first_release = ?, last_release = ?, updated_at = ?
+			where id = ?`, mergedTimesSeen(issues), issues[0].FirstSeen, lastSeen(issues),
+			issues[0].FirstRelease, lastRelease(issues), now, target.ID); err != nil {
+			return target, err
+		}
+		return db.SelectOne[models.Issue](ctx, `select * from issues where id = ?`, target.ID)
+	})
+}
+
+func mergedTimesSeen(issues []models.Issue) int64 {
+	var n int64
+	for _, i := range issues {
+		n += i.TimesSeen
+	}
+	return n
+}
+
+func lastSeen(issues []models.Issue) time.Time {
+	last := issues[0].LastSeen
+	for _, i := range issues {
+		if i.LastSeen.After(last) {
+			last = i.LastSeen
+		}
+	}
+	return last
+}
+
+// lastRelease is the last release of the issue seen last that has one.
+func lastRelease(issues []models.Issue) *string {
+	var release *string
+	var at time.Time
+	for _, i := range issues {
+		if i.LastRelease != nil && !i.LastSeen.Before(at) {
+			release, at = i.LastRelease, i.LastSeen
+		}
+	}
+	return release
 }

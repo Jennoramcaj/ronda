@@ -40,17 +40,28 @@ func Render(r *web.Request, eventID string) *web.Response {
 		return web.Fail(err)
 	}
 
+	// The issue's events are those of its fingerprint and of the merged ones.
+	merged, err := telemetry.MergedFingerprints(r, project.ID, []int64{issue.ID})
+	if err != nil {
+		return web.Fail(err)
+	}
+	fingerprints := telemetry.IssueFingerprints(issue.Fingerprint, merged[issue.ID])
+
 	var event telemetry.Event
 	if eventID == "" {
-		event, err = telemetry.LatestEvent(r, project.ID, issue.Fingerprint)
+		event, err = telemetry.LatestEvent(r, project.ID, fingerprints)
 	} else {
-		event, err = telemetry.FindEvent(r, project.ID, issue.Fingerprint, eventID)
+		event, err = telemetry.FindEvent(r, project.ID, fingerprints, eventID)
 	}
-	props := inertia.Props{"project": project, "issue": issue, "event": nil, "neighbors": nil, "traceUrl": nil, "traceLogs": []telemetry.LogRow{}}
+	mergedList := merged[issue.ID]
+	if mergedList == nil {
+		mergedList = []telemetry.MergedFingerprint{}
+	}
+	props := inertia.Props{"project": project, "issue": issue, "merged": mergedList, "canMerge": canMerge(r), "event": nil, "neighbors": nil, "traceUrl": nil, "traceLogs": []telemetry.LogRow{}}
 	switch {
 	case err == nil:
 		props["event"] = telemetry.NewEventView(event, issue.FingerprintParts.V)
-		neighbors, err := telemetry.EventNeighbors(r, project.ID, issue.Fingerprint, event)
+		neighbors, err := telemetry.EventNeighbors(r, project.ID, fingerprints, event)
 		if err != nil {
 			return web.Fail(err)
 		}
@@ -103,11 +114,11 @@ func Render(r *web.Request, eventID string) *web.Response {
 	props["history"] = history
 	props["chartPeriod"] = chart
 	props["chart"] = inertia.Defer(func(ctx context.Context) ([]telemetry.Point, error) {
-		return telemetry.IssueSeries(ctx, project.ID, issue.Fingerprint, chart, now)
+		return telemetry.IssueSeries(ctx, project.ID, fingerprints, chart, now)
 	})
 	props["affectedUsers"] = inertia.Defer(func(ctx context.Context) (int64, error) {
 		p := telemetry.ChartPeriods[chart]
-		return telemetry.AffectedUsers(ctx, project.ID, issue.Fingerprint, now.Add(-time.Duration(p.Count)*p.Step))
+		return telemetry.AffectedUsers(ctx, project.ID, fingerprints, now.Add(-time.Duration(p.Count)*p.Step))
 	})
 	return inertia.Render("issues/Show", props)
 }
@@ -135,4 +146,10 @@ func EventID(s string) string {
 		return ""
 	}
 	return strings.ToLower(s)
+}
+
+// canMerge tells the page whether the user may merge issues: admins and owners.
+func canMerge(r *web.Request) bool {
+	_, role := middleware.CurrentOrganization(r)
+	return role.AtLeast(models.Admin)
 }

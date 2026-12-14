@@ -165,6 +165,7 @@ func routes(w world) []route {
 		admins("DELETE", key, nil),
 
 		everyone("PUT", "/orgs/acme/projects/shop/issues", form("ids[]", fmt.Sprint(w.issue.IssueID), "status", "resolved")),
+		admins("POST", "/orgs/acme/projects/shop/issues/merge", form("ids[]", fmt.Sprint(w.issue.IssueID), "ids[]", fmt.Sprint(w.issue.IssueID))),
 		everyone("GET", issue, nil),
 		everyone("GET", issue+"/events/"+w.issue.EventID, nil),
 		everyone("PUT", issue+"/assignee", form("assignee_id", fmt.Sprint(w.victim.ID))),
@@ -248,6 +249,7 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 		{method: "GET", path: fmt.Sprintf("/orgs/beta/projects/api/issues/%d", w.issue.IssueID)},
 		{method: "GET", path: fmt.Sprintf("/orgs/beta/projects/api/issues/%d/events/%s", w.issue.IssueID, w.issue.EventID)},
 		{method: "PUT", path: "/orgs/beta/projects/api/issues", form: form("ids[]", fmt.Sprint(w.issue.IssueID), "status", "ignored")},
+		{method: "POST", path: "/orgs/beta/projects/api/issues/merge", form: form("ids[]", fmt.Sprint(w.issue.IssueID), "ids[]", fmt.Sprint(w.issue.IssueID))},
 		{method: "PUT", path: fmt.Sprintf("/orgs/beta/projects/api/issues/%d/assignee", w.issue.IssueID), form: form("assignee_id", fmt.Sprint(w.actors["outsider"].ID))},
 		{method: "PUT", path: fmt.Sprintf("/orgs/beta/alerts/channels/%d", w.mailChannel.ID), form: form("name", "Mine", "roles[]", "owner")},
 		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/alerts/channels/%d", w.hookChannel.ID)},

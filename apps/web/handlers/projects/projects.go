@@ -140,9 +140,18 @@ func Show(r *web.Request) *web.Response {
 		if err != nil {
 			return nil, err
 		}
-		fingerprints := make([]string, 0, len(rows.Items()))
+		// An issue's line adds up its fingerprint and the merged ones.
+		ids := make([]int64, 0, len(rows.Items()))
 		for _, row := range rows.Items() {
-			fingerprints = append(fingerprints, row.Fingerprint)
+			ids = append(ids, row.ID)
+		}
+		merged, err := telemetry.MergedFingerprints(ctx, project.ID, ids)
+		if err != nil {
+			return nil, err
+		}
+		var fingerprints []string
+		for _, row := range rows.Items() {
+			fingerprints = append(fingerprints, telemetry.IssueFingerprints(row.Fingerprint, merged[row.ID])...)
 		}
 		series, err := telemetry.Sparklines(ctx, project.ID, fingerprints, now)
 		if err != nil {
@@ -150,7 +159,17 @@ func Show(r *web.Request) *web.Response {
 		}
 		out := make(map[int64][]telemetry.Point, len(rows.Items()))
 		for _, row := range rows.Items() {
-			out[row.ID] = series[row.Fingerprint]
+			var sum []telemetry.Point
+			for _, f := range telemetry.IssueFingerprints(row.Fingerprint, merged[row.ID]) {
+				if sum == nil {
+					sum = append([]telemetry.Point(nil), series[f]...)
+					continue
+				}
+				for i := range sum {
+					sum[i].N += series[f][i].N
+				}
+			}
+			out[row.ID] = sum
 		}
 		return out, nil
 	})

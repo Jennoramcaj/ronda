@@ -171,6 +171,7 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `INSERT check_ins` | Scrittura dei check-in dalla tabella di staging |
 | `SELECT check_ins.(project_id, check_in_id, status, ts)` | Chiave di `ON CONFLICT DO NOTHING` e `RETURNING` dei check-in inseriti davvero: solo quelli aggiornano il monitor |
 | `INSERT logs` | Scrittura dei log dalla tabella di staging |
+| `SELECT issue_aliases.(project_id, fingerprint, issue_id)` | Un evento con il fingerprint di una issue unita a un'altra va a quella (`issue_fingerprint`) |
 | `INSERT session_updates` | Aggiornamenti delle sessioni e gruppi degli item `sessions` (release health) |
 | `SELECT session_updates.(project_id, key, ts)` | Chiave di `ON CONFLICT DO NOTHING`: un item rimandato non conta due volte |
 | `SELECT logs.(project_id, id, ts)` | Chiave di `ON CONFLICT DO NOTHING`: un envelope rimandato ha gli stessi id |

@@ -59,7 +59,7 @@ var ChartPeriods = map[string]struct {
 
 // IssueSeries counts an issue's events per bucket over a chart period, from
 // the issue_counts aggregates.
-func IssueSeries(ctx context.Context, projectID int64, fingerprint, period string, now time.Time) ([]Point, error) {
+func IssueSeries(ctx context.Context, projectID int64, fingerprints []string, period string, now time.Time) ([]Point, error) {
 	p, ok := ChartPeriods[period]
 	if !ok {
 		period, p = "24h", ChartPeriods["24h"]
@@ -71,8 +71,8 @@ func IssueSeries(ctx context.Context, projectID int64, fingerprint, period strin
 	rows, err := db.Select[Point](ctx, `
 		select `+bucket+` as t, sum(count)::bigint as n
 		from `+r.series("issue_counts")+`
-		where`+filter+` and fingerprint = ?
-		group by 1`, append(append(bargs, args...), fingerprint)...)
+		where`+filter+` and fingerprint in (?)
+		group by 1`, append(append(bargs, args...), db.In(fingerprints))...)
 	if err != nil {
 		return nil, err
 	}
@@ -85,10 +85,10 @@ func IssueSeries(ctx context.Context, projectID int64, fingerprint, period strin
 
 // AffectedUsers counts the distinct users of an issue's events since a time:
 // a user is its id, or its email, or its IP address.
-func AffectedUsers(ctx context.Context, projectID int64, fingerprint string, since time.Time) (int64, error) {
+func AffectedUsers(ctx context.Context, projectID int64, fingerprints []string, since time.Time) (int64, error) {
 	return db.SelectOne[int64](ctx, `
 		select count(distinct coalesce("user"->>'id', "user"->>'email', "user"->>'ip_address'))
-		from events where project_id = ? and fingerprint = ? and ts >= ?`, projectID, fingerprint, since)
+		from events where project_id = ? and fingerprint in (?) and ts >= ?`, projectID, db.In(fingerprints), since)
 }
 
 func buckets(start time.Time, step time.Duration, n int) []Point {

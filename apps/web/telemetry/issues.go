@@ -194,6 +194,15 @@ func issueCursor(row IssueRow, sort string, before bool) pagination.Cursor {
 	return pagination.Cursor{Values: map[string]any{sort: v, "id": row.ID}, Before: before}
 }
 
+// eventIssue joins the events e to their issue: the one of their fingerprint
+// or, for a fingerprint merged into another issue, that one (issue_aliases).
+// The issue's id is issueOfEvent.
+const (
+	eventIssue = ` left join issue_aliases a on a.project_id = e.project_id and a.fingerprint = e.fingerprint
+		left join issues own on own.project_id = e.project_id and own.fingerprint = e.fingerprint`
+	issueOfEvent = `coalesce(a.issue_id, own.id)`
+)
+
 // escapeLike makes %, _ and \ match themselves in an ILIKE pattern, whose
 // escape character is the backslash.
 func escapeLike(s string) string {
@@ -239,4 +248,12 @@ func ProjectsStats(ctx context.Context, projectIDs []int64, now time.Time) ([]Pr
 		       (select count(*) from issues i where i.project_id = p.id and i.status = 'unresolved') as unresolved,
 		       (select count(*) from events e where e.project_id = p.id and e.ts >= ?) as events_24h
 		from projects p where p.id in (?) order by p.id`, now.Add(-24*time.Hour), db.In(projectIDs))
+}
+
+// prefixedFilter qualifies the columns of a within filter on ts with an alias.
+func prefixedFilter(alias, filter string) string {
+	for _, c := range []string{"project_id", "ts", "environment"} {
+		filter = strings.ReplaceAll(filter, " "+c+" ", " "+alias+"."+c+" ")
+	}
+	return filter
 }

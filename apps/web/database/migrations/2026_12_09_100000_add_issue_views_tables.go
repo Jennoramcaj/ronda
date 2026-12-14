@@ -44,7 +44,7 @@ func addIssueViewsTables(ctx context.Context) error {
 		table.ID()
 		table.ForeignID("issue_id").Constrained().CascadeOnDelete()
 		table.ForeignID("user_id").Nullable().Constrained().NullOnDelete()
-		table.Enum("action", "resolved", "ignored", "reopened", "assigned")
+		table.Enum("action", "resolved", "ignored", "reopened", "assigned", "merged")
 		table.JSONB("data").Nullable()
 		table.Timestamp("created_at").UseCurrent()
 		table.Index("issue_id", "created_at")

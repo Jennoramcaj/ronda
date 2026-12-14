@@ -277,7 +277,8 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		create temp table staging (
 			ts timestamptz, occurred_at timestamptz, received_at timestamptz, project_id bigint, event_id uuid, fingerprint char(32),
 			fingerprint_parts jsonb, level text, platform text, environment text, release text, title text,
-			culprit text, trace_id uuid, transaction text, "user" jsonb, tags jsonb, payload jsonb, inserted boolean not null default false
+			culprit text, trace_id uuid, transaction text, "user" jsonb, tags jsonb, payload jsonb, inserted boolean not null default false,
+			issue_fingerprint char(32)
 		) on commit drop`)
 	if err != nil {
 		return err
@@ -334,7 +335,9 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 			on conflict (project_id, event_id, ts) do nothing
 			returning project_id, event_id, ts
 		)
-		update staging s set inserted = true
+		update staging s set inserted = true,
+			issue_fingerprint = coalesce((select i.fingerprint from issue_aliases a join issues i on i.id = a.issue_id
+				where a.project_id = s.project_id and a.fingerprint = s.fingerprint), s.fingerprint)
 		from ins where s.project_id = ins.project_id and s.event_id = ins.event_id and s.ts = ins.ts`)
 	if err != nil {
 		return err
@@ -343,13 +346,17 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		return nil
 	}
 
+	// An event goes to the issue of its fingerprint, or to the one it was merged
+	// into (issue_aliases): issue_fingerprint, set above in the statement that
+	// marks the rows inserted. The event keeps its own fingerprint.
+	//
 	// Regressions first: the upsert below must not see them as resolved. An
 	// event that occurred before the resolution, arriving late, leaves the issue
 	// resolved: occurred_at, because ts of an old event is its arrival.
 	tag, err = tx.Exec(ctx, `
 		with regressed as (
 			update issues i set status = 'unresolved', resolved_at = null, regressed_at = now(), updated_at = now()
-			from (select project_id, fingerprint, max(occurred_at) as ts from staging where inserted group by project_id, fingerprint) g
+			from (select project_id, issue_fingerprint as fingerprint, max(occurred_at) as ts from staging where inserted group by 1, 2) g
 			where i.project_id = g.project_id and i.fingerprint = g.fingerprint and i.status = 'resolved'
 			  and (i.resolved_at is null or g.ts > i.resolved_at)
 			returning i.id, i.project_id, i.fingerprint
@@ -369,7 +376,7 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		with upserted as (
 			insert into issues (project_id, fingerprint, fingerprint_parts, title, culprit, level, platform,
 			                    first_seen, last_seen, times_seen, first_release, last_release, created_at, updated_at)
-			select project_id, fingerprint,
+			select project_id, issue_fingerprint,
 			       (array_agg(fingerprint_parts order by ts))[1],
 			       (array_agg(title order by ts))[1],
 			       (array_agg(culprit order by ts))[1],
@@ -380,8 +387,8 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 			       (array_agg(release order by ts desc) filter (where release is not null))[1],
 			       now(), now()
 			from staging where inserted
-			group by project_id, fingerprint
-			order by project_id, fingerprint
+			group by project_id, issue_fingerprint
+			order by project_id, issue_fingerprint
 			on conflict (project_id, fingerprint) do update set
 				times_seen = issues.times_seen + excluded.times_seen,
 				last_seen = greatest(issues.last_seen, excluded.last_seen),
@@ -392,7 +399,7 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		environments as (
 			insert into issue_environments (issue_id, environment, first_seen, last_seen, times_seen)
 			select u.id, coalesce(s.environment, ''), min(s.ts), max(s.ts), count(*)
-			from staging s join upserted u on u.project_id = s.project_id and u.fingerprint = s.fingerprint
+			from staging s join upserted u on u.project_id = s.project_id and u.fingerprint = s.issue_fingerprint
 			where s.inserted
 			group by u.id, coalesce(s.environment, '')
 			order by 1, 2
@@ -413,7 +420,7 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 // batchEnvironments are the environments of the batch's inserted events of
 // the issue r, for the outbox: alert rules filter on them.
 const batchEnvironments = `(select array_agg(distinct coalesce(s.environment, '') order by coalesce(s.environment, ''))
-	from staging s where s.inserted and s.project_id = r.project_id and s.fingerprint = r.fingerprint)`
+	from staging s where s.inserted and s.project_id = r.project_id and s.issue_fingerprint = r.fingerprint)`
 
 func writeOutcomes(ctx context.Context, tx pgx.Tx, outcomes map[OutcomeKey]int64) error {
 	n := len(outcomes)

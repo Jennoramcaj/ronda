@@ -167,11 +167,12 @@ func RouteIssues(ctx context.Context, projectID int64, environment string, r Ran
 	return db.Select[RouteIssue](ctx, `
 		select i.id as issue_id, i.title, i.level, e.events, e.last_seen
 		from (
-			select fingerprint, count(*) as events, max(ts) as last_seen
-			from events where`+filter+` and transaction = ?
-			group by fingerprint
+			select `+issueOfEvent+` as issue_id, count(*) as events, max(e.ts) as last_seen
+			from events e`+eventIssue+`
+			where`+prefixedFilter("e", filter)+` and e.transaction = ?
+			group by 1
 		) e
-		join issues i on i.project_id = ? and i.fingerprint = e.fingerprint
+		join issues i on i.project_id = ? and i.id = e.issue_id
 		order by e.events desc, i.id limit 20`, append(args, route.Name, projectID)...)
 }
 

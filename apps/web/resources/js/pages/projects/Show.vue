@@ -75,6 +75,25 @@ function toggleAll() {
     selected.value = allSelected.value ? new Set() : new Set(rows.value.map((r) => r.id));
 }
 
+// Merging can't be undone: admins and owners, two issues or more, into the oldest.
+const canMerge = computed(() => org.role !== 'member');
+function merge() {
+    const chosen = rows.value.filter((r) => selected.value.has(r.id));
+    const stays = [...chosen].sort((a, b) => a.first_seen.localeCompare(b.first_seen) || a.id - b.id)[0];
+    if (
+        stays &&
+        confirm(
+            `Merge ${chosen.length} issues into "${stays.title}", the oldest? The others are deleted and their events, past and future, go to it. A merge can't be undone.`,
+        )
+    ) {
+        router.post(
+            `${base.value}/issues/merge`,
+            { ids: chosen.map((r) => r.id) },
+            { onSuccess: () => (selected.value = new Set()) },
+        );
+    }
+}
+
 function setStatus(status: IssueStatus) {
     router.put(
         `${base.value}/issues`,
@@ -159,6 +178,7 @@ const environmentOptions = computed(() => [
             <Button variant="secondary" @click="setStatus('resolved')">Resolve</Button>
             <Button variant="secondary" @click="setStatus('ignored')">Ignore</Button>
             <Button variant="secondary" @click="setStatus('unresolved')">Reopen</Button>
+            <Button v-if="canMerge && selected.size >= 2" variant="secondary" @click="merge">Merge</Button>
         </div>
 
         <DataTable v-if="rows.length" :columns="['', 'Issue', 'Last 24h', 'Events', 'Seen']">

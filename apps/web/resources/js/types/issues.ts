@@ -131,8 +131,13 @@ export interface HistoryEntry {
     id: number;
     user_id: number | null;
     user_name: string | null;
-    action: 'resolved' | 'ignored' | 'reopened' | 'assigned';
-    data: { assignee_id: number | null; assignee_name: string | null } | null;
+    action: 'resolved' | 'ignored' | 'reopened' | 'assigned' | 'merged';
+    data: {
+        assignee_id?: number | null;
+        assignee_name?: string | null;
+        merged_issue_id?: number;
+        merged_title?: string;
+    } | null;
     created_at: string;
 }
 

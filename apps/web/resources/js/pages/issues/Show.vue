@@ -39,6 +39,7 @@ const props = defineProps<{
     members: { id: number; name: string }[];
     environments: { environment: string; times_seen: number; last_seen: string }[];
     history: HistoryEntry[];
+    merged: { fingerprint_parts: string[]; title: string; merged_at: string }[];
     chartPeriod: '24h' | '30d';
     chart?: Point[];
     affectedUsers?: number;
@@ -139,11 +140,13 @@ const timeline = computed(() => {
     for (const h of props.history) {
         const who = h.user_name ?? 'A removed user';
         const text =
-            h.action === 'assigned'
-                ? h.data?.assignee_name
-                    ? `${who} assigned it to ${h.data.assignee_name}`
-                    : `${who} unassigned it`
-                : `${who} ${h.action === 'reopened' ? 'reopened' : `marked it ${h.action}`}`;
+            h.action === 'merged'
+                ? `${who} merged "${h.data?.merged_title ?? 'an issue'}" into it`
+                : h.action === 'assigned'
+                  ? h.data?.assignee_name
+                      ? `${who} assigned it to ${h.data.assignee_name}`
+                      : `${who} unassigned it`
+                  : `${who} ${h.action === 'reopened' ? 'reopened' : `marked it ${h.action}`}`;
         entries.push({ at: h.created_at, text });
     }
     return entries.sort((a, b) => b.at.localeCompare(a.at));
@@ -380,6 +383,18 @@ const timeline = computed(() => {
                     <ol class="list-inside list-decimal font-mono text-xs">
                         <li v-for="(part, i) in issue.fingerprint_parts" :key="i" class="break-all">{{ part }}</li>
                     </ol>
+                </Card>
+                <Card
+                    v-if="merged.length"
+                    title="Merged fingerprints"
+                    description="Issues merged into this one: their events, and new ones with their fingerprint, are here."
+                >
+                    <div v-for="(m, i) in merged" :key="i" class="mb-3 last:mb-0">
+                        <p class="text-sm">{{ m.title }}</p>
+                        <ol class="list-inside list-decimal font-mono text-xs text-muted-foreground">
+                            <li v-for="(part, j) in m.fingerprint_parts" :key="j" class="break-all">{{ part }}</li>
+                        </ol>
+                    </div>
                 </Card>
                 <Card title="History">
                     <ol class="flex flex-col gap-2 text-sm">

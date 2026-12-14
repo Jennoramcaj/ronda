@@ -121,11 +121,12 @@ func TopIssues(ctx context.Context, projectID int64, environment string, r Range
 	return db.Select[TopIssue](ctx, `
 		select i.id as issue_id, i.title, i.level, e.events, e.users, e.last_seen
 		from (
-			select fingerprint, count(*) as events, count(distinct "user"->>'id') as users, max(ts) as last_seen
-			from events where`+filter+`
-			group by fingerprint
+			select `+issueOfEvent+` as issue_id, count(*) as events, count(distinct e."user"->>'id') as users, max(e.ts) as last_seen
+			from events e`+eventIssue+`
+			where`+prefixedFilter("e", filter)+`
+			group by 1
 		) e
-		join issues i on i.project_id = ? and i.fingerprint = e.fingerprint
+		join issues i on i.project_id = ? and i.id = e.issue_id
 		order by e.events desc, i.id limit ?`, append(args, projectID, limit)...)
 }
 

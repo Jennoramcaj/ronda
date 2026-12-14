@@ -43,20 +43,27 @@ var IssueStatuses = []IssueStatus{Unresolved, Resolved, Ignored}
 
 // IssueHistory is something a user did to an issue.
 type IssueHistory struct {
-	ID        int64                    `json:"id"`
-	IssueID   int64                    `json:"-"`
-	UserID    *int64                   `json:"user_id"`
-	UserName  *string                  `json:"user_name" db:"user_name"`
-	Action    string                   `json:"action"`
-	Data      *db.JSON[AssigneeChange] `json:"data"`
-	CreatedAt time.Time                `json:"created_at"`
+	ID        int64                 `json:"id"`
+	IssueID   int64                 `json:"-"`
+	UserID    *int64                `json:"user_id"`
+	UserName  *string               `json:"user_name" db:"user_name"`
+	Action    string                `json:"action"`
+	Data      *db.JSON[HistoryData] `json:"data"`
+	CreatedAt time.Time             `json:"created_at"`
 }
 
-// AssigneeChange is the data of an "assigned" line of the history: who got
-// the issue, or nobody.
-type AssigneeChange struct {
-	AssigneeID   *int64  `json:"assignee_id"`
-	AssigneeName *string `json:"assignee_name"`
+// HistoryData is the data of a line of the history: of an "assigned" one,
+// who got the issue, or nobody; of a "merged" one, the issue merged into it.
+type HistoryData struct {
+	AssigneeID    *int64  `json:"assignee_id"`
+	AssigneeName  *string `json:"assignee_name"`
+	MergedIssueID *int64  `json:"merged_issue_id,omitempty"`
+	MergedTitle   *string `json:"merged_title,omitempty"`
+}
+
+// MergeIssues lets admins and owners merge issues: unlike triage, it can't be undone.
+func MergeIssues(org *Organization) auth.Ability[User] {
+	return withRole(org, Admin)
 }
 
 // TriageIssues lets every member resolve, ignore, reopen and assign issues.
