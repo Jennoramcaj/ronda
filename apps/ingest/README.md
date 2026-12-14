@@ -67,7 +67,11 @@ legge `X-Forwarded-For`).
   issue.
 - **Timestamp vecchi.** Le 24 ore tengono ogni riga fuori dai chunk compressi, dove un inserimento
   decomprime un batch per controllare l'indice unico (docs/architecture.md, "Sicurezza"). Il timestamp
-  originale resta nel payload, e la regressione di una issue risolta si decide su quello.
+  originale resta nel payload, e la regressione di una issue risolta si decide su quello. Fuori dagli
+  eventi le righe più vecchie di 24 ore si scartano e si contano in `client_outcomes` con reason
+  `too_old` (`transaction` e `span` per una trace intera, `log_item` log per log, `monitor` per un
+  check-in, sul suo `sent_at`), senza consumare il rate limit. Una trace più di 1 minuto nel futuro si
+  sposta prima tutta alla ricezione, e la regola si applica dopo: una trace spostata non è vecchia.
 - **Batch persi.** Se la scrittura fallisce dopo `RONDA_WRITE_RETRIES` tentativi, il batch si scarta: gli
   SDK hanno già ricevuto `200`. La perdita si vede in `/metrics`
   (`ronda_ingest_events_dropped_total`) e nei log.
@@ -87,7 +91,7 @@ legge `X-Forwarded-For`).
   `queue_latency_ms` dagli attributi `messaging.*`.
 - **Check-in** (3A): una riga in `check_ins` e il monitor creato o aggiornato (configurazione, ultimo
   check-in), mai il suo stato, che calcola il worker. `ts` è il `sent_at` dell'envelope (l'item non ha
-  timestamp), con le regole del timestamp degli eventi; deduplica per `(check_in_id, status, ts)`. Al
+  timestamp): senza `sent_at` o nel futuro la ricezione, più vecchio di 24 ore scartato; deduplica per `(check_in_id, status, ts)`. Al
   massimo 1.000 monitor per progetto: i check-in di slug nuovi oltre il tetto si contano in
   `client_outcomes` con categoria `monitor` e reason `monitor_limit`. Un check-in non valido (id,
   slug o stato mancanti o sconosciuti) rifiuta l'envelope con `400`, come un evento; un

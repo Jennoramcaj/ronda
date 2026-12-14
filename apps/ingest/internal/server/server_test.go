@@ -529,11 +529,12 @@ func TestAnEnvelopeLargerThanTheBufferIsRejectedForGood(t *testing.T) {
 	cfg.BufferRows = 1500
 	w := &memWriter{}
 	h := newHarness(t, cfg, w, testKeys)
+	start := time.Now().Add(-time.Minute).Unix() // recent: older rows are dropped before the buffer
 	spans := make([]string, 1000)
 	for i := range spans {
-		spans[i] = fmt.Sprintf(`{"span_id":"%016x","op":"db","start_timestamp":1796816754,"timestamp":1796816755}`, i+1)
+		spans[i] = fmt.Sprintf(`{"span_id":"%016x","op":"db","start_timestamp":%d,"timestamp":%d}`, i+1, start, start+1)
 	}
-	tx := `{"timestamp":1796816755,"start_timestamp":1796816754,"contexts":{"trace":{"trace_id":"551a2d277976493292612be7aaaef7a2","span_id":"b742618269424ef0","op":"x"}},"spans":[` + strings.Join(spans, ",") + `]}`
+	tx := fmt.Sprintf(`{"timestamp":%d,"start_timestamp":%d,"contexts":{"trace":{"trace_id":"551a2d277976493292612be7aaaef7a2","span_id":"b742618269424ef0","op":"x"}},"spans":[`, start+1, start) + strings.Join(spans, ",") + `]}`
 	body := "{}\n{\"type\":\"event\"}\n" + simpleEvent + "\n{\"type\":\"transaction\"}\n" + tx + "\n{\"type\":\"transaction\"}\n" + tx + "\n"
 	if got := h.do(t, request{key: keyA, body: []byte(body)}).StatusCode; got != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status %d, want 413", got)

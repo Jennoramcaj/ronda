@@ -62,6 +62,7 @@ const (
 	droppedSpanReason = "span_limit_or_invalid"
 	droppedLogReason  = "log_limit_or_invalid"
 	rateLimitedReason = "rate_limited"
+	tooOldReason      = "too_old" // older than store.LateAfter, outside events
 )
 
 // itemCategories maps item types to Sentry data categories; other types are
@@ -293,6 +294,10 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 			s.shift(tx.Start, received, []*event.Transaction{tx}, tx.Spans)
 			spans := tx.Spans
 			tx.Spans = nil
+			if s.tooOld(tx.Start, received) {
+				dropOld(outcomes, projectID, received, map[string]int{"transaction": 1, "span": len(spans)})
+				continue
+			}
 			parsed = append(parsed, limitedItem{category: "transaction", cost: 1, txs: []*event.Transaction{tx}, spans: spans})
 		case "span":
 			// Only span v2 containers; older single spans are counted as unsupported.
@@ -303,6 +308,10 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				continue
 			}
 			s.shift(earliest(txs, spans), received, txs, spans)
+			if s.tooOld(earliest(txs, spans), received) {
+				dropOld(outcomes, projectID, received, map[string]int{"transaction": len(txs), "span": len(spans)})
+				continue
+			}
 			if dropped > 0 {
 				outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: "span", Reason: droppedSpanReason}] += int64(dropped)
 			}
@@ -315,6 +324,10 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				return
 			}
 			// The item has no timestamp: sent_at, which a resent envelope repeats.
+			if s.tooOld(sentAt, received) {
+				dropOld(outcomes, projectID, received, map[string]int{"monitor": 1})
+				continue
+			}
 			checkIn := store.CheckIn{TS: s.eventTime(sentAt, received), CheckIn: c}
 			parsed = append(parsed, limitedItem{category: "monitor", checkIns: []store.CheckIn{checkIn}})
 		case "log":
@@ -323,9 +336,16 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			for i := range logs {
-				logs[i].Timestamp = s.eventTime(logs[i].Timestamp, received)
+			kept := logs[:0]
+			for _, l := range logs {
+				if s.tooOld(l.Timestamp, received) {
+					continue
+				}
+				l.Timestamp = s.eventTime(l.Timestamp, received)
+				kept = append(kept, l)
 			}
+			dropOld(outcomes, projectID, received, map[string]int{"log_item": len(logs) - len(kept)})
+			logs = kept
 			if dropped > 0 {
 				outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: "log_item", Reason: droppedLogReason}] += int64(dropped)
 			}
@@ -595,13 +615,32 @@ func (s *Server) eventTime(ts, received time.Time) time.Time {
 	return ts
 }
 
-// shift moves transactions and spans by the correction eventTime makes to
-// start, so a trace whose clock is off keeps its shape.
+// tooOld reports whether a timestamp of a row outside events is older than
+// store.LateAfter (or the retention): the row is dropped rather than written
+// to a compressed chunk (docs/architecture.md, "Timestamp vecchi nelle altre
+// tabelle").
+func (s *Server) tooOld(ts, received time.Time) bool {
+	return !ts.IsZero() && ts.Before(received.Add(-min(s.lateAfter, s.cfg.EventsRetention)))
+}
+
+// dropOld counts rows dropped by tooOld, per category.
+func dropOld(outcomes map[store.OutcomeKey]int64, projectID int64, received time.Time, counts map[string]int) {
+	for category, n := range counts {
+		if n > 0 {
+			outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Category: category, Reason: tooOldReason}] += int64(n)
+		}
+	}
+}
+
+// shift moves transactions and spans to the arrival when the trace starts
+// more than a minute in the future, all by the same correction, so a trace
+// whose clock is ahead keeps its shape. Old traces are not moved: tooOld
+// drops them after the shift.
 func (s *Server) shift(start, received time.Time, txs []*event.Transaction, spans []event.Span) {
-	d := s.eventTime(start, received).Sub(start)
-	if d == 0 {
+	if start.IsZero() || !start.After(received.Add(time.Minute)) {
 		return
 	}
+	d := received.Sub(start)
 	for _, t := range txs {
 		t.Start = t.Start.Add(d)
 	}
