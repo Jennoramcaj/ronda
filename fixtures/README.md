@@ -57,8 +57,7 @@ scenario → item ricevuti → OK/MISSING ed esce con codice ≠ 0 se manca un i
 `client_report` è opzionale: se manca viene segnalato senza fallire.
 
 - `scan` blocca su: chiave DSN diversa da `public`, email non `@example.com`, header `Cookie`,
-  `Authorization`, `Set-Cookie` con un valore, IP non loopback o di documentazione (`10.0.2.2`
-  dell'emulatore Android è consentito), token (JWT, `Bearer`, valori ad alta entropia in campi tipo
+  `Authorization`, `Set-Cookie` con un valore, IP non loopback o di documentazione, token (JWT, `Bearer`, valori ad alta entropia in campi tipo
   `token`/`secret`/`password`), percorsi assoluti `/Users/…` e `/home/<utente>/…`, hostname `*.local`
   e il nome della macchina che esegue lo scan, in qualsiasi campo.
 - `promote` copia in `fixtures/envelopes/` solo se lo scan non ha bloccanti. Per ogni scenario
@@ -178,40 +177,6 @@ tracing esistono in entrambe le varianti. In v11 `sendDefaultPii` non esiste pi�
 ogni categoria di `dataCollection`. I `client_report` partono quando la pagina diventa nascosta: il
 runner chiama `Sentry.flush()` e poi naviga su `about:blank`.
 
-## Flusso manuale: React Native (`tools/sandbox/react-native`)
-
-La sandbox Expo (expo-router + `@sentry/react-native`) si lancia a mano sul simulatore:
-
-```sh
-go run ./apps/ingest/cmd/recorder                 # terminale 1, dalla radice
-cd tools/sandbox/react-native && npm ci           # terminale 2
-npx expo run:ios                                  # oppure: npx expo run:android
-```
-
-`expo run` fa una development build con i moduli nativi di Sentry (le sessioni arrivano dall'SDK
-nativo). Con Expo Go funziona solo la parte JavaScript. L'upload delle source map è disattivato
-(`disableAutoUpload` nel plugin di `app.json`).
-
-Il DSN si ricava dalla piattaforma: `127.0.0.1` sul simulatore iOS, `10.0.2.2` sull'emulatore Android.
-Per un dispositivo fisico avvia il registratore con `-addr 0.0.0.0:8099` e imposta
-`EXPO_PUBLIC_RONDA_HOST=<IP della LAN>` prima di `expo run`.
-
-Ogni bottone chiama `/_ronda/scenario` prima di agire, quindi le catture finiscono già nella cartella
-dello scenario giusto:
-
-| Bottone | Scenario | Item attesi |
-|---|---|---|
-| `throw` | `throw` | `event` (in debug compare la redbox; in release l'app si chiude e l'evento può arrivare al riavvio) |
-| `captureException` | `capture-exception` | `event` |
-| `navigation` | `navigation` | `transaction` della navigazione verso `/second` |
-| `sample rate 0.25` | `sample-rate` | qualche `transaction` su 20 navigazioni, `client_report` (manda l'app in background per farli partire) |
-| `session` | `session` | `session`: dopo il bottone manda l'app in background e riaprila |
-
-Controlla cosa è arrivato con `curl 'http://127.0.0.1:8099/_ronda/captures?scenario=<nome>'`. Fai
-almeno una cattura anche con una build di release (`npx expo run:ios --configuration Release`). Poi
-`scan` e `promote` come sopra. Attenzione: `promote` prende tutti gli scenari presenti in
-`fixtures/_captured/`, non solo quelli di React Native.
-
 ## Registratore
 
 ```sh
@@ -258,4 +223,3 @@ Aggiorna questa tabella quando le fixture entrano nel repo.
 |---|---|---|---|
 | sentry-laravel | 4.31.0 (sentry-php 4.39.0, PHP 8.6) | tutti i 21 della tabella | catturate nel container con MySQL e Postgres; manca il `client_report` per `sample_rate` (limite dell'SDK) |
 | sentry-javascript (vue) | 11.23.0 | tutti i 9 della tabella | `span` v2 anche in `static`: span INP `ui.interaction.click` |
-| sentry-react-native | — | — | sandbox pronta, non ancora catturata |

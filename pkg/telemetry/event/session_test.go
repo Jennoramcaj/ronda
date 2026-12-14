@@ -35,10 +35,10 @@ func TestParseSessionFixtures(t *testing.T) {
 	}
 }
 
-// The updates @sentry/react-native sends, from the protocol
-// (develop.sentry.dev/sdk/telemetry/sessions): TO REPLACE with fixtures
-// captured from the Expo sandbox on an iOS simulator, which this machine
-// lacks (docs/architecture.md, "Release health").
+// Session updates as the protocol describes them
+// (develop.sentry.dev/sdk/telemetry/sessions), which the JavaScript SDKs
+// follow too: launch, exit, errors, crash and abnormal end, beyond what the
+// browser fixtures show (docs/architecture.md, "Release health").
 func TestParseSessionProtocol(t *testing.T) {
 	update := func(fields string) string {
 		return `{"sid":"7faffd224fda4404abb2ca278aaaef17","did":"user-42","started":"2026-12-09T11:46:51Z",` +

@@ -1,7 +1,7 @@
 # Ronda
 
 Alternativa self-hosted a Laravel Nightwatch: error tracking e performance monitoring che riceve i
-dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react-native).
+dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript).
 
 **`docs/architecture.md` è la fonte di tutte le decisioni.** Leggilo prima di lavorare su una nuova
 area; se il codice deve divergere, prima si aggiorna il documento.

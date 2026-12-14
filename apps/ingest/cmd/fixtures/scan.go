@@ -65,8 +65,6 @@ var allowedNets = func() []*net.IPNet {
 	for _, cidr := range []string{
 		"127.0.0.0/8", "::1/128", "0.0.0.0/32", "::/128",
 		"192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32",
-		// The Android emulator's alias for the host's loopback.
-		"10.0.2.2/32",
 	} {
 		_, n, _ := net.ParseCIDR(cidr)
 		nets = append(nets, n)

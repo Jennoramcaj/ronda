@@ -520,7 +520,7 @@ avvio:
    database ogni 30 secondi. **Storage** mostra lo spazio di ogni hypertable e aggregato (totale,
    compresso, non compresso, rapporto, chunk e periodo coperto) e del database; **Users** gli account
    con organizzazioni, ultimo accesso e 2FA.
-7. **Release health.** Gli SDK JavaScript e React Native mandano le sessioni da soli con una `release`
+7. **Release health.** Gli SDK JavaScript mandano le sessioni da soli con una `release`
    impostata: la tab **Releases** di un progetto mostra crash-free, adozione e issue nuove per release.
    Laravel non manda sessioni: la tab mostra le release note dalle issue.
 
@@ -554,7 +554,6 @@ Ronda riceve gli stessi SDK Sentry: per ogni app basta cambiare il DSN.
 2. Nell'app sostituisci il DSN di GlitchTip con quello di Ronda:
    - Laravel: `SENTRY_LARAVEL_DSN` nel `.env`, poi `php artisan config:cache`;
    - JavaScript/Vue: la variabile del DSN del build (es. `VITE_SENTRY_DSN`), poi un nuovo build;
-   - React Native: il DSN nella configurazione di `Sentry.init`, poi una nuova release.
    Controlla anche le impostazioni consigliate nella pagina del progetto (`send_default_pii` spento,
    `dataCollection` ristretto).
 3. Rilascia l'app e verifica che gli eventi arrivino (pagina del progetto e `/metrics`).

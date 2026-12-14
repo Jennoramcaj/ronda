@@ -1,7 +1,7 @@
 # Ronda
 
 Error tracking e performance monitoring self-hosted che riceve i dati dagli SDK Sentry ufficiali
-(sentry-laravel, sentry-javascript, sentry-react-native), con viste pensate per Laravel in stile
+(sentry-laravel, sentry-javascript), con viste pensate per Laravel in stile
 Nightwatch: issue e alert, richieste e query, N+1, HTTP in uscita, cache, trace dal browser al server,
 job, comandi, scheduler, log, release health. Progetto personale, repository privato, senza licenza.
 

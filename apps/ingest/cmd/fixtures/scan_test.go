@@ -35,7 +35,7 @@ func TestScanRules(t *testing.T) {
 
 		{"loopback ip", `{"url":"http://127.0.0.1:8001/scenarios/queries"}`, ""},
 		{"documentation ip", `{"ip_address":"203.0.113.7"}`, ""},
-		{"android emulator host", `{"dsn":"http://public@10.0.2.2:8099/1"}`, ""},
+		{"private ip of an emulator", `{"dsn":"http://public@10.0.2.2:8099/1"}`, "ip-address"},
 		{"private ip", `{"ip_address":"192.168.1.20"}`, "ip-address"},
 		{"public ipv6", `{"ip_address":"2a00:1450:4002:402::200e"}`, "ip-address"},
 		{"browser version is not an ip", `{"ua":"Chrome/143.0.0.0 Safari/537.36"}`, ""},

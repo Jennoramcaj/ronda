@@ -69,7 +69,7 @@ Copiala per ogni app (nome, environment, versione di sentry-laravel o dell'SDK J
 - [ ] **Errori.** Un'eccezione di prova (`php artisan sentry:test`, o un errore lanciato in un ambiente di
       staging) arriva come issue con environment e release giusti.
 - [ ] **Release.** `SENTRY_RELEASE` (o `release` nell'SDK) impostata a ogni deploy dell'app: le issue
-      nuove e regredite per release e, per i frontend e le app mobile, la scheda Releases dipendono da lei.
+      nuove e regredite per release e, per i frontend, la scheda Releases dipendono da lei.
 - [ ] **`traces_sample_rate`.** `SENTRY_TRACES_SAMPLE_RATE` scelto per il traffico dell'app (1.0 con poco
       traffico, meno con tanto: i conteggi si estrapolano), e `Transactions per minute` del progetto sopra
       il picco di richieste al minuto. Nella pagina Usage nessun `rate_limited` dopo un giorno.

@@ -7,11 +7,11 @@
 ## Obiettivo
 
 Error tracking e performance monitoring self-hosted, con viste pensate per Laravel in stile Nightwatch,
-che riceve i dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react-native).
+che riceve i dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript).
 Gira su Coolify con un footprint di poche centinaia di MB (servizi Go + Postgres), senza ClickHouse,
 Kafka o Redis.
 
-**Per chi:** chi gestisce più app Laravel, con i loro frontend Vue/React e app mobile, e vuole
+**Per chi:** chi gestisce più app Laravel, con i loro frontend Vue/React, e vuole
 monitorarle da un'unica istanza propria, senza costi a evento. Ronda è un progetto personale (vedi
 [Licenza](#licenza)).
 
@@ -32,8 +32,8 @@ gestita da Coolify). Solo `ingest` è esposto su internet; dashboard e database 
 
 ```
 App Laravel (sentry-laravel)             ─┐
-Frontend Vue o React (sentry-javascript) ─┼─► ingest ──────────────► Postgres + TimescaleDB
-App mobile (sentry-react-native)         ─┘   Go puro, pubblico        hypertable della telemetria
+Frontend Vue o React (sentry-javascript) ─┴─► ingest ──────────────► Postgres + TimescaleDB
+                                              Go puro, pubblico        hypertable della telemetria
                                               limiti, rate limit,      issue e outbox
                                               parsing, fingerprint,    aggregati continui
                                               COPY a batch + issue     retention e compressione
@@ -69,7 +69,7 @@ solo la velocità (ingestion). Un solo database: Postgres con TimescaleDB.
 | Ingestion           | Go standard library (`net/http`) + `pgx`, decoder `brotli` e `zstd` | Nessun framework: parsing envelope, validazione, scrittura a batch con `COPY` |
 | Worker              | Laravel Go (coda e tick)                    | Outbox, alert, monitor, manutenzione; coda su Postgres, niente Redis |
 | Database            | PostgreSQL 17 + TimescaleDB + `timescaledb_toolkit` | Hypertable, aggregati continui, retention e compressione native; sketch e hyperloglog dal toolkit |
-| Test                | `go test` + fixture di envelope reali       | Fixture catturate da sentry-laravel, sentry-javascript, sentry-react-native |
+| Test                | `go test` + fixture di envelope reali       | Fixture catturate da sentry-laravel e sentry-javascript |
 | Container           | Dockerfile multi-stage, immagine finale distroless | Una sola immagine, binari `ronda-web` (web e worker) e `ronda-ingest` |
 
 TimescaleDB: le funzioni usate (aggregati continui, retention, compressione, toolkit) sono sotto Timescale
@@ -1338,7 +1338,7 @@ apps/web/              app Laravel Go (module `app`): dashboard Inertia + Vue e 
 apps/ingest/           servizio Go puro di ingestion (module `ronda/ingest`); cmd/recorder, cmd/fixtures, cmd/replay solo sviluppo
 pkg/telemetry/         envelope, eventi, normalizzazione SQL e URL, fingerprint (module `ronda/telemetry`)
 fixtures/envelopes/    envelope reali catturati dagli SDK
-tools/sandbox/         app sandbox (Laravel, Vue, React Native) e runner per catturare le fixture; solo sviluppo
+tools/sandbox/         app sandbox (Laravel, Vue) e runner per catturare le fixture; solo sviluppo
 deploy/                Dockerfile multi-stage, compose per Coolify e per la prova locale, db-setup.sql, restore-test.sh
 docs/                  questo documento, guida di deploy, gate
 ```
@@ -1351,8 +1351,8 @@ I moduli sono uniti da un `go.work`. Le migrazioni, comprese quelle TimescaleDB 
 - Un `CLAUDE.md` alla radice riprende le decisioni di questo documento e le regole non negoziabili; per
   Laravel Go si legge la documentazione inclusa nel modulo alla versione fissata, non quella che si
   ricorda.
-- **Fixture prima del codice:** parser e viste si testano sugli envelope veri inviati da sentry-laravel,
-  sentry-javascript e sentry-react-native, salvati dal registratore (`cmd/recorder`) e rigenerati con la
+- **Fixture prima del codice:** parser e viste si testano sugli envelope veri inviati da sentry-laravel e
+  sentry-javascript, salvati dal registratore (`cmd/recorder`) e rigenerati con la
   sandbox in `tools/sandbox/`; quelle lato server si catturano in un container Linux, come la produzione,
   senza percorsi né hostname della macchina di sviluppo. Nei test di ingest le fixture si spostano in
   blocco a "adesso" al caricamento (`retime`), così le regole di produzione su righe vecchie, retention e
