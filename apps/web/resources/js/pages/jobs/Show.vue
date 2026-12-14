@@ -134,8 +134,9 @@ const issuesOf = (j: RecentJob) => [
         <section class="flex flex-col gap-2">
             <h2 class="text-base font-semibold">Latest jobs</h2>
             <p class="text-xs text-muted-foreground">
-                The last 50 jobs of the last day, by message id. A released attempt ended ok and the job ran again; an
-                attempt not reported never sent its transaction (a worker timeout or crash).
+                The last 50 jobs of the last day, by message id, with their earlier attempts. A released attempt ended
+                ok and the job ran again; an attempt not reported, between two others, never sent its transaction (a
+                worker timeout or crash). Earlier attempts not found are older than the retention, or never reported.
             </p>
             <DataTable :columns="['Started', 'Outcome', 'Attempts', 'Errors', 'Environment']">
                 <tr v-for="j in recent" :key="j.message_id">
@@ -150,6 +151,13 @@ const issuesOf = (j: RecentJob) => [
                     </td>
                     <td class="px-4 py-2 align-top">
                         <ol class="flex flex-wrap items-center gap-1" :aria-label="`Attempts of ${j.message_id}`">
+                            <li v-if="j.earlier_not_found" class="flex items-center gap-1">
+                                <Badge tone="gray"
+                                    >{{ j.earlier_not_found }} earlier
+                                    {{ j.earlier_not_found === 1 ? 'attempt' : 'attempts' }} not found</Badge
+                                >
+                                <ChevronRight class="size-3 text-muted-foreground" aria-hidden="true" />
+                            </li>
                             <li v-for="(a, i) in j.attempts" :key="a.retry_count" class="flex items-center gap-1">
                                 <ChevronRight v-if="i" class="size-3 text-muted-foreground" aria-hidden="true" />
                                 <Link

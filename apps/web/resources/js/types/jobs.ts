@@ -44,6 +44,8 @@ export interface RecentJob {
     started: string;
     outcome: 'ok' | 'failed';
     environment: string;
+    /** Attempts before the first known one found in no stored row. */
+    earlier_not_found: number;
     attempts: JobAttempt[];
 }
 

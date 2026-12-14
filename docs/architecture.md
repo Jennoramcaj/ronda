@@ -900,13 +900,17 @@ di `requests.go`), le frasi e i run attesi dei monitor in `actions/schedule.go`.
   - L'elenco legge `job_stats` (per classe e coda): job (primi tentativi), tentativi, % di tentativi
     falliti, p50/p95 della durata, attesa media in coda dei primi tentativi. Ordinamenti da whitelist.
   - Il dettaglio ha i grafici (throughput, fallimenti, durata, attesa in coda) e gli **ultimi 50 job**
-    dalle righe grezze, raggruppati per `message_id`. Le righe si leggono solo nell'**ultimo giorno** del
-    periodo: un chunk si comprime quando è interamente più vecchio di un giorno, quindi la ricerca per
-    `message_id` usa sempre il suo indice e non decomprime. Un tentativo precedente a quella finestra
-    appare come `not reported`.
+    dalle righe grezze, raggruppati per `message_id`: i job si trovano nell'**ultimo giorno** del periodo,
+    mai compresso. Dalla 4A, per i job il cui primo tentativo nella finestra non è il primo, i tentativi
+    precedenti si cercano per `message_id` fino alla retention delle transaction: i batch compressi si
+    saltano con l'indice sparso su `message_id`, e 50 job su 4,5 giorni di 1,5 milioni di tentativi
+    compressi costano 70–90 ms. Era la scelta più economica dell'alternativa, un'etichetta "earlier
+    attempts outside the window" che non avrebbe detto niente.
   - Esito di un tentativo: `ok`, `failed` (status presente e diverso da `ok`), `released` (`ok` seguito
-    da un altro tentativo, anche non riportato), `not reported` (un `retry_count` mancante tra quelli
-    noti, o prima del primo: timeout o crash del worker). Esito del job: quello dell'ultimo tentativo noto.
+    da un altro tentativo, anche non riportato), `not reported` (un `retry_count` mancante **tra** due
+    tentativi letti: timeout o crash del worker). I tentativi mancanti prima del primo trovato si contano
+    a parte ("N earlier attempts not found"): più vecchi della retention o mai riportati, non si può
+    dire quale. Esito del job: quello dell'ultimo tentativo noto.
   - Gli errori di un job sono le issue con un evento nella trace di uno dei suoi tentativi.
 - **Comandi:** le stesse query e le stesse pagine delle richieste, per un `telemetry.Kind` diverso:
   op `console.command` e `console.command.scheduled`, errori = run falliti (status diverso da `ok`),
@@ -1002,8 +1006,12 @@ L'elenco chiuso dalla 3B, con la decisione della 4A per ogni voce.
 1. **`projects.events_per_minute`**, tenuta per il rollback all'immagine della fase 1. **Risolto in 4A:**
    senza produzione non c'è un rollback da proteggere; la colonna, il suo `GRANT` e ogni lettura o
    scrittura spariscono, correggendo le migrazioni esistenti.
-2. **`span_groups` non scade.** **Risolto in 4A:** un tick settimanale del worker cancella i gruppi che non
-   compaiono più negli aggregati degli span né negli `spans` grezzi.
+2. **`span_groups` non scade.** **Risolto in 4A:** una volta alla settimana (un tick orario del worker
+   che guarda l'ultima pulizia nella cache, perché un tick settimanale riparte a ogni riavvio) si
+   cancellano i gruppi creati da più di un giorno che non compaiono in `span_stats_1h`, real-time, che
+   copre 13 mesi di aggregati, gli aggregati al minuto e gli span grezzi. Con 25.000 gruppi e 3 milioni
+   di righe orarie la ricerca costa 7,8 s; si legge senza lock e si cancella a lotti di 1.000 in
+   transazioni brevi, perché ingest può inserire un gruppo che si sta cancellando e non deve aspettare.
 3. **Righe in ritardo fuori dagli aggregati:** il refresh al minuto copriva 3 ore, ingest accetta righe
    fino a 24 ore. **Risolto in 4A:** `start_offset` degli aggregati al minuto a 25 ore (gli orari e i
    giornalieri, a 3 giorni, la coprono già), con il lavoro di ogni run limitato a 3 ore di bucket: vedi
@@ -1035,7 +1043,8 @@ L'elenco chiuso dalla 3B, con la decisione della 4A per ogni voce.
     recente sia "adesso"; le regole di produzione restano attive in tutti i test.
 13. **Retention configurabile dalla UI.** Nella **4B**.
 14. **Check-in orfani di un monitor cancellato.** **Risolto in 4A:** cancellare un monitor mette in coda
-    un job che cancella i suoi `check_ins`.
+    il job `monitors.delete_check_ins`, che cancella i suoi `check_ins` (dal worker: `web` non scrive la
+    telemetria).
 15. **Ricerche nei log concorrenti** (punto aperto della review 3B). **Risolto in 4A:** vedi la voce 8.
 
 ### Limiti noti

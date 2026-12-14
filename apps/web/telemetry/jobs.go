@@ -114,7 +114,9 @@ func JobSeries(ctx context.Context, projectID int64, environment string, r Range
 
 // Outcomes of an attempt and of a job. A released attempt ended ok and was
 // followed by another one; an attempt not reported is a retry_count missing
-// between two known ones, a worker killed by a timeout or a crash.
+// between two known ones, a worker killed by a timeout or a crash. Missing
+// attempts before the first known one are counted apart (EarlierNotFound):
+// before the retention, or never reported, there is no telling.
 const (
 	OutcomeOK          = "ok"
 	OutcomeFailed      = "failed"
@@ -124,11 +126,14 @@ const (
 
 // RecentJob is a job, by message_id, with its attempts in order.
 type RecentJob struct {
-	MessageID   string       `json:"message_id"`
-	Started     time.Time    `json:"started"`
-	Outcome     string       `json:"outcome"`
-	Environment string       `json:"environment"`
-	Attempts    []JobAttempt `json:"attempts"`
+	MessageID   string    `json:"message_id"`
+	Started     time.Time `json:"started"`
+	Outcome     string    `json:"outcome"`
+	Environment string    `json:"environment"`
+	// EarlierNotFound is how many attempts before the first known one are in
+	// no stored row: older than the retention, or never reported.
+	EarlierNotFound int          `json:"earlier_not_found"`
+	Attempts        []JobAttempt `json:"attempts"`
 }
 
 // JobAttempt is one attempt of a job. One not reported has only its number.
@@ -149,12 +154,18 @@ type AttemptIssue struct {
 	Level   string `json:"level"`
 }
 
-// recentJobsWindow is how far back the recent jobs of a job class are read:
+// recentJobsWindow is how far back the recent jobs of a job class are found:
 // the raw rows of a day are never compressed (a chunk is compressed once it
-// is wholly older than a day), so the lookup by message_id uses its index.
-// ponytail: attempts before the window show as not reported; a wider window
-// would decompress a day of the project's transactions per page view.
-const recentJobsWindow = 24 * time.Hour
+// is wholly older than a day). Their earlier attempts, for the jobs whose
+// first attempt in the window isn't the first, are looked for by message_id
+// back to the retention (transactionRetention): compressed batches are
+// skipped by their sparse index on message_id, 70-90 ms for 50 jobs over
+// 4.5 days of 1.5 million compressed attempts (docs/architecture.md,
+// "Viste della 3B").
+const (
+	recentJobsWindow     = 24 * time.Hour
+	transactionRetention = 30 * 24 * time.Hour
+)
 
 type attemptRow struct {
 	MessageID   string    `db:"message_id"`
@@ -191,7 +202,16 @@ func RecentJobs(ctx context.Context, projectID int64, environment string, r Rang
 	if err != nil {
 		return nil, err
 	}
+	if rows, err = withEarlierAttempts(ctx, projectID, environment, Range{Start: r.End.Add(-transactionRetention), End: window.Start}, rows); err != nil {
+		return nil, err
+	}
 	jobs := buildJobs(rows)
+	from := window.Start
+	for _, row := range rows {
+		if row.TS.Before(from) {
+			from = row.TS
+		}
+	}
 
 	var traces []string
 	for _, j := range jobs {
@@ -208,7 +228,7 @@ func RecentJobs(ctx context.Context, projectID int64, environment string, r Rang
 		select distinct replace(e.trace_id::text, '-', '') as trace_id, i.id as issue_id, i.title, i.level
 		from events e join issues i on i.project_id = e.project_id and i.fingerprint = e.fingerprint
 		where e.project_id = ? and e.ts >= ? and e.ts < ? and e.trace_id in (?)
-		order by 2`, projectID, window.Start, window.End, db.In(traces))
+		order by 2`, projectID, from, window.End, db.In(traces))
 	if err != nil {
 		return nil, err
 	}
@@ -226,6 +246,42 @@ func RecentJobs(ctx context.Context, projectID int64, environment string, r Rang
 	return jobs, nil
 }
 
+// withEarlierAttempts adds to rows, ordered by job then retry_count, the
+// attempts in before of the jobs whose first attempt in rows isn't their first.
+func withEarlierAttempts(ctx context.Context, projectID int64, environment string, before Range, rows []attemptRow) ([]attemptRow, error) {
+	var partial []string
+	for i, row := range rows {
+		if (i == 0 || rows[i-1].MessageID != row.MessageID) && row.RetryCount > 0 {
+			partial = append(partial, row.MessageID)
+		}
+	}
+	if len(partial) == 0 {
+		return rows, nil
+	}
+	filter, args := before.within("ts", projectID, environment)
+	earlier, err := db.Select[attemptRow](ctx, `
+		select message_id, ts, coalesce(retry_count, 0) as retry_count, coalesce(status, '') as status,
+			duration_ms, replace(trace_id::text, '-', '') as trace_id, coalesce(environment, '') as environment
+		from transactions
+		where`+filter+` and `+isJob+` and message_id in (?)
+		order by message_id, retry_count, ts`, append(args, db.In(partial))...)
+	if err != nil || len(earlier) == 0 {
+		return rows, err
+	}
+	byJob := map[string][]attemptRow{}
+	for _, row := range earlier {
+		byJob[row.MessageID] = append(byJob[row.MessageID], row)
+	}
+	out := make([]attemptRow, 0, len(rows)+len(earlier))
+	for i, row := range rows {
+		if i == 0 || rows[i-1].MessageID != row.MessageID {
+			out = append(out, byJob[row.MessageID]...)
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
 // buildJobs groups attempts, ordered by job then retry_count, into jobs with
 // the outcome of each attempt and the job's: the outcome of its last known
 // attempt.
@@ -236,8 +292,9 @@ func buildJobs(rows []attemptRow) []RecentJob {
 		for j < len(rows) && rows[j].MessageID == rows[i].MessageID {
 			j++
 		}
-		job := RecentJob{MessageID: rows[i].MessageID, Started: rows[i].TS, Environment: rows[i].Environment, Attempts: []JobAttempt{}}
-		next, last := 0, -1 // the next retry_count, the last reported attempt
+		job := RecentJob{MessageID: rows[i].MessageID, Started: rows[i].TS, Environment: rows[i].Environment, Attempts: []JobAttempt{},
+			EarlierNotFound: rows[i].RetryCount}
+		next, last := rows[i].RetryCount, -1 // the next retry_count, the last reported attempt
 		for _, a := range rows[i:j] {
 			if last >= 0 && job.Attempts[last].Outcome == OutcomeOK {
 				job.Attempts[last].Outcome = OutcomeReleased

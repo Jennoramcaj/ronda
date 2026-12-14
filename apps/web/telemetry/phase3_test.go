@@ -16,6 +16,7 @@ func TestBuildJobs(t *testing.T) {
 		row("released", 0, "ok"), row("released", 1, "ok"),
 		row("gap", 0, "ok"), row("gap", 2, "ok"),
 		row("single", 0, ""),
+		row("late", 2, "ok"),
 	})
 	got := map[string]string{}
 	for _, j := range jobs {
@@ -30,12 +31,16 @@ func TestBuildJobs(t *testing.T) {
 		"released": "ok: released ok",
 		"gap":      "ok: released not_reported ok",
 		"single":   "ok: ok",
+		"late":     "ok: ok", // attempts 0 and 1 are in no row: counted apart, not "not reported"
 	} {
 		if got[id] != want {
 			t.Errorf("%s: %q, want %q", id, got[id], want)
 		}
 	}
-	if len(jobs) != 4 || !jobs[2].Started.Equal(at) {
+	if jobs[4].EarlierNotFound != 2 || jobs[0].EarlierNotFound != 0 {
+		t.Errorf("earlier not found: %d and %d, want 2 and 0", jobs[4].EarlierNotFound, jobs[0].EarlierNotFound)
+	}
+	if len(jobs) != 5 || !jobs[2].Started.Equal(at) {
 		t.Errorf("jobs: %d, started %v", len(jobs), jobs[2].Started)
 	}
 }

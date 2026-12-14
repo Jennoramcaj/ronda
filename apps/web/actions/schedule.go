@@ -10,7 +10,9 @@ import (
 
 	"github.com/robfig/cron/v3"
 	"go.laravel.com/db"
+	"go.laravel.com/queue"
 
+	"app/jobs"
 	"app/models"
 	"app/telemetry"
 )
@@ -244,10 +246,13 @@ func MuteMonitor(ctx context.Context, m *models.Monitor, muted bool) error {
 	return err
 }
 
-// DeleteMonitor deletes a monitor and its outbox rows; web doesn't write
-// telemetry, so its check-ins stay until the retention, and the SDK's next
+// DeleteMonitor deletes a monitor and its outbox rows, and queues the
+// deletion of its check-ins (web doesn't write telemetry). The SDK's next
 // check-in creates the monitor again, with a new id.
 func DeleteMonitor(ctx context.Context, m *models.Monitor) error {
-	_, err := db.Exec(ctx, `delete from monitors where id = ? and project_id = ?`, m.ID, m.ProjectID)
+	if _, err := db.Exec(ctx, `delete from monitors where id = ? and project_id = ?`, m.ID, m.ProjectID); err != nil {
+		return err
+	}
+	_, err := queue.Dispatch(ctx, jobs.DeleteCheckIns{ProjectID: m.ProjectID, MonitorID: m.ID})
 	return err
 }

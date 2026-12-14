@@ -221,7 +221,29 @@ func TestJobOutcomesFromTheFixtures(t *testing.T) {
 		t.Errorf("retry_count 0 and 2: %s, want attempt 1 not reported", got)
 	}
 
-	// The list and the totals, from job_stats: 2 jobs and 4 attempts of the failing class, all failed.
+	// Attempt 1 in the window, attempt 0 two days back, compressed or not: found by message_id. A job
+	// whose attempt 0 is nowhere counts it as not found, not as not reported.
+	one := 1
+	storeAttempt(t, client, p.ID, "queue-job-failed-transaction-queue.process-retry0", now.Add(-50*time.Hour), "earlier", nil)
+	storeAttempt(t, client, p.ID, "queue-job-failed-transaction-queue.process-retry1", now.Add(-4*time.Minute), "earlier", &one)
+	storeAttempt(t, client, p.ID, "queue-job-failed-transaction-queue.process-retry1", now.Add(-3*time.Minute), "orphan", &one)
+	jobs, err = telemetry.RecentJobs(ctx, p.ID, "", telemetry.NewRange("7d", now), job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]telemetry.RecentJob{}
+	for _, j := range jobs {
+		byID[j.MessageID] = j
+	}
+	if got := outcomes([]telemetry.RecentJob{byID["earlier"]}); got != "failed: failed failed" || byID["earlier"].EarlierNotFound != 0 {
+		t.Errorf("a job with an attempt two days back: %s, %d not found", got, byID["earlier"].EarlierNotFound)
+	}
+	if got := outcomes([]telemetry.RecentJob{byID["orphan"]}); got != "failed: failed" || byID["orphan"].EarlierNotFound != 1 {
+		t.Errorf("a job without attempt 0: %s, %d not found, want 1", got, byID["orphan"].EarlierNotFound)
+	}
+
+	// The list and the totals, from job_stats: 2 jobs (first attempts) and 6 attempts of the failing class
+	// in the 24 hours, all failed.
 	list, err := telemetry.Jobs(ctx, p.ID, "", "", r, "jobs")
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +255,7 @@ func TestJobOutcomesFromTheFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stats.Jobs != 2 || stats.Attempts != 4 || stats.FailedAttempts != 4 || stats.Latency == nil || stats.P95 == nil {
+	if stats.Jobs != 2 || stats.Attempts != 6 || stats.FailedAttempts != 6 || stats.Latency == nil || stats.P95 == nil {
 		t.Errorf("failing class: %+v", stats)
 	}
 	series, err := telemetry.JobSeries(ctx, p.ID, "", r, job)
@@ -244,8 +266,8 @@ func TestJobOutcomesFromTheFixtures(t *testing.T) {
 	for _, s := range series {
 		attempts += s.Attempts
 	}
-	if attempts != 4 {
-		t.Errorf("attempts in the chart: %v, want 4", attempts)
+	if attempts != 6 {
+		t.Errorf("attempts in the chart: %v, want 6", attempts)
 	}
 
 	// Another project's jobs are not there.
@@ -456,8 +478,14 @@ func TestMuteAndDeleteAMonitor(t *testing.T) {
 	as.Put(path, form("muted", "0"))
 	client.AssertDatabaseHas("monitors", map[string]any{"id": id, "muted": false})
 
+	// Deleting it queues the deletion of its check-ins (sync queue in tests); another monitor's stay.
+	other := newMonitor(t, client, p.ID, monitorSpec{slug: "sandbox:other", created: client.Now()})
+	storeCheckIns(t, client, p.ID, id, client.Now().Add(-time.Minute), "scheduler-check_in-in_progress", "scheduler-check_in-ok")
+	storeCheckIns(t, client, p.ID, other, client.Now().Add(-time.Minute), "scheduler-check_in-ok")
 	as.Delete(path)
-	client.AssertDatabaseCount("monitors", 0)
+	client.AssertDatabaseCount("monitors", 1)
+	client.AssertDatabaseMissing("check_ins", map[string]any{"monitor_id": id})
+	client.AssertDatabaseHas("check_ins", map[string]any{"monitor_id": other})
 }
 
 // The rule form saves the monitor triggers and refuses unknown ones.

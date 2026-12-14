@@ -125,8 +125,8 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 			values (now(), now(), ?, gen_random_uuid(), 'f', 'error', 'php', 't', 'c', '{}')`, p.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(ctx, `insert into client_outcomes (bucket, project_id, category, reason, quantity)
-			values (now(), ?, 'error', 'x', 1)`, p.ID); err != nil {
+		if _, err := db.Exec(ctx, `insert into client_outcomes (bucket, project_id, source, category, reason, quantity)
+			values (now(), ?, 'sdk', 'error', 'x', 1)`, p.ID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(ctx, `
