@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,7 +52,12 @@ type LogFilter struct {
 	BeforeID    string `json:"before_id"`
 	From        string `json:"from"` // a custom range, RFC 3339 (CustomRange)
 	To          string `json:"to"`
+	// Limit is the size of a page, LogPageSize when 0; at most MaxLogPage.
+	Limit int `json:"-"`
 }
+
+// MaxLogPage is the largest page of the search (the MCP server's).
+const MaxLogPage = 100
 
 // Normalize keeps the whitelisted values, and drops what is too long or not
 // well formed.
@@ -81,6 +87,7 @@ func (f LogFilter) Normalize() LogFilter {
 	if len(f.Attribute) > 200 || len(f.Value) > 2000 || f.Attribute == "" {
 		f.Attribute, f.Value = "", ""
 	}
+	f.Limit = min(max(f.Limit, 0), MaxLogPage)
 	if _, err := time.Parse(time.RFC3339Nano, f.BeforeTS); err != nil || !isUUID(f.BeforeID) {
 		f.BeforeTS, f.BeforeID = "", ""
 	}
@@ -150,8 +157,9 @@ func SearchLogs(ctx context.Context, projectID int64, f LogFilter, r Range) (Log
 		sql.WriteString(` and (ts, id) < (?::timestamptz, ?::uuid)`)
 		args = append(args, f.BeforeTS, f.BeforeID)
 	}
+	size := cmp.Or(f.Limit, LogPageSize)
 	sql.WriteString(` order by ts desc, id desc limit ?`)
-	args = append(args, LogPageSize+1)
+	args = append(args, size+1)
 
 	var rows []LogRow
 	err := readOnly(ctx, LogSearchTimeout, func(ctx context.Context) (err error) {
@@ -161,9 +169,9 @@ func SearchLogs(ctx context.Context, projectID int64, f LogFilter, r Range) (Log
 	if err != nil {
 		return LogPage{}, err
 	}
-	page := LogPage{Logs: rows, Older: len(rows) > LogPageSize}
+	page := LogPage{Logs: rows, Older: len(rows) > size}
 	if page.Older {
-		page.Logs = rows[:LogPageSize]
+		page.Logs = rows[:size]
 	}
 	return page, nil
 }

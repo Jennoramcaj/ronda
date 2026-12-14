@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/rate"
 
 	"app/models"
 )
@@ -20,17 +22,53 @@ var (
 	ErrNotMember = errors.New("the assignee is not a member of the organization")
 )
 
+// issueChangeLimit bounds how often a user changes the status or the
+// assignee of issues, in the dashboard and through API keys together: each
+// change may email people and post to webhooks (docs/security-review.md, 4D).
+var issueChangeLimit = rate.PerMinute(30)
+
+// CountIssueChange counts a change of issues by a user: past the limit, a
+// *rate.TooManyAttemptsError, and the change must not happen.
+func CountIssueChange(ctx context.Context, userID int64) error {
+	_, err := rate.Attempt(ctx, fmt.Sprintf("issue-changes:%d", userID), issueChangeLimit)
+	return err
+}
+
 var statusActions = map[models.IssueStatus]string{
 	models.Resolved:   "resolved",
 	models.Ignored:    "ignored",
 	models.Unresolved: "reopened",
 }
 
+// Actor is who changes issues: a user, in the dashboard or through one of
+// their API keys (APIKey, the key's name, with an optional Note).
+type Actor struct {
+	UserID int64
+	APIKey string
+	Note   string
+}
+
+// history is the data of the actor's line in the history, on top of data.
+func (a Actor) history(data models.HistoryData) (any, error) {
+	if a.APIKey != "" {
+		data.APIKey = &a.APIKey
+	}
+	if a.Note != "" {
+		data.Note = &a.Note
+	}
+	if data == (models.HistoryData{}) {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(data)
+	return string(encoded), err
+}
+
 // SetIssueStatus resolves, ignores or reopens issues of a project, all or
 // none: if any id is not in the project, nothing changes. Resolving sets
 // resolved_at, which ingest compares with new events; the other statuses
 // clear it. Each issue that changes gets a line in its history.
-func SetIssueStatus(ctx context.Context, project *models.Project, ids []int64, status models.IssueStatus, userID int64) error {
+func SetIssueStatus(ctx context.Context, project *models.Project, ids []int64, status models.IssueStatus, actor Actor) error {
+	userID := actor.UserID
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	return db.Transaction(ctx, func(ctx context.Context) error {
 		found, err := db.Select[issueState](ctx,
@@ -55,10 +93,14 @@ func SetIssueStatus(ctx context.Context, project *models.Project, ids []int64, s
 			return err
 		}
 		action := statusActions[status]
+		data, err := actor.history(models.HistoryData{})
+		if err != nil {
+			return err
+		}
 		_, err = db.Exec(ctx, `
-			insert into issue_history (issue_id, user_id, action, created_at)
-			select id, ?, ?, ? from issues where project_id = ? and id in (?)`,
-			userID, action, now, project.ID, db.In(changed))
+			insert into issue_history (issue_id, user_id, action, data, created_at)
+			select id, ?, ?, ?::jsonb, ? from issues where project_id = ? and id in (?)`,
+			userID, action, data, now, project.ID, db.In(changed))
 		if err != nil {
 			return err
 		}
@@ -97,7 +139,8 @@ func addActivity(ctx context.Context, issueID int64, kind string, actorID int64,
 // project, or an assignee who isn't a member, changes nothing. assigned_by
 // is who did it, or nobody once the issue has no assignee. Each issue that
 // changes gets a line in its history.
-func AssignIssues(ctx context.Context, org *models.Organization, project *models.Project, ids []int64, assigneeID *int64, userID int64) error {
+func AssignIssues(ctx context.Context, org *models.Organization, project *models.Project, ids []int64, assigneeID *int64, actor Actor) error {
+	userID := actor.UserID
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	return db.Transaction(ctx, func(ctx context.Context) error {
 		var data models.HistoryData
@@ -138,10 +181,16 @@ func AssignIssues(ctx context.Context, org *models.Organization, project *models
 		if err != nil {
 			return err
 		}
+		var history any = string(encoded)
+		if actor.APIKey != "" || actor.Note != "" {
+			if history, err = actor.history(data); err != nil {
+				return err
+			}
+		}
 		_, err = db.Exec(ctx, `
 			insert into issue_history (issue_id, user_id, action, data, created_at)
 			select id, ?, 'assigned', ?::jsonb, ? from issues where project_id = ? and id in (?)`,
-			userID, string(encoded), now, project.ID, db.In(changed))
+			userID, history, now, project.ID, db.In(changed))
 		if err != nil {
 			return err
 		}

@@ -161,15 +161,11 @@ func canMerge(r *web.Request) bool {
 	return role.AtLeast(models.Admin)
 }
 
-// changeLimit bounds how often a user changes the status or the assignee of
-// issues: each change may email people and post to webhooks
-// (docs/security-review.md, 4D).
-var changeLimit = rate.PerMinute(30)
-
-// Throttle counts a change of issues by the user: past the limit it is the
-// response to give, back to the page with a message; nil otherwise.
+// Throttle counts a change of issues by the user (actions.CountIssueChange):
+// past the limit it is the response to give, back to the page with a
+// message; nil otherwise.
 func Throttle(r *web.Request) *web.Response {
-	_, err := rate.Attempt(r, fmt.Sprintf("issue-changes:%d", models.CurrentUser(r).ID), changeLimit)
+	err := actions.CountIssueChange(r, models.CurrentUser(r).ID)
 	if _, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
 		inertia.Flash(r, "status", "Too many changes to issues: try again in a minute.")
 		return web.Back()

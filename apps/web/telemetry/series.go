@@ -98,6 +98,29 @@ func AffectedUsers(ctx context.Context, projectID int64, fingerprints []string, 
 		projectID, db.In(fingerprints), r.Start, r.End)
 }
 
+// IssueUser is how many distinct users an issue's events had since a time.
+type IssueUser struct {
+	IssueID int64 `db:"issue_id"`
+	Users   int64 `db:"users"`
+}
+
+// IssuesUsers counts the distinct users of the events of a page of issues
+// since a time, in one query: fingerprints are the issues' own and merged
+// ones, and each event counts for the issue it belongs to now.
+func IssuesUsers(ctx context.Context, projectID int64, fingerprints []string, since time.Time) (map[int64]int64, error) {
+	rows, err := db.Select[IssueUser](ctx, `
+		select `+issueOfEvent+` as issue_id,
+			count(distinct coalesce(e."user"->>'id', e."user"->>'email', e."user"->>'ip_address')) as users
+		from events e`+eventIssue+`
+		where e.project_id = ? and e.fingerprint in (?) and e.ts >= ?
+		group by 1`, projectID, db.In(fingerprints), since)
+	out := map[int64]int64{}
+	for _, r := range rows {
+		out[r.IssueID] = r.Users
+	}
+	return out, err
+}
+
 func buckets(start time.Time, step time.Duration, n int) []Point {
 	out := make([]Point, n)
 	for i := range out {

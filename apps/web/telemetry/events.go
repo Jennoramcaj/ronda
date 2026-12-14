@@ -34,6 +34,12 @@ func LatestEvent(ctx context.Context, projectID int64, fingerprints []string, in
 		append([]any{projectID, db.In(fingerprints)}, args...)...)
 }
 
+// OldestEvent is an issue's first event still kept, or db.IsNotFound.
+func OldestEvent(ctx context.Context, projectID int64, fingerprints []string) (Event, error) {
+	return db.SelectOne[Event](ctx, `select `+eventColumns+` from events
+		where project_id = ? and fingerprint in (?) order by ts asc, event_id asc limit 1`, projectID, db.In(fingerprints))
+}
+
 // eventWindow limits the events of an issue to a range, or not at all when
 // in is nil: the condition is fixed text, the bounds its arguments.
 func eventWindow(in *Range) (string, []any) {

@@ -77,7 +77,7 @@ func TestUserActionsPutTheirActivityInTheOutbox(t *testing.T) {
 
 	// An action whose transaction fails leaves no activity.
 	err := db.Transaction(client.Context(), func(ctx context.Context) error {
-		if err := actions.SetIssueStatus(ctx, &p, []int64{b}, models.Ignored, user.ID); err != nil {
+		if err := actions.SetIssueStatus(ctx, &p, []int64{b}, models.Ignored, actions.Actor{UserID: user.ID}); err != nil {
 			return err
 		}
 		return errors.New("rolled back")

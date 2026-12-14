@@ -138,6 +138,8 @@ export interface HistoryEntry {
         assignee_name?: string | null;
         merged_issue_id?: number;
         merged_title?: string;
+        api_key?: string;
+        note?: string;
     } | null;
     created_at: string;
 }

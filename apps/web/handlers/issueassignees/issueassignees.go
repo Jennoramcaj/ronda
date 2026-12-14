@@ -57,7 +57,7 @@ func Update(r *web.Request) *web.Response {
 	if res := issues.Throttle(r); res != nil {
 		return res
 	}
-	err = actions.AssignIssues(r, org, &project, ids, form.AssigneeID, models.CurrentUser(r).ID)
+	err = actions.AssignIssues(r, org, &project, ids, form.AssigneeID, actions.Actor{UserID: models.CurrentUser(r).ID})
 	switch {
 	case errors.Is(err, actions.ErrNotMember):
 		return web.Invalid("assignee_id", "Assign the issue to a member of this organization.")

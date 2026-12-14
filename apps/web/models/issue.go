@@ -54,12 +54,17 @@ type IssueHistory struct {
 }
 
 // HistoryData is the data of a line of the history: of an "assigned" one,
-// who got the issue, or nobody; of a "merged" one, the issue merged into it.
+// who got the issue, or nobody; of a "merged" one, the issue merged into it;
+// of a change through an API key, the key and the note.
 type HistoryData struct {
 	AssigneeID    *int64  `json:"assignee_id"`
 	AssigneeName  *string `json:"assignee_name"`
 	MergedIssueID *int64  `json:"merged_issue_id,omitempty"`
 	MergedTitle   *string `json:"merged_title,omitempty"`
+	// APIKey is the name of the key a change came through (the MCP server),
+	// and Note what its caller wrote about it: shown as text.
+	APIKey *string `json:"api_key,omitempty"`
+	Note   *string `json:"note,omitempty"`
 }
 
 // MergeIssues lets admins and owners merge issues: unlike triage, it can't be undone.

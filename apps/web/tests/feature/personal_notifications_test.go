@@ -116,7 +116,7 @@ func TestABulkResolutionIsOneEmailPerRecipientAndOneMessagePerChannel(t *testing
 		t.Fatal(err)
 	}
 	ids := manyIssues(t, client, p.ID, 30)
-	if err := actions.AssignIssues(client.Context(), &org, &p, ids, &y.ID, x.ID); err != nil {
+	if err := actions.AssignIssues(client.Context(), &org, &p, ids, &y.ID, actions.Actor{UserID: x.ID}); err != nil {
 		t.Fatal(err)
 	}
 	box.flush() // Y's email about the 30 assignments

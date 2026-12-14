@@ -153,7 +153,7 @@ async function copyRaw() {
 }
 
 const timeline = computed(() => {
-    const entries: { at: string; text: string }[] = [{ at: props.issue.first_seen, text: 'First seen' }];
+    const entries: { at: string; text: string; note?: string }[] = [{ at: props.issue.first_seen, text: 'First seen' }];
     if (props.issue.regressed_at) {
         entries.push({ at: props.issue.regressed_at, text: 'Regressed: a new event after it was resolved' });
     }
@@ -167,7 +167,8 @@ const timeline = computed(() => {
                       ? `${who} assigned it to ${h.data.assignee_name}`
                       : `${who} unassigned it`
                   : `${who} ${h.action === 'reopened' ? 'reopened' : `marked it ${h.action}`}`;
-        entries.push({ at: h.created_at, text });
+        const via = h.data?.api_key ? ` via API key "${h.data.api_key}"` : '';
+        entries.push({ at: h.created_at, text: text + via, note: h.data?.note });
     }
     return entries.sort((a, b) => b.at.localeCompare(a.at));
 });
@@ -412,6 +413,12 @@ const timeline = computed(() => {
                     <ol class="flex flex-col gap-2 text-sm">
                         <li v-for="(entry, i) in timeline" :key="i">
                             <p>{{ entry.text }}</p>
+                            <p
+                                v-if="entry.note"
+                                class="mt-1 border-l-2 pl-2 text-xs break-words whitespace-pre-wrap text-muted-foreground"
+                            >
+                                {{ entry.note }}
+                            </p>
                             <p class="text-xs text-muted-foreground"><RelativeTime :at="entry.at" /></p>
                         </li>
                     </ol>

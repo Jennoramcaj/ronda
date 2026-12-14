@@ -47,7 +47,7 @@ func Update(r *web.Request) *web.Response {
 	if res := issues.Throttle(r); res != nil {
 		return res
 	}
-	err = actions.SetIssueStatus(r, &project, form.IDs, form.Status, models.CurrentUser(r).ID)
+	err = actions.SetIssueStatus(r, &project, form.IDs, form.Status, actions.Actor{UserID: models.CurrentUser(r).ID})
 	if errors.Is(err, actions.ErrIssueNotInProject) {
 		return web.Abort(http.StatusNotFound)
 	}
