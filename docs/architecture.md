@@ -471,21 +471,23 @@ telemetria in hypertable TimescaleDB scritte da ingest in SQL a mano e lette da 
 | `organizations`, `organization_user` | organizzazioni; ruolo e `alerts_muted` per appartenenza |
 | `invitations`, `email_changes` | token salvati come sha256, scadenza, uso singolo |
 | `projects`, `project_keys` | piattaforma, rate limit, origini CORS, soglia N+1, `deletion_requested_at`; chiavi DSN revocabili |
-| `issues` | fingerprint univoco per progetto con le sue parti, stato, first/last seen, conteggio, prima e ultima release, assegnatario, `resolved_at`, `regressed_at` |
+| `issues` | fingerprint univoco per progetto con le sue parti, stato, first/last seen, conteggio, prima e ultima release, assegnatario e chi l'ha assegnata (`assigned_by`), `resolved_at`, `regressed_at` |
 | `issue_environments` | per issue ed environment: first/last seen e conteggio |
 | `issue_aliases` | fingerprint delle issue unite → issue che le ha assorbite, con parti e titolo |
-| `issue_activity`, `monitor_activity` | outbox degli alert, consumate dal worker |
+| `issue_activity`, `monitor_activity` | outbox degli alert, consumate dal worker: issue nuove e regressioni da ingest, assegnazioni e cambi di stato dagli utenti (con `actor_id` e `data`) |
 | `issue_history` | azioni degli utenti: risolta, ignorata, riaperta, assegnata, unita (`data` in `jsonb`) |
 | `monitors` | monitor dello scheduler: configurazione dall'SDK, stato dal worker |
 | `span_groups` | (project_id, group_hash) → op, descrizione normalizzata, first_seen |
-| `alert_channels`, `alert_rules`, `alert_rule_channel`, `alert_deliveries` | canali per organizzazione, regole per progetto, coda e registro delle consegne |
+| `alert_channels`, `alert_rules`, `alert_rule_channel`, `alert_deliveries` | canali dell'organizzazione o di un progetto (`project_id`), regole per progetto (quella di un webhook di progetto legata al suo canale), coda e registro delle consegne, verso un canale o un utente (`user_id`) |
+| `notification_settings` | per utente, le mail personali (assegnazione, cambio di stato) attive o no; senza riga, attive |
 | `instance_settings` | una riga: retention dell'istanza, chi l'ha cambiata e quando |
 | `sessions`, `cache`, `jobs`, … | tabelle del framework |
 
 `issues`, `issue_environments`, `issue_activity`, `monitors` (configurazione e ultimo check-in) e
 `span_groups` sono tabelle normali ma le scrive ingest, con permessi per colonna; `web` cambia stato,
 `resolved_at`, assegnatario delle issue, `muted` dei monitor e unisce le issue. `issue_history` non va
-confusa con `issue_activity`: la prima è la cronologia delle azioni degli utenti, la seconda l'outbox.
+confusa con `issue_activity`: la prima è la cronologia delle azioni degli utenti, la seconda l'outbox, in
+cui `web` scrive solo le attività degli utenti (assegnazioni e cambi di stato).
 
 ### Telemetria (hypertable, chunk giornalieri)
 
@@ -611,7 +613,8 @@ impostazioni.
 
 - **Gerarchia:** istanza → organizzazioni → progetti → chiavi DSN. Ogni query sulla telemetria filtra per
   `project_id`, e ogni progetto appartiene a una sola organizzazione.
-- **Impostazioni per progetto:** nome, piattaforma (Laravel, JavaScript, React Native, altro), rate limit
+- **Impostazioni per progetto:** nome, piattaforma (Laravel, JavaScript, React Native, altro: per React
+  Native solo l'etichetta e lo snippet di configurazione, nessun supporto dedicato), rate limit
   per categoria, origini CORS consentite, soglia N+1, chiavi DSN.
 - **Viste:** le schede di un progetto compaiono quando il progetto riceve quei dati, non in base alla
   piattaforma dichiarata.
@@ -637,8 +640,8 @@ impostazioni.
 | Ruolo  | Può |
 |--------|-----|
 | owner  | Tutto: rinomina l'organizzazione, gestisce owner, admin e member, progetti e chiavi |
-| admin  | Progetti, chiavi e impostazioni dei progetti, canali e regole di alert, mute e cancellazione dei monitor, unione delle issue; invita e rimuove i member (non owner né admin) |
-| member | Legge organizzazione, progetti e DSN; cambia stato e assegnatario delle issue |
+| admin  | Progetti, chiavi e impostazioni dei progetti, canali e regole di alert, webhook dei progetti, mute e cancellazione dei monitor, unione delle issue; invita e rimuove i member (non owner né admin) e ne rigenera gli inviti |
+| member | Legge organizzazione, progetti, DSN e webhook dei progetti; cambia stato e assegnatario delle issue |
 
 Un'organizzazione ha sempre almeno un owner: l'ultimo owner non può uscire, essere rimosso o retrocesso.
 Il controllo blocca le righe degli owner (`FOR UPDATE`), così due operazioni concorrenti non lasciano
@@ -646,10 +649,21 @@ l'organizzazione senza owner.
 
 ### Inviti
 
+- Un invito è sempre per un'email: si entra solo con quell'indirizzo (da loggati con la stessa email, o
+  creando l'account con quell'email).
 - Token casuale di 32 byte (`crypto/rand`), salvato come sha256 in `invitations.token_hash` (unico): il
-  database non contiene mai un link valido. Scadenza 72 ore, uso singolo, revocabile.
+  database non contiene mai un link valido. Uso singolo, revocabile.
+- **Scadenza** scelta alla creazione: 1, 3, 7 o 14 giorni, default 7 (`expires_at`). Resta quella: un
+  invito scaduto sparisce da quelli in attesa e se ne manda uno nuovo.
 - Il link si mostra una sola volta in UI, a chi crea l'invito, e parte via mail in coda. Nessun URL
   firmato: il token è già il segreto.
+- Per un invito in attesa, **"Resend email"** e **"Copy link"**. Del token si salva solo l'hash, quindi
+  nessuno dei due può riusare il link di prima: entrambi generano un token nuovo, che sostituisce l'hash e
+  invalida il link precedente. "Resend email" lo manda all'indirizzo dell'invito; "Copy link" lo mostra una
+  volta in un dialog. Insieme hanno un rate limit per utente (10 l'ora), e seguono le regole dei ruoli:
+  un admin rigenera solo inviti da member.
+- La mail d'invito dice chi invita, l'organizzazione, il ruolo, la scadenza e che si entra con
+  quell'email.
 - Chi ha già un account accetta solo da loggato con la stessa email dell'invito. Chi non ce l'ha crea
   l'account dal link, con l'email dell'invito, che non risulta verificata: chi ha mandato l'invito ha lo
   stesso link. Rimuovere o retrocedere un membro revoca gli inviti che il suo ruolo non può più mandare.
@@ -695,7 +709,7 @@ Ogni nuova tabella di telemetria va aggiunta a questo job.
 - **Rate limit** (contano solo i fallimenti): login per email+IP (5 al minuto) e per email su qualunque
   IP (20 l'ora), sfida 2FA per utente+IP (5 al minuto) e per utente su qualunque IP (20 l'ora), reset
   della password e accettazione degli inviti per IP; cambi email 3 l'ora per utente; notifiche di prova
-  5 al minuto per utente. Il limite per utente su qualunque IP impedisce di provare tutti i codici TOTP
+  5 al minuto per utente; reinvii e rigenerazioni dei link d'invito 10 l'ora per utente. Il limite per utente su qualunque IP impedisce di provare tutti i codici TOTP
   da molti indirizzi; il prezzo è che chi conosce un'email può bloccarne i login per un'ora.
 - **Cambio email:** richiede la password confermata. Un link di verifica va al nuovo indirizzo (token di
   32 byte salvato come sha256 in `email_changes`, scadenza 60 minuti, uso singolo, si apre da loggati come
@@ -725,6 +739,26 @@ grafico sta in un pannello con etichetta, valore principale e legenda con i tota
 bucket (inizio – fine) e il valore di ogni serie. Environment e periodo (1h, 6h, 24h, 7d, 30d; default
 24h) sono condivisi tra le schede e stanno nella query string.
 
+**Periodo personalizzato.** `from` e `to` (ISO 8601, UTC) nella query string prendono il posto del preset
+quando ci sono; `period` resta, ed è il preset a cui torna "Reset".
+- Durata minima 5 minuti; `to` non oltre adesso; `from` non più vecchio della retention del dato che la
+  vista mostra (gli aggregati orari per le viste di performance, job, comandi e release; gli eventi per le
+  issue; i log per Logs; i 30 giorni di `client_outcomes` per Usage). Un valore non valido, o fuori da
+  questi limiti, fa tornare al preset senza errore, come ogni filtro fuori whitelist.
+- `Range` resta l'unico che sceglie le sorgenti, ora in base alla durata e all'età: fino a 6 ore gli
+  aggregati al minuto, se `from` è dentro la loro retention, con i limiti arrotondati al minuto; oltre, i
+  limiti si arrotondano all'ora e i totali leggono gli orari, più i giornalieri per i giorni interi di un
+  intervallo oltre le 24 ore (le ore ai due capi dagli orari). Il bucket dei grafici segue la durata come
+  per i preset (1 minuto fino a un'ora, poi 5 e 15 minuti, 1 ora fino a 7 giorni, 6 ore oltre), mai sotto
+  la sorgente scelta. Le query ricevono i limiti come parametri, mai interpolati.
+- Trascinare su un grafico temporale seleziona un intervallo orizzontale (il `brush` di ECharts in
+  modalità `lineX`, sempre attivo): al rilascio la pagina si ricarica con `from`/`to`, con gli altri
+  filtri. Il `brush` lascia il grafico com'è mentre si seleziona; `dataZoom` lo zoomerebbe sul client con
+  i bucket del periodo vecchio, e il server ricalcola comunque sorgenti e bucket. Un solo componente del
+  selettore di periodo (preset, intervallo personalizzato come testo, "Reset") in tutte le viste che
+  hanno un periodo; nel dettaglio di una issue anche gli eventi navigabili e gli utenti colpiti stanno
+  nell'intervallo, e in Logs l'istogramma filtra l'elenco.
+
 ### Lettura della telemetria
 
 Il package `apps/web/telemetry` è l'unico che legge la telemetria. SQL scritto a mano, parametri sempre
@@ -744,10 +778,20 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
   periodo su `last_seen` e ricerca su title e culprit (`ILIKE`, con `%`, `_` e `\` escapati).
   Ordinamento per `last_seen` (default), `first_seen` o `times_seen`, con paginazione keyset su
   `(colonna, id)`. Si aggiorna con un polling ogni 15 secondi, fermo quando la scheda non è visibile.
-- **Azioni:** risolvi, ignora, riapri e assegna, anche su più issue in una richiesta, che tocca solo le
-  issue del progetto dell'URL. Le fa anche un member; l'assegnatario deve essere membro
-  dell'organizzazione. Ogni azione scrive `issue_history`; risolvere imposta `resolved_at`, riaprire o
-  ignorare lo azzera.
+- **Azioni:** risolvi, ignora, riapri e assegna, anche su più issue in una richiesta (al massimo 100),
+  che tocca solo le issue del progetto dell'URL: un id di fuori non cambia niente. Le fa anche un member;
+  l'assegnatario deve essere membro dell'organizzazione. Ogni azione scrive `issue_history`; risolvere
+  imposta `resolved_at`, riaprire o ignorare lo azzera.
+- **Assegnazione:** `issues.assignee_id` e `issues.assigned_by` (chi l'ha assegnata; si azzera quando la
+  issue torna senza assegnatario). La lista mostra l'assegnatario e filtra per "assigned to me",
+  "unassigned" o un membro (`assignee` nella query string: `me`, `none` o un id, da whitelist: un valore
+  che non è un membro torna a "tutti"). Chi esce dall'organizzazione perde le sue assegnazioni, e le
+  issue che aveva assegnato perdono `assigned_by`.
+- **Attività degli utenti nell'outbox:** un'assegnazione e un cambio di stato manuale scrivono, nella
+  stessa transazione dell'azione, una riga di `issue_activity` per issue che cambia davvero: `assigned`
+  (con `actor_id` e in `data` l'assegnatario precedente e il nuovo) o `resolved`, `ignored`, `reopened`
+  (con `actor_id` e lo stato precedente). Un'azione che non cambia nulla non scrive niente; una che
+  fallisce non lascia attività. Le consegna lo stesso tick `alerts.outbox` (vedi [Alert](#alert)).
 - **Dettaglio:** sparkline, grafici e utenti colpiti sono deferred props; sparkline e grafici leggono
   `issue_counts_1m`/`_1h` con `Range`, gli utenti colpiti contano gli `events`. Eventi di una issue:
   ultimo, primo, precedente e successivo in keyset su `(ts, event_id)`; un `event_id` nell'URL deve
@@ -907,7 +951,7 @@ del framework (mail in coda, `jobs.DeleteProject`, `monitors.delete_check_ins`) 
 
   | Tick | Ogni | Fa |
   |---|---|---|
-  | `alerts.outbox` | 10 s | outbox delle issue e dei monitor → consegne, al massimo 1.000 righe per tick |
+  | `alerts.outbox` | 10 s | outbox delle issue (comprese le attività degli utenti) e dei monitor → consegne ai canali e mail personali, al massimo 1.000 righe per tick |
   | `alerts.deliver` | 10 s | invia le consegne dovute, al massimo 25 per tick e 60 s in tutto |
   | `alerts.prune` | 1 h | cancella le consegne più vecchie di 30 giorni |
   | `monitors.evaluate` | 30 s | stati dei monitor e outbox `monitor_activity` |
@@ -939,7 +983,7 @@ cancellando e non deve aspettare.
 
 ### Alert
 
-- **Canali, per organizzazione** (`alert_channels`, configurazione in `crypt.Encrypted`):
+- **Canali dell'organizzazione** (`alert_channels`, configurazione in `crypt.Encrypted`):
   - `email`: destinatari per **ruolo** (owner, admin, member), mai indirizzi liberi, risolti al momento
     dell'invio ed esclusi i membri che hanno silenziato l'organizzazione (`organization_user.alerts_muted`).
     Un messaggio per destinatario.
@@ -950,6 +994,18 @@ cancellando e non deve aspettare.
 - **Regole, per progetto** (`alert_rules` + `alert_rule_channel`): trigger (`new`, `regressed`,
   `monitor_missed`, `monitor_failed`, `monitor_recovered`, da una whitelist), environment (vuoto = tutti;
   per i monitor, il loro environment), canali dell'organizzazione del progetto, abilitata o no.
+- **Webhook di progetto:** un canale con `alert_channels.project_id` appartiene a quel progetto (null =
+  organizzazione). Si configura da *Impostazioni progetto → Notifications*: formato (Discord di default,
+  poi Slack e `generic`), URL, eventi. **"New issue" è sempre attivo** e il server lo rimette anche in una
+  richiesta costruita a mano; facoltativi la regressione, l'assegnazione (`assigned`) e il cambio di stato
+  (`status_changed`: risolta, ignorata, riaperta). Sotto c'è una regola legata al canale
+  (`alert_rules.channel_id`), creata, cambiata e cancellata con lui, che la scheda Alerts non mostra.
+  Admin e owner li gestiscono, i member li vedono con le ultime consegne (stato ed errore, che è una
+  classe). Un canale di progetto non compare tra quelli dell'organizzazione e nessuna regola di un altro
+  progetto può usarlo (validazione sul server, e il join dell'outbox lo esclude). Consegna, retry,
+  protezione SSRF, cifratura dell'URL, segreto del `generic` mostrato una volta e neutralizzazione dei
+  testi sono quelli dei canali di organizzazione. I canali e le regole di organizzazione restano come
+  sono: i trigger `assigned` e `status_changed` esistono solo per i webhook di progetto.
 - **Default:** creando un'organizzazione nasce il canale "Owners and admins" (email, owner+admin);
   creando un progetto nasce la regola "New issues and regressions" con tutti i trigger verso il primo
   canale email dell'organizzazione, se esiste.
@@ -966,9 +1022,27 @@ cancellando e non deve aspettare.
   - Una consegna email a più destinatari che fallisce a metà riparte da capo al retry: chi l'aveva già
     ricevuta la riceve due volte. È accettato in cambio della semplicità.
 - **Raggruppamento:** le attività prese nello stesso tick per lo stesso canale e progetto diventano
-  **una** consegna, separate tra issue e monitor. Fino a 3 issue il messaggio le elenca; oltre è un
-  riepilogo con le prime 10.
-- **Notifica di prova:** "Send test notification" crea una consegna marcata `test` e la invia subito.
+  **una** consegna, separate tra issue (nuove e regressioni), attività degli utenti e monitor. Fino a 3
+  issue il messaggio le elenca; oltre è un riepilogo con le prime 10. Un'azione di gruppo scrive
+  un'attività per issue, ma diventa un solo messaggio per canale e per destinatario.
+- **Messaggi delle attività degli utenti:** "<attore> assigned <issue> to <assegnatario>", "<attore>
+  resolved / ignored / reopened <issue>", con il link alla issue. Nomi degli utenti e titoli passano dalla
+  stessa neutralizzazione dei titoli dell'SDK.
+- **Mail personali:** non passano da un canale, sono notifiche a un utente: `alert_deliveries.user_id` al
+  posto di `channel_id` (al massimo uno dei due: il canale si azzera anche quando lo si cancella), così
+  coda, retry e registro restano gli stessi.
+  - Assegnazione → all'assegnatario, tranne quando si è assegnato da solo.
+  - Cambio di stato → all'assegnatario e ad `assigned_by`, **escluso chi ha fatto l'azione**, senza
+    doppioni.
+  - Solo a membri attuali dell'organizzazione, con la preferenza attiva e l'organizzazione non
+    silenziata: controllato quando l'outbox crea la consegna e di nuovo all'invio (chi nel frattempo è
+    uscito o ha spento la preferenza non la riceve: la consegna fallisce senza retry).
+  - Preferenze personali per tipo (`assigned`, `status_changed`), attive di default, in
+    *Impostazioni personali → Notifications* con il silenziamento per organizzazione.
+  - Le attività dello stesso tick per lo stesso destinatario e progetto diventano una mail; oltre 3 issue,
+    un riepilogo.
+- **Notifica di prova:** "Send test notification" crea una consegna marcata `test` e la invia subito,
+  per i canali dell'organizzazione e per i webhook di progetto.
 - **Contenuto:** organizzazione, progetto, environment, titolo, culprit (o monitor, stato, ultimo
   check-in e prossima esecuzione attesa), numero di eventi, link su `APP_URL`. Titolo, culprit e slug
   vengono dall'SDK, cioè da input ostile:
@@ -996,7 +1070,9 @@ cancellando e non deve aspettare.
   `localhost`/`127.0.0.1`/`::1`, salvo `MAIL_ALLOW_PLAINTEXT=true`: altrimenti l'avvio fallisce.
 - Con `APP_ENV=production` e mailer `log`, l'avvio scrive un avviso: i link di reset e d'invito
   finirebbero nei log.
-- Le mail (reset, invito, verifica e notifica del cambio email, alert) hanno un layout comune
+- Le mail personali (assegnazione, cambio di stato) hanno nell'oggetto solo il progetto e cosa è
+  cambiato, mai il titolo dell'SDK; nel testo progetto, issue, attore, cambiamento e link alla issue.
+- Le mail (reset, invito, verifica e notifica del cambio email, alert, notifiche personali) hanno un layout comune
   (`mails.base` sopra `mail::layout`) e testi in inglese; il testo semplice lo genera il framework dalla
   stessa vista.
 
@@ -1251,7 +1327,9 @@ verificano, in ordine, i gate delle fasi 1, 2 e 3 (dettagli in `docs/gates.md`):
 
 Le fasi in sintesi: 0 fixture reali degli SDK; 1 errori, issue, account, organizzazioni, alert e deploy;
 2 transaction e span, aggregati, viste di performance e trace; 3 job, comandi, scheduler e log; 4 debito
-tecnico (4A), release health, unione delle issue e area admin (4B), preparazione al primo deploy (4C).
+tecnico (4A), release health, unione delle issue e area admin (4B), preparazione al primo deploy (4C),
+poi, prima del deploy, Laravel Go 0.3.0, inviti con scadenza e link rigenerabile, assegnazione con
+notifiche, webhook di progetto e periodo personalizzato dai grafici (4D).
 
 ## Struttura del repository
 
@@ -1351,3 +1429,9 @@ percorso critico (ingestion) è Go puro.
 | Retention di istanza nell'area admin, niente retention per progetto | 4B |
 | Progetto personale in un repo privato, senza licenza | 4C |
 | Catena di migrazioni riscritta prima del primo deploy; poi solo additive | 4C |
+| Inviti con scadenza scelta; "Resend email" e "Copy link" rigenerano il token | 4D |
+| Attività degli utenti (assegnazione, stato) nell'outbox, nella transazione dell'azione | 4D |
+| Webhook di progetto con una regola legata al canale; "new issue" sempre attivo | 4D |
+| Mail personali come consegne a un utente, non come canale; preferenze per tipo | 4D |
+| Periodo personalizzato `from`/`to`, scelto trascinando (`brush`); `Range` sceglie per durata ed età | 4D |
+| Nessun supporto dedicato a React Native: via la sandbox Expo, resta l'etichetta | 4D |
