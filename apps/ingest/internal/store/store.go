@@ -127,9 +127,23 @@ func (s *Store) Keys(ctx context.Context) (map[string]Project, error) {
 	return keys, rows.Err()
 }
 
-// Row is one event ready to be written.
+// LateAfter is how old a row's timestamp may be, against the time it arrived,
+// before ingest stores it at the time it arrived. It must not exceed the
+// compress_after of any hypertable ingest writes: a chunk is compressed only
+// when all of it is older than compress_after, so rows within LateAfter always
+// land in an uncompressed chunk. In a compressed one every insert decompresses
+// batches to check the unique index (~1,000 rows/s instead of ~45,000), and a
+// public DSN key could stall the shared writer for every project
+// (docs/architecture.md, "Sicurezza"). TestIntegrationLateAfterFitsCompression
+// fails when the chunk interval or compress_after of events change.
+const LateAfter = 24 * time.Hour
+
+// Row is one event ready to be written. OccurredAt is the event's own
+// timestamp when TS was moved to the arrival (LateAfter): regressions
+// compare it, not TS, with resolved_at. It is not a column of events.
 type Row struct {
 	TS, ReceivedAt   time.Time
+	OccurredAt       time.Time
 	ProjectID        int64
 	EventID          [16]byte
 	Fingerprint      string
@@ -154,7 +168,7 @@ type Result struct {
 	Inserted, NewIssues, Regressed int64
 }
 
-var stagingColumns = []string{"ts", "received_at", "project_id", "event_id", "fingerprint", "fingerprint_parts",
+var stagingColumns = []string{"ts", "occurred_at", "received_at", "project_id", "event_id", "fingerprint", "fingerprint_parts",
 	"level", "platform", "environment", "release", "title", "culprit", "user", "tags", "payload"}
 
 // Write stores a batch in one transaction (docs/architecture.md,
@@ -179,7 +193,7 @@ func (s *Store) Write(ctx context.Context, rows []Row, outcomes map[OutcomeKey]i
 func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error {
 	_, err := tx.Exec(ctx, `
 		create temp table staging (
-			ts timestamptz, received_at timestamptz, project_id bigint, event_id uuid, fingerprint char(32),
+			ts timestamptz, occurred_at timestamptz, received_at timestamptz, project_id bigint, event_id uuid, fingerprint char(32),
 			fingerprint_parts jsonb, level text, platform text, environment text, release text, title text,
 			culprit text, "user" jsonb, tags jsonb, payload jsonb, inserted boolean not null default false
 		) on commit drop`)
@@ -187,7 +201,8 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		return err
 	}
 
-	// A retried envelope may repeat an event inside the same batch.
+	// A retried envelope may repeat an event inside the same batch. OccurredAt,
+	// because a late event's TS is the arrival of each copy.
 	type key struct {
 		project int64
 		id      [16]byte
@@ -195,19 +210,35 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 	}
 	seen := make(map[key]bool, len(rows))
 	src := make([][]any, 0, len(rows))
+	oldest := time.Now()
 	for _, r := range rows {
-		k := key{r.ProjectID, r.EventID, r.TS}
+		k := key{r.ProjectID, r.EventID, r.OccurredAt}
 		if seen[k] {
 			continue
 		}
 		seen[k] = true
+		if r.ReceivedAt.Before(oldest) {
+			oldest = r.ReceivedAt
+		}
 		parts, _ := json.Marshal(r.FingerprintParts)
 		tags, _ := json.Marshal(r.Tags)
-		src = append(src, []any{r.TS, r.ReceivedAt, r.ProjectID, r.EventID, r.Fingerprint, json.RawMessage(parts),
+		src = append(src, []any{r.TS, r.OccurredAt, r.ReceivedAt, r.ProjectID, r.EventID, r.Fingerprint, json.RawMessage(parts),
 			r.Level, r.Platform, nullable(r.Environment), nullable(r.Release), r.Title, r.Culprit,
 			nullableJSON(r.User), json.RawMessage(tags), json.RawMessage(r.Payload)})
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"staging"}, stagingColumns, pgx.CopyFromRows(src)); err != nil {
+		return err
+	}
+
+	// A row stored at its arrival (late, or without a usable timestamp) has a
+	// new ts on every retry, so the unique index cannot see a second copy: look
+	// for it among the events of the last LateAfter. The bound is a constant,
+	// so the probe skips compressed chunks; a retry more than LateAfter after
+	// the first copy is stored again.
+	if _, err := tx.Exec(ctx, `
+		delete from staging s using events e
+		where s.ts = s.received_at and e.ts >= $1
+		  and e.project_id = s.project_id and e.event_id = s.event_id`, oldest.Add(-LateAfter)); err != nil {
 		return err
 	}
 
@@ -231,11 +262,12 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 	}
 
 	// Regressions first: the upsert below must not see them as resolved. An
-	// event older than the resolution, arriving late, leaves the issue resolved.
+	// event that occurred before the resolution, arriving late, leaves the issue
+	// resolved: occurred_at, because ts of an old event is its arrival.
 	tag, err = tx.Exec(ctx, `
 		with regressed as (
 			update issues i set status = 'unresolved', resolved_at = null, regressed_at = now(), updated_at = now()
-			from (select project_id, fingerprint, max(ts) as ts from staging where inserted group by project_id, fingerprint) g
+			from (select project_id, fingerprint, max(occurred_at) as ts from staging where inserted group by project_id, fingerprint) g
 			where i.project_id = g.project_id and i.fingerprint = g.fingerprint and i.status = 'resolved'
 			  and (i.resolved_at is null or g.ts > i.resolved_at)
 			returning i.id, i.project_id, i.fingerprint

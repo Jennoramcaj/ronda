@@ -76,11 +76,18 @@ const navigation = computed(() => {
     ].map((item) => ({ ...item, href: item.id && item.id !== current ? eventUrl(item.id) : undefined }));
 });
 
+// Occurred and received apart by more than a minute: a late event, whose ts is its arrival.
+const late = computed(
+    () =>
+        !!props.event &&
+        Math.abs(new Date(props.event.received_at).getTime() - new Date(props.event.occurred_at).getTime()) > 60_000,
+);
+
 function offset(timestamp: string | null): string {
     if (!timestamp || !props.event) {
         return '';
     }
-    const seconds = (new Date(timestamp).getTime() - new Date(props.event.ts).getTime()) / 1000;
+    const seconds = (new Date(timestamp).getTime() - new Date(props.event.occurred_at).getTime()) / 1000;
     return `${seconds >= 0 ? '+' : ''}${seconds.toFixed(Math.abs(seconds) < 10 ? 2 : 0)}s`;
 }
 
@@ -206,7 +213,11 @@ const timeline = computed(() => {
         <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="text-sm">
                 Event <span class="font-mono">{{ event.event_id }}</span> ·
-                <time :datetime="event.ts">{{ absolute(event.ts) }}</time>
+                <template v-if="late">
+                    occurred at <time :datetime="event.occurred_at">{{ absolute(event.occurred_at) }}</time> · received
+                    at <time :datetime="event.received_at">{{ absolute(event.received_at) }}</time>
+                </template>
+                <time v-else :datetime="event.occurred_at">{{ absolute(event.occurred_at) }}</time>
                 <template v-if="event.environment"> · {{ event.environment }}</template>
                 <template v-if="event.release"> · <span class="font-mono">{{ event.release }}</span></template>
                 <template v-if="event.sdk"> · {{ event.sdk }}</template>

@@ -158,10 +158,11 @@ nella stessa transazione in cui li scrive:
      `(project_id, event_id, ts)`, così i retry degli SDK non duplicano;
    - upsert di `issues` per `(project_id, fingerprint)`, contando solo le righe inserite davvero
      (`times_seen`, `last_seen`, `last_release`), che restituisce `id` e `fingerprint` di ogni issue;
-   - regressione: una issue `resolved` torna `unresolved` solo se il batch ha un suo evento con `ts`
-     successivo a `issues.resolved_at` (impostato da `web` quando la risolve); un evento più vecchio,
-     arrivato in ritardo, la lascia risolta. La regressione azzera `resolved_at` e imposta
-     `regressed_at`;
+   - regressione: una issue `resolved` torna `unresolved` solo se il batch ha un suo evento avvenuto
+     dopo `issues.resolved_at` (impostato da `web` quando la risolve); un evento più vecchio, arrivato
+     in ritardo, la lascia risolta. Il confronto usa il timestamp originale dell'evento, non `ts`, che
+     per un evento di più di 24 ore prima è la ricezione (vedi **Timestamp**). La regressione azzera
+     `resolved_at` e imposta `regressed_at`;
    - upsert di `issue_environments` per `(issue_id, environment)`, sulle sole righe inserite davvero:
      `first_seen`, `last_seen`, `times_seen` per environment. Environment assente = stringa vuota,
      mostrata come "(none)";
@@ -176,8 +177,18 @@ nella stessa transazione in cui li scrive:
 Il worker consuma `issue_activity` con `SELECT … FOR UPDATE SKIP LOCKED` e ne ricava le consegne
 degli alert (vedi [Alert](#alert-1c-1)), e fa la manutenzione.
 
-**Timestamp.** `ts` è il timestamp dell'evento. Se è più vecchio della retention o più di 1 minuto nel
-futuro, si usa l'orario di ricezione. `received_at` si salva sempre.
+**Timestamp.** `ts` è il timestamp dell'evento. Se manca, è più vecchio di **24 ore** rispetto alla
+ricezione o più di 1 minuto nel futuro, si usa l'orario di ricezione; l'originale resta nel `payload`, e
+il dettaglio dell'evento mostra "occurred at" (dal payload) e "received at" quando differiscono di più
+di un minuto. `received_at` si salva sempre. Le 24 ore sono un vincolo, non una scelta di prodotto: i
+chunk di `events` sono giornalieri e si comprimono quando sono interamente più vecchi di un giorno, quindi
+una riga entro 24 ore cade sempre in un chunk non compresso (vedi [Sicurezza](#sicurezza)).
+`store.LateAfter` lo dice nel codice, e `TestIntegrationLateAfterFitsCompression` fallisce se intervallo
+dei chunk o `compress_after` cambiano senza rivedere la soglia. Un evento spostato alla ricezione ha un
+`ts` nuovo a ogni retry, e l'indice unico non lo riconosce più: prima dell'insert si cercano le sue copie
+tra gli eventi delle ultime 24 ore (limite costante, così i chunk compressi restano fuori), e un retry
+arrivato più di 24 ore dopo la prima copia si salva di nuovo. I `client_report` vanno sempre nel bucket
+del minuto di ricezione, qualunque timestamp portino.
 
 **Chiavi DSN.** L'ingestion tiene le chiavi in una cache in memoria ricaricata ogni 30 secondi
 (configurabile): una chiave revocata smette di funzionare entro quell'intervallo.
@@ -506,6 +517,14 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   e filtri in ingresso per i progetti browser.
 - Richieste in decodifica contemporanee limitate (default 32, oltre → `503`): ogni richiesta può tenere
   in memoria fino a 10 MB di body e gli eventi decodificati.
+- **Nessuna riga in un chunk compresso.** In un chunk compresso ogni inserimento controlla l'indice unico
+  decomprimendo i batch con cui potrebbe confliggere: con timestamp sparsi sul giorno, come li manderebbe
+  un attaccante, ogni riga decomprime un batch di 1.000. Con la chiave DSN di un progetto (pubblica in un
+  bundle browser) si satura il writer condiviso e si fanno rispondere `503` a tutti i progetti. Per questo
+  un evento più vecchio di 24 ore si salva alla ricezione (vedi **Timestamp** in
+  [Elaborazione nell'ingestion](#elaborazione-nellingestion)): `TestIntegrationLateEventsKeepTheThroughput`
+  manda eventi di due giorni prima, uno per batch compresso, e li vuole veloci almeno la metà di quelli
+  recenti (misurati: ~14.000/s contro ~40.000 senza la regola, ~32.000 contro ~34.000 con la regola).
 
 ### Dashboard
 - Pensata per stare dietro una rete privata (nel deploy di riferimento, solo Tailscale), ma sicura

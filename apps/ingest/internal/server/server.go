@@ -393,8 +393,14 @@ func (s *Server) row(payload []byte, headerEventID string, projectID int64, rece
 	if e.ID == [16]byte{} {
 		rand.Read(e.ID[:])
 	}
+	ts := s.eventTime(e.Timestamp, received)
+	occurred := ts
+	if !e.Timestamp.IsZero() && !e.Timestamp.After(received.Add(time.Minute)) {
+		occurred = e.Timestamp
+	}
 	return store.Row{
-		TS:               s.eventTime(e.Timestamp, received),
+		TS:               ts,
+		OccurredAt:       occurred,
 		ReceivedAt:       received,
 		ProjectID:        projectID,
 		EventID:          e.ID,
@@ -413,9 +419,11 @@ func (s *Server) row(payload []byte, headerEventID string, projectID int64, rece
 }
 
 // eventTime is the event's own timestamp unless it is missing, older than
-// the retention or more than a minute in the future.
+// store.LateAfter (or the retention) or more than a minute in the future. The
+// original stays in the payload.
 func (s *Server) eventTime(ts, received time.Time) time.Time {
-	if ts.IsZero() || ts.Before(received.Add(-s.cfg.EventsRetention)) || ts.After(received.Add(time.Minute)) {
+	oldest := received.Add(-min(store.LateAfter, s.cfg.EventsRetention))
+	if ts.IsZero() || ts.Before(oldest) || ts.After(received.Add(time.Minute)) {
 		return received
 	}
 	return ts
