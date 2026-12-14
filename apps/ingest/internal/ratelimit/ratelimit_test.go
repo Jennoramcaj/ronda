@@ -63,3 +63,46 @@ func TestAllowNTakesAllOrNothing(t *testing.T) {
 		t.Fatal("more than the bucket holds passed")
 	}
 }
+
+// A flood of new keys filling the limiter evicts its own keys: a key out of
+// tokens stays limited. The old pruning cleared every bucket at once.
+func TestALimitedKeyStaysLimitedUnderAFloodOfKeys(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := New(100)
+	l.now = func() time.Time { return now }
+	for range 60 {
+		l.Allow("limited", 60)
+	}
+	if ok, _ := l.Allow("limited", 60); ok {
+		t.Fatal("the 61st request passed")
+	}
+	for i := range 10 * 100 { // the cap, ten times over, with new keys, within a millisecond
+		now = now.Add(time.Microsecond)
+		l.Allow("flood-"+strconv.Itoa(i), 60)
+		if l.Len() > 100 {
+			t.Fatalf("%d buckets", l.Len())
+		}
+	}
+	if ok, _ := l.Allow("limited", 60); ok {
+		t.Error("the limited key passed after the flood")
+	}
+}
+
+// With every bucket out of tokens, a new key evicts the one that refills first.
+func TestEvictionPicksTheBucketClosestToFull(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := New(2)
+	l.now = func() time.Time { return now }
+	l.AllowN("slow", 60, 60)    // empty, full in a minute
+	l.AllowN("quick", 600, 600) // empty, full in a minute too, but...
+	now = now.Add(30 * time.Second)
+	l.Allow("slow", 60)   // half full: full again in 31 s
+	l.Allow("quick", 600) // half full: full again in 30.1 s
+	l.Allow("new", 60)
+	if _, ok := l.buckets["quick"]; ok {
+		t.Error("the bucket closest to full is still there")
+	}
+	if _, ok := l.buckets["slow"]; !ok {
+		t.Error("the bucket further from full was evicted")
+	}
+}

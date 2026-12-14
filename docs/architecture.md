@@ -1063,7 +1063,10 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   per transaction.
 - Rate limit per progetto e per categoria, e per IP sulle richieste dei browser (token bucket in
   memoria, vedi [Trace della 2C](#trace-e-correzioni-2c)); origini CORS consentite e filtri in ingresso
-  per i progetti browser.
+  per i progetti browser. I bucket in memoria hanno un tetto (`RONDA_RATE_LIMIT_KEYS`): quando è pieno
+  si tolgono quelli già ricaricati e poi quello più vicino a ricaricarsi, che è il meno informativo
+  (4A). Un'ondata di chiavi nuove toglie quindi le proprie, mai una chiave senza gettoni: prima il
+  limiter le azzerava tutte, e un'ondata bastava ad aggirare i limiti.
 - Richieste in decodifica contemporanee limitate (default 32, oltre → `503`): ogni richiesta può tenere
   in memoria fino a 10 MB di body e gli eventi decodificati.
 - Check-in e log (3A): slug fino a 128 caratteri senza caratteri di controllo, crontab fino a 100
