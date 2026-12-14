@@ -75,6 +75,17 @@ func TestMergeIssues(t *testing.T) {
 	if merged := page.Prop[[]telemetry.MergedFingerprint]("merged"); len(merged) != 2 {
 		t.Errorf("merged fingerprints on A's page: %+v", merged)
 	}
+	// An issue reborn with C's fingerprint (an ingest batch racing the merge) merges into A again.
+	reborn, err := db.SelectOne[int64](client.Context(), `insert into issues (project_id, fingerprint, fingerprint_parts, title, culprit, level, platform,
+		first_seen, last_seen, times_seen, created_at, updated_at)
+		values (?, ?, '[]', 'reborn', '', 'error', 'php', ?, ?, 1, now(), now()) returning id`, p.ID, c.Fingerprint, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	as.Post("/orgs/acme/projects/shop/issues/merge", form("ids[]", fmt.Sprint(a.IssueID), "ids[]", fmt.Sprint(reborn))).AssertRedirect(issuePath(a.IssueID))
+	client.AssertDatabaseHas("issue_aliases", map[string]any{"project_id": p.ID, "fingerprint": c.Fingerprint, "issue_id": a.IssueID})
+	client.AssertDatabaseHas("issues", map[string]any{"id": a.IssueID, "times_seen": 5})
+
 	var first, latest string
 	n := page.Prop[telemetry.Neighbors]("neighbors")
 	first, latest = n.First, n.Latest

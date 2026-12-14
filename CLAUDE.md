@@ -6,7 +6,7 @@ dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react
 **`docs/architecture.md` è la fonte di tutte le decisioni.** Leggilo prima di lavorare su una nuova
 area; se il codice deve divergere, prima si aggiorna il documento.
 
-Stato: fasi 1, 2 e 3 complete su `main`. **Ronda non è ancora in produzione:** il primo deploy avviene
+Stato: fasi 1, 2, 3, 4A e 4B complete su `main`. **Ronda non è ancora in produzione:** il primo deploy avviene
 dopo la fase 4, e da lì si verificano in ordine i gate delle fasi 1, 2 e 3 (`docs/architecture.md`,
 "Funzionalità per fasi"; il gate della fase 2 è in `docs/gate-fase-2.md`). Si lavora su `main`, con un
 commit per step; niente branch per le fasi. Fasi fatte: 1 errori, issue, alert e deploy; 2 transaction e
@@ -17,8 +17,11 @@ log strutturati, con le loro viste. **Timestamp vecchi:** un evento più vecchio
 `client_outcomes`): nessuna riga finisce in un chunk compresso. **Fase 4A completa** (debito tecnico delle fasi 1–3, `docs/architecture.md` § Debito tecnico): correzione
 dell'orologio con `sent_at`, aggregati al minuto rinfrescati 25 ore indietro a lotti, limiter con eviction,
 pagina Usage con la fonte degli scarti, pulizie, limiti delle ricerche nei log, test indipendenti dalla
-data (le fixture si spostano a "adesso" al caricamento). Prossime: 4B (funzioni nuove) e 4C
-(pubblicazione), poi il primo deploy. Non anticipare il lavoro delle fasi successive.
+data (le fixture si spostano a "adesso" al caricamento). **Fase 4B completa:** release health (item
+`session`/`sessions`, `did` solo come hash con il progetto, tab Releases), unione delle issue
+(`issue_aliases`, risolti da ingest), area admin `/admin` solo per `users.is_admin` (retention di istanza
+in `instance_settings` applicata alle policy, Storage, Users), correzione dell'orologio oltre 55 minuti.
+Prossima: 4C (pubblicazione), poi il primo deploy. Non anticipare il lavoro delle fasi successive.
 
 ## Layout
 
@@ -60,6 +63,9 @@ cd apps/web && laravel dev
 cd apps/web && go run . queue:work
 # Un giro di valutazione dei monitor, outbox e consegne, subito (debug)
 cd apps/web && go run . ronda:alerts:run
+
+# Unire issue da console (stessa azione della UI: restano nella più vecchia)
+cd apps/web && go run . ronda:issues:merge --project=<id> --issues=<id>,<id>
 
 # Progetto e chiave DSN da console (stesso codice della UI; --owner serve per un'organizzazione nuova)
 cd apps/web && go run . ronda:project:create --org=Acme --owner=tu@example.com --project=Shop --platform=laravel [--origins=https://app.example.com]

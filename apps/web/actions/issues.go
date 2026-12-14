@@ -156,7 +156,10 @@ func MergeIssues(ctx context.Context, project *models.Project, ids []int64, user
 			}{
 				{`update issue_aliases set issue_id = ? where project_id = ? and issue_id = ?`, []any{target.ID, project.ID, b.ID}},
 				{`insert into issue_aliases (project_id, fingerprint, issue_id, fingerprint_parts, title, created_at)
-					values (?, ?, ?, ?::jsonb, ?, ?)`, []any{project.ID, b.Fingerprint, target.ID, string(parts), b.Title, now}},
+					values (?, ?, ?, ?::jsonb, ?, ?)
+					on conflict (project_id, fingerprint) do update set issue_id = excluded.issue_id`,
+					// An issue reborn from an alias (a batch of ingest that raced a merge) merges again.
+					[]any{project.ID, b.Fingerprint, target.ID, string(parts), b.Title, now}},
 				{`insert into issue_environments (issue_id, environment, first_seen, last_seen, times_seen)
 					select ?, environment, first_seen, last_seen, times_seen from issue_environments where issue_id = ?
 					on conflict (issue_id, environment) do update set

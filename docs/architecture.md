@@ -1042,7 +1042,13 @@ di `requests.go`), le frasi e i run attesi dei monitor in `actions/schedule.go`.
   fingerprint di B finisce in A. Gli eventi tengono il loro fingerprint; le viste di A leggono gli eventi
   di tutti i fingerprint di A (il suo e i suoi alias): lista, dettaglio, navigazione tra eventi, grafici
   da `issue_counts`, utenti colpiti.
-- Solo admin e owner, solo issue dello stesso progetto. Nessuna divisione.
+- Solo admin e owner, solo issue dello stesso progetto. Nessuna divisione. Da console,
+  `ronda:issues:merge --project=<id> --issues=<id,id>` (stessa azione).
+- **Corsa nota con ingest:** un batch che ha risolto gli alias prima del commit dell'unione e fa
+  l'upsert dopo la cancellazione di B ricrea una issue con il fingerprint di B, con gli eventi di quel
+  batch. Gli eventi successivi vanno ad A (l'alias vince sul fingerprint proprio, in ingest e nelle
+  viste); la issue rinata si unisce di nuovo ad A senza errori. Il caso chiede un batch in volo
+  nell'istante dell'unione, e costa una issue da riunire.
 
 ## Funzionalità per fasi
 
@@ -1079,8 +1085,8 @@ fase (`fase-2`, `fase-3`) sono stati riuniti in `main` all'inizio della 4A.
 
 **Fase 4 · Rifiniture** (prima del primo deploy)
 - 4A: debito tecnico delle fasi 1–3 (vedi [Debito tecnico](#debito-tecnico-delle-fasi-13)).
-- 4B: release health, unione manuale delle issue, retention e spazio a livello di istanza (area admin),
-  soglia della correzione dell'orologio a 55 minuti.
+- 4B (**completa**): release health, unione manuale delle issue, retention e spazio a livello di istanza
+  (area admin `/admin`: Retention, Storage, Users), soglia della correzione dell'orologio a 55 minuti.
 - 4C: pubblicazione: README, documentazione, template Coolify.
 
 
@@ -1253,6 +1259,19 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   confrontate dal test dei permessi. `govulncheck` e `npm audit` puliti; Trivy pulito sui binari, con
   quattro avvisi Debian di gravità sconosciuta (`ca-certificates`, `tzdata`) sull'immagine distroless di
   base, che è già l'ultima pubblicata.
+- **Review 4B.** Il `did` delle sessioni non esce dal parser in chiaro: ingest lo sostituisce con
+  sha256(project_id ‖ did) prima di costruire la riga e lo azzera; `session_updates` non ha una colonna
+  per il valore originale e il test di conteggio lo cerca nel database senza trovarlo. L'unione delle
+  issue prende le issue con `project_id` e `FOR UPDATE` (un id di un altro progetto dà `404` e non tocca
+  niente, `TestMergeIssuesStaysInTheProject`), ogni scrittura su alias e issue filtra per progetto, e le
+  join tra eventi e issue passano dagli alias sempre con `project_id`. L'area `/admin` sta dietro
+  `middleware.InstanceAdmin` su tutto il gruppo, che risponde `404` a chiunque non sia l'admin
+  dell'istanza (matrice degli accessi, anche per PUT e per la stima). Abbassare la retention richiede la
+  password confermata, controllata sul server, non solo nella UI (`TestShorterRetentionNeedsThePassword`);
+  i limiti sono anche vincoli della tabella. I nomi delle hypertable nella stima e in `alter_job`
+  vengono dal catalogo di TimescaleDB e passano come parametri. `govulncheck` (tre moduli) e
+  `npm audit` puliti; Trivy pulito sui binari, con gli stessi quattro avvisi Debian della 4A
+  sull'immagine di base.
 
 ### Dati personali
 - Binding SQL disattivati di default e scrubbing lato server delle chiavi sensibili (`password`,

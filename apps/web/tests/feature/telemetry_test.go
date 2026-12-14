@@ -115,7 +115,8 @@ func TestIssueSeriesAndEvents(t *testing.T) {
 	a := storeEvent(t, client, p.ID, "php/user", now.Add(-26*time.Hour), "production")
 	b := storeEvent(t, client, p.ID, "php/user", now.Add(-2*time.Hour), "production")
 	c := storeEvent(t, client, p.ID, "php/user", now.Add(-2*time.Hour), "staging")
-	d := storeEvent(t, client, p.ID, "php/unhandled", now.Add(-time.Minute), "")
+	// At the start of the hour, so it is in the sparkline's last bucket whatever the time.
+	d := storeEvent(t, client, p.ID, "php/unhandled", now.Truncate(time.Hour), "")
 	storeEvent(t, client, other.ID, "php/user", now.Add(-time.Hour), "")
 
 	sparks, err := telemetry.Sparklines(ctx, p.ID, []string{a.Fingerprint, d.Fingerprint}, now)

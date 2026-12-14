@@ -28,7 +28,8 @@ func TestIssueListPage(t *testing.T) {
 	user := member(t, client, &org, models.Member)
 	p := project(t, client, &org, "Shop")
 	now := client.Now()
-	newest := storeEvent(t, client, p.ID, "php/unhandled", now.Add(-time.Minute), "production")
+	// At the start of the hour, so it is in the sparkline's last bucket whatever the time.
+	newest := storeEvent(t, client, p.ID, "php/unhandled", now.Truncate(time.Hour), "production")
 	storeEvent(t, client, p.ID, "vue/component", now.Add(-2*time.Hour), "")
 	resolved := storeEvent(t, client, p.ID, "php/captured", now.Add(-time.Hour), "staging")
 	db.Exec(client.Context(), `update issues set status = 'resolved' where id = ?`, resolved.IssueID)

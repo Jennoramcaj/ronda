@@ -372,7 +372,7 @@ avvio:
 1. **Verifica** gli aggregati e i loro job:
 
    ```sh
-   docker exec $DB psql -U postgres -d ronda -Atc "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'"   # 12
+   docker exec $DB psql -U postgres -d ronda -Atc "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'"   # 15
    docker exec $DB psql -U postgres -d ronda -Atc "select j.hypertable_name, s.last_run_status, s.total_failures from timescaledb_information.jobs j join timescaledb_information.job_stats s using (job_id) where j.proc_name like 'policy_refresh%'"
    ```
 
@@ -395,8 +395,8 @@ avvio:
 4. **Worker.** Lo stato dei monitor lo calcola il tick `monitors.evaluate` (ogni 30 s): senza worker i
    monitor restano `unknown` e non arriva nessun alert. Il worker pota anche i gruppi di span non più
    usati, una volta alla settimana.
-5. **Orologi.** Ingest corregge l'orologio di un host con il `sent_at` dell'envelope (oltre 60 s di
-   differenza, fino a 30 giorni). Oltre le 24 ore dopo la correzione, gli eventi prendono l'orario di
+5. **Orologi.** Ingest corregge l'orologio di un host con il `sent_at` dell'envelope (oltre 55 minuti
+   di differenza, come Relay, fino a 30 giorni). Oltre le 24 ore dopo la correzione, gli eventi prendono l'orario di
    ricezione e il resto si scarta come `too_old`, visibile nella pagina Usage.
 
 `RONDA_MAX_SPAN_GROUPS` (default 20.000) limita i gruppi di span per progetto: una chiave DSN finita in
@@ -406,6 +406,19 @@ mani sbagliate non può far crescere `span_groups` senza fine. Oltre il tetto gl
 ```sh
 docker exec $DB psql -U postgres -d ronda -Atc "select project_id, count(*) from span_groups group by 1 order by 2 desc limit 5"
 ```
+
+6. **Retention e spazio**, nell'area admin (`/admin`, menu dell'account; solo per l'admin
+   dell'istanza, il primo account registrato). **Retention** imposta i giorni per tipo di dato, per tutta
+   l'istanza (default: span 7, eventi, transaction, log, check-in e aggregati al minuto 30, aggregati
+   orari e giornalieri 395) e aggiorna le policy di TimescaleDB; abbassarla chiede la password e mostra
+   quanto cancellerà la prossima esecuzione delle policy (entro un giorno). Non ci sono variabili
+   d'ambiente per la retention: `RONDA_EVENTS_RETENTION` non esiste più, ingest legge il valore dal
+   database ogni 30 secondi. **Storage** mostra lo spazio di ogni hypertable e aggregato (totale,
+   compresso, non compresso, rapporto, chunk e periodo coperto) e del database; **Users** gli account
+   con organizzazioni, ultimo accesso e 2FA.
+7. **Release health.** Gli SDK JavaScript e React Native mandano le sessioni da soli con una `release`
+   impostata: la tab **Releases** di un progetto mostra crash-free, adozione e issue nuove per release.
+   Laravel non manda sessioni: la tab mostra le release note dalle issue.
 
 **Spazio.**
 - Uno span occupa circa 300 byte con i suoi indici finché il suo chunk non è compresso (il primo
