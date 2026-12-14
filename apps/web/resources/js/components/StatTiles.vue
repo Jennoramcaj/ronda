@@ -1,6 +1,8 @@
 <script setup lang="ts">
-// The readout of a view: one band, one cell per measure.
-defineProps<{ items: { label: string; value: string; hint?: string; tone?: 'error' }[] }>();
+import { Link } from '@inertiajs/vue3';
+
+// The readout of a view: one band, one cell per measure; a hint may link somewhere (a release).
+defineProps<{ items: { label: string; value: string; hint?: string; hintHref?: string; tone?: 'error' }[] }>();
 </script>
 
 <template>
@@ -14,7 +16,12 @@ defineProps<{ items: { label: string; value: string; hint?: string; tone?: 'erro
             >
                 {{ item.value }}
             </dd>
-            <p v-if="item.hint" class="mt-0.5 truncate text-xs text-muted-foreground">{{ item.hint }}</p>
+            <p v-if="item.hint" class="mt-0.5 truncate text-xs text-muted-foreground">
+                <Link v-if="item.hintHref" :href="item.hintHref" class="font-mono hover:underline">{{
+                    item.hint
+                }}</Link>
+                <template v-else>{{ item.hint }}</template>
+            </p>
         </div>
     </dl>
 </template>

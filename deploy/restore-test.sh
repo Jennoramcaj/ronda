@@ -33,7 +33,8 @@ COUNTS="select (select count(*) from events) || ' events, ' || (select count(*) 
   || (select count(*) from spans) || ' spans, ' || (select count(*) from span_groups) || ' span groups, '
   || (select count(*) from query_repeats) || ' query repeats, '
   || (select count(*) from monitors) || ' monitors, ' || (select count(*) from check_ins) || ' check-ins, '
-  || (select count(*) from logs) || ' logs, ' || (select count(*) from aggregates.job_stats_1h) || ' hourly job stats, '
+  || (select count(*) from logs) || ' logs, ' || (select count(*) from session_updates) || ' session updates, '
+  || (select count(*) from aggregates.session_stats_1h) || ' hourly session stats, ' || (select count(*) from aggregates.job_stats_1h) || ' hourly job stats, '
   || (select count(*) from aggregates.transaction_stats_1h) || ' hourly transaction stats, '
   || (select count(*) from aggregates.span_stats_1h) || ' hourly span stats'"
 HYPERTABLES="select string_agg(hypertable_name || ':' || compression_enabled, ',' order by hypertable_name)

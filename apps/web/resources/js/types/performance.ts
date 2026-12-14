@@ -18,6 +18,7 @@ export interface Range {
 }
 
 export interface Tabs {
+    releases: boolean;
     requests: boolean;
     jobs: boolean;
     commands: boolean;

@@ -36,6 +36,7 @@ const categoryLabels: Record<string, string> = {
     span: 'Spans',
     log_item: 'Logs',
     monitor: 'Check-ins',
+    session: 'Sessions',
 };
 const label = (c: string) => categoryLabels[c] ?? c;
 
@@ -48,6 +49,7 @@ const serverReasons: Record<string, string> = {
     monitor_limit: 'check-ins of new monitors past 1,000 per project',
     span_limit_or_invalid: 'spans past 1,000 per transaction, or invalid',
     log_limit_or_invalid: 'logs past 1,000 per item, or invalid',
+    session_invalid: 'session items without a release or with an unknown status, or groups past 100 per item',
 };
 const warningText = (w: UsageDrop) =>
     w.reason === 'rate_limited'

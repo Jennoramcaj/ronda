@@ -49,6 +49,7 @@ func (j DeleteProject) Handle(ctx context.Context) error {
 		`delete from query_repeats where project_id = ?`,
 		`delete from check_ins where project_id = ?`,
 		`delete from logs where project_id = ?`,
+		`delete from session_updates where project_id = ?`,
 	} {
 		if _, err := db.Exec(ctx, sql, j.ProjectID); err != nil {
 			return err

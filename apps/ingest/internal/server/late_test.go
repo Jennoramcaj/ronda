@@ -51,7 +51,7 @@ func TestIntegrationLateAfterFitsCompression(t *testing.T) {
 	// compress_after, chunk interval
 	day := [2]time.Duration{24 * time.Hour, 24 * time.Hour}
 	reviewed := map[string][2]time.Duration{"events": day, "transactions": day, "spans": day, "query_repeats": day,
-		"check_ins": day, "logs": day}
+		"check_ins": day, "logs": day, "session_updates": day}
 	seen := 0
 	for rows.Next() {
 		var table string

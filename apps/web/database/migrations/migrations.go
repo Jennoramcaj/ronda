@@ -29,4 +29,6 @@ var All = []db.Migration{
 	{Name: "2026_12_14_100004_add_log_aggregates", Run: addLogAggregates, NoTransaction: true},
 	{Name: "2026_12_14_100005_add_monitor_alert_triggers", Run: addMonitorAlertTriggers},
 	{Name: "2026_12_14_100006_add_transaction_user_index", Run: addTransactionUserIndex},
+	{Name: "2026_12_15_100000_add_session_updates", Run: addSessionUpdates},
+	{Name: "2026_12_15_100001_add_session_aggregates", Run: addSessionAggregates, NoTransaction: true},
 }

@@ -1025,8 +1025,10 @@ di `requests.go`), le frasi e i run attesi dei monitor in `actions/schedule.go`.
 - **Crash-free sessions** = 1 − crash / avviate; **crash-free users** = 1 − utenti con crash / utenti
   avviati, come le definisce Sentry ("percentuale di sessioni non terminate da un crash", "percentuale di
   utenti distinti che non hanno avuto un crash"): anomale e unhandled non sono crash.
-- Rate limit: categoria `session`, un gettone per aggiornamento o gruppo, nel limite degli errori del
-  progetto.
+- Rate limit: categoria `session`, un gettone per aggiornamento o gruppo, con il valore di
+  `transactions_per_minute` in un bucket suo: le sessioni sono tante quanti gli avvii delle app, e il
+  limite degli errori (1.000) taglierebbe un'app con traffico. Un item senza release o con uno stato
+  sconosciuto, e i gruppi oltre i 100 di un item `sessions`, si contano come `session_invalid`.
 
 ### Unione delle issue (4B)
 

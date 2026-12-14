@@ -60,6 +60,7 @@ const tabs = computed<Tab[]>(() => {
         const views: [string, string, boolean][] = [
             ['Dashboard', '/dashboard', true],
             ['Issues', '', true],
+            ['Releases', '/releases', t.releases],
             ['Requests', '/requests', t.requests],
             ['Jobs', '/jobs', t.jobs],
             ['Commands', '/commands', t.commands],

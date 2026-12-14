@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Head, router, usePage } from '@inertiajs/vue3';
+import { Head, Link, router, usePage } from '@inertiajs/vue3';
 import { Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, EyeOff, RotateCcw } from '@lucide/vue';
 import { computed, defineAsyncComponent, ref } from 'vue';
 
@@ -99,14 +99,27 @@ function offset(timestamp: string | null): string {
     return `${seconds >= 0 ? '+' : ''}${seconds.toFixed(Math.abs(seconds) < 10 ? 2 : 0)}s`;
 }
 
+const releaseUrl = (name: string) =>
+    `/orgs/${usePage().props.organization!.slug}/projects/${props.project.slug}/releases/release?${new URLSearchParams({ name })}`;
+
 const tiles = computed(() => [
     { label: 'Events', value: props.issue.times_seen.toLocaleString('en') },
     {
         label: `Users, ${props.chartPeriod === '24h' ? 'last 24 hours' : 'last 30 days'}`,
         value: props.affectedUsers === undefined ? '…' : props.affectedUsers.toLocaleString('en'),
     },
-    { label: 'First seen', value: ago(props.issue.first_seen), hint: props.issue.first_release || undefined },
-    { label: 'Last seen', value: ago(props.issue.last_seen), hint: props.issue.last_release || undefined },
+    {
+        label: 'First seen',
+        value: ago(props.issue.first_seen),
+        hint: props.issue.first_release || undefined,
+        hintHref: props.issue.first_release ? releaseUrl(props.issue.first_release) : undefined,
+    },
+    {
+        label: 'Last seen',
+        value: ago(props.issue.last_seen),
+        hint: props.issue.last_release || undefined,
+        hintHref: props.issue.last_release ? releaseUrl(props.issue.last_release) : undefined,
+    },
 ]);
 
 const copied = ref(false);
@@ -242,7 +255,9 @@ const timeline = computed(() => {
                 </div>
                 <div v-if="event.release" class="flex gap-1.5">
                     <dt class="text-muted-foreground">Release</dt>
-                    <dd class="font-mono">{{ event.release }}</dd>
+                    <dd class="font-mono">
+                        <Link :href="releaseUrl(event.release)" class="hover:underline">{{ event.release }}</Link>
+                    </dd>
                 </div>
                 <div v-if="event.sdk" class="flex gap-1.5">
                     <dt class="text-muted-foreground">SDK</dt>

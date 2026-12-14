@@ -210,6 +210,7 @@ func orderBy(sorts map[string]string, sort, fallback string) string {
 // Tabs are the performance views a project has data for, in the retention of
 // the hourly aggregates (real-time, so up to now) and of query_repeats.
 type Tabs struct {
+	Releases     bool `json:"releases"`
 	Requests     bool `json:"requests"`
 	Jobs         bool `json:"jobs"`
 	Commands     bool `json:"commands"`
@@ -224,6 +225,8 @@ type Tabs struct {
 func ProjectTabs(ctx context.Context, projectID int64, threshold int64) (Tabs, error) {
 	return db.SelectOne[Tabs](ctx, `
 		select
+			exists(select 1 from aggregates.session_stats_1h where project_id = ?)
+				or exists(select 1 from issues where project_id = ? and first_release is not null) as releases,
 			exists(select 1 from aggregates.transaction_stats_1h where project_id = ? and `+isRequest+`) as requests,
 			exists(select 1 from aggregates.job_stats_1h where project_id = ?) as jobs,
 			exists(select 1 from aggregates.transaction_stats_1h where project_id = ? and `+Commands.where+`) as commands,
@@ -233,7 +236,7 @@ func ProjectTabs(ctx context.Context, projectID int64, threshold int64) (Tabs, e
 			exists(select 1 from aggregates.span_stats_1h where project_id = ? and op = 'http.client') as outgoing_http,
 			exists(select 1 from aggregates.span_stats_1h where project_id = ? and op like 'cache.%') as cache,
 			exists(select 1 from aggregates.log_counts_1m where project_id = ?) as logs`,
-		projectID, projectID, projectID, projectID, projectID, projectID, threshold, projectID, projectID, projectID)
+		projectID, projectID, projectID, projectID, projectID, projectID, projectID, projectID, threshold, projectID, projectID, projectID)
 }
 
 // PerformanceEnvironments are the environments of a project's transactions

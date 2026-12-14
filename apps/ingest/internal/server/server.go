@@ -9,6 +9,8 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -60,8 +62,11 @@ const (
 	unsupportedReason = "unsupported_item"
 	droppedSpanReason = "span_limit_or_invalid"
 	droppedLogReason  = "log_limit_or_invalid"
-	rateLimitedReason = "rate_limited"
-	tooOldReason      = "too_old" // older than store.LateAfter, outside events
+	// sessionInvalidReason counts session items ingest can't read (no release,
+	// unknown status) and groups past the limit of a sessions item.
+	sessionInvalidReason = "session_invalid"
+	rateLimitedReason    = "rate_limited"
+	tooOldReason         = "too_old" // older than store.LateAfter, outside events
 )
 
 // itemCategories maps item types to Sentry data categories; other types are
@@ -335,6 +340,16 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 			}
 			checkIn := store.CheckIn{TS: s.eventTime(sentAt, received), CheckIn: c}
 			parsed = append(parsed, limitedItem{category: "monitor", checkIns: []store.CheckIn{checkIn}})
+		case "session", "sessions":
+			rows, dropped := s.sessionRows(it, projectID, received, drift)
+			if dropped > 0 {
+				outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Source: store.SourceServer, Category: "session", Reason: sessionInvalidReason}] += int64(dropped)
+			}
+			if len(rows) == 0 {
+				free++
+				continue
+			}
+			parsed = append(parsed, limitedItem{category: "session", cost: len(rows), sessions: rows})
 		case "log":
 			logs, dropped, err := event.ParseLogs(it.Payload, event.DefaultLimits)
 			if err != nil {
@@ -386,6 +401,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 		batch.Spans = append(batch.Spans, it.spans...)
 		batch.CheckIns = append(batch.CheckIns, it.checkIns...)
 		batch.Logs = append(batch.Logs, it.logs...)
+		batch.Sessions = append(batch.Sessions, it.sessions...)
 	}
 	if len(limits) > 0 {
 		longest := setRateLimits(w, limits)
@@ -444,6 +460,7 @@ type limitedItem struct {
 	spans    []event.Span
 	checkIns []store.CheckIn
 	logs     []event.Log
+	sessions []store.SessionRow
 }
 
 // allow takes the item's tokens from its project's bucket: errors_per_minute
@@ -457,6 +474,9 @@ func (s *Server) allow(p store.Project, it limitedItem) (bool, time.Duration) {
 	switch it.category {
 	case "error":
 		return s.projectLimit.AllowN(fmt.Sprintf("%d:error", p.ID), p.ErrorsPerMinute, it.cost)
+	case "session":
+		// Sessions are as many as app launches: the transactions' limit, in a bucket of their own.
+		return s.projectLimit.AllowN(fmt.Sprintf("%d:session", p.ID), p.TransactionsPerMinute, it.cost)
 	case "log_item":
 		return s.projectLimit.AllowN(fmt.Sprintf("%d:log_item", p.ID), p.LogsPerMinute, it.cost)
 	}
@@ -476,6 +496,7 @@ func (it limitedItem) countDropped(outcomes map[store.OutcomeKey]int64, projectI
 	add("transaction", len(it.txs))
 	add("span", len(it.spans))
 	add("log_item", len(it.logs))
+	add("session", len(it.sessions))
 }
 
 // setRateLimits tells the SDK which categories to hold back and for how
@@ -814,4 +835,44 @@ func (s *Server) LogStats() {
 func (s *Server) Prune() {
 	s.ipLimit.Prune()
 	s.projectLimit.Prune()
+}
+
+// sessionRows reads a `session` or `sessions` item into rows (docs/
+// architecture.md, "Release health"), and how many it dropped as invalid.
+// Their time is corrected like an event's: a row older than LateAfter, or
+// in the future, is stored at the arrival, since a crash sent days later at
+// the next launch of an app must still count. The did is hashed with the
+// project and never kept; the key is a hash of the item and the group, so a
+// resent item repeats it.
+func (s *Server) sessionRows(it envelope.Item, projectID int64, received time.Time, drift time.Duration) ([]store.SessionRow, int) {
+	var sessions []event.Session
+	dropped := 0
+	if it.Type == "session" {
+		one, err := event.ParseSession(it.Payload, event.DefaultLimits)
+		if err != nil {
+			return nil, 1
+		}
+		sessions = []event.Session{*one}
+	} else {
+		var err error
+		if sessions, dropped, err = event.ParseSessions(it.Payload, event.DefaultLimits); err != nil {
+			return nil, 1
+		}
+	}
+	rows := make([]store.SessionRow, len(sessions))
+	for i := range sessions {
+		ts := sessions[i].Timestamp
+		if !ts.IsZero() {
+			ts = ts.Add(drift)
+		}
+		key := sha256.Sum256(append(binary.BigEndian.AppendUint32(nil, uint32(i)), it.Payload...))
+		rows[i] = store.SessionRow{TS: s.eventTime(ts, received), Session: &sessions[i]}
+		copy(rows[i].Key[:], key[:16])
+		if did := sessions[i].DID; did != "" {
+			h := sha256.Sum256([]byte(strconv.FormatInt(projectID, 10) + "\x00" + did))
+			rows[i].DIDHash = hex.EncodeToString(h[:])
+			sessions[i].DID = "" // never past here
+		}
+	}
+	return rows, dropped
 }

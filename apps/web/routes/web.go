@@ -41,6 +41,7 @@ import (
 	"app/handlers/queries"
 	"app/handlers/recoverycodes"
 	"app/handlers/registrations"
+	"app/handlers/releases"
 	"app/handlers/requests"
 	"app/handlers/resetlinks"
 	"app/handlers/sessions"
@@ -135,6 +136,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Get("/projects/{project}/n-plus-one", nplusone.Index).Name("nplusone.index")
 		org.Get("/projects/{project}/outgoing-http", outgoinghttp.Index).Name("outgoinghttp.index")
 		org.Get("/projects/{project}/cache", caches.Index).Name("caches.index")
+		org.Get("/projects/{project}/releases", releases.Index).Name("releases.index")
+		org.Get("/projects/{project}/releases/release", releases.Show).Name("releases.show")
 		org.Get("/projects/{project}/jobs", jobs.Index).Name("jobs.index")
 		org.Get("/projects/{project}/jobs/job", jobs.Show).Name("jobs.show")
 		org.Get("/projects/{project}/commands", commands.Index).Name("commands.index")

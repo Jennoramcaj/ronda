@@ -107,7 +107,13 @@ legge `X-Forwarded-For`).
   le duplica. Al massimo 1.000 log per item: quelli oltre e quelli non validi si contano in
   `client_outcomes` (`log_item`, `log_limit_or_invalid`). Rate limit `logs_per_minute` per progetto
   (categoria `log_item`), un gettone per log.
-- **Item non gestiti** (session, `otel_log`, profile, replay, span in un formato diverso da v2, tipi
+- **Sessioni** (4B): gli item `session` e `sessions` vanno in `session_updates`, una riga per
+  aggiornamento o per gruppo, con i conteggi già pronti per gli aggregati; il `did` si salva solo come
+  sha256 di progetto e `did`. Orario corretto come un evento: più vecchio di 24 ore o nel futuro, si salva
+  all'arrivo. Rate limit nella categoria `session`, un gettone per riga, con il valore di
+  `transactions_per_minute`. Un item senza release o con uno stato sconosciuto, e i gruppi oltre i 100 di
+  un item `sessions`, si contano in `client_outcomes` (`session`, `session_invalid`).
+- **Item non gestiti** (`otel_log`, profile, replay, span in un formato diverso da v2, tipi
   sconosciuti): accettati e contati in `client_outcomes` con reason `unsupported_item`, non salvati.
 - **`/metrics` è pubblico** come il resto di ingest: espone solo contatori aggregati.
 
@@ -165,6 +171,8 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `INSERT check_ins` | Scrittura dei check-in dalla tabella di staging |
 | `SELECT check_ins.(project_id, check_in_id, status, ts)` | Chiave di `ON CONFLICT DO NOTHING` e `RETURNING` dei check-in inseriti davvero: solo quelli aggiornano il monitor |
 | `INSERT logs` | Scrittura dei log dalla tabella di staging |
+| `INSERT session_updates` | Aggiornamenti delle sessioni e gruppi degli item `sessions` (release health) |
+| `SELECT session_updates.(project_id, key, ts)` | Chiave di `ON CONFLICT DO NOTHING`: un item rimandato non conta due volte |
 | `SELECT logs.(project_id, id, ts)` | Chiave di `ON CONFLICT DO NOTHING`: un envelope rimandato ha gli stessi id |
 
 Non ha altri permessi: niente `DELETE`, niente `TRUNCATE`, niente accesso a utenti, sessioni o code.

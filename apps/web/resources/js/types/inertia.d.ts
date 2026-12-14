@@ -40,6 +40,7 @@ declare module '@inertiajs/core' {
             /** The project of the route, on project pages, with the views it has data for. */
             currentProject?: ProjectSummary & {
                 tabs: {
+                    releases: boolean;
                     requests: boolean;
                     jobs: boolean;
                     commands: boolean;

@@ -213,6 +213,7 @@ type Items struct {
 	GroupLimited bool // the project was at its span group limit when the keys were loaded
 	CheckIns     []CheckIn
 	Logs         []event.Log // their Timestamp already corrected like an event's
+	Sessions     []SessionRow
 }
 
 // CheckIn is a check-in with the time it is stored at.
@@ -222,7 +223,9 @@ type CheckIn struct {
 }
 
 // Rows counts the rows the items add: buffer limits are in rows.
-func (t Items) Rows() int { return len(t.Transactions) + len(t.Spans) + len(t.CheckIns) + len(t.Logs) }
+func (t Items) Rows() int {
+	return len(t.Transactions) + len(t.Spans) + len(t.CheckIns) + len(t.Logs) + len(t.Sessions)
+}
 
 // Result counts what a batch changed.
 type Result struct {
@@ -230,7 +233,7 @@ type Result struct {
 	Transactions, Spans            int64
 	Repeats, GroupLimited          int64 // query_repeats rows written; spans moved to group 0
 	CheckIns, MonitorLimited       int64 // check-ins written; dropped over the monitor limit
-	Logs                           int64
+	Logs, Sessions                 int64
 }
 
 var stagingColumns = []string{"ts", "occurred_at", "received_at", "project_id", "event_id", "fingerprint", "fingerprint_parts",
@@ -255,6 +258,9 @@ func (s *Store) Write(ctx context.Context, rows []Row, traces []Items, outcomes 
 				return err
 			}
 			if err := writeLogs(ctx, tx, traces, &res); err != nil {
+				return err
+			}
+			if err := writeSessions(ctx, tx, traces, &res); err != nil {
 				return err
 			}
 		}

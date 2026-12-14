@@ -179,6 +179,8 @@ func routes(w world) []route {
 		everyone("GET", "/orgs/acme/projects/shop/outgoing-http", nil),
 		everyone("GET", "/orgs/acme/projects/shop/cache", nil),
 		everyone("GET", "/orgs/acme/traces/"+w.trace.TraceID, nil),
+		everyone("GET", "/orgs/acme/projects/shop/releases?query=1.0", nil),
+		everyone("GET", "/orgs/acme/projects/shop/releases/release?name=app@1.0.0%2B12", nil),
 		everyone("GET", "/orgs/acme/projects/shop/jobs?query=Flaky", nil),
 		everyone("GET", `/orgs/acme/projects/shop/jobs/job?name=App\Jobs\FlakyDigest&queue=default`, nil),
 		everyone("GET", "/orgs/acme/projects/shop/commands", nil),
@@ -265,6 +267,7 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 		{method: "GET", path: "/orgs/beta/projects/shop/logs"},
 		{method: "GET", path: "/orgs/beta/projects/shop/scheduler"},
 		{method: "GET", path: "/orgs/beta/projects/shop/settings/usage"},
+		{method: "GET", path: "/orgs/beta/projects/shop/releases"},
 	} {
 		if got := outcome(send(as, r)); got != notFound {
 			t.Errorf("%s %s: got %s, want 404", r.method, r.path, got)
