@@ -157,10 +157,17 @@ type alertMessage struct {
 	Failed       int
 	Recovered    int
 	Changes      int // monitors that changed, the listed and the others
+	Activity     []changeLine
+	Changed      int // issues users changed, the listed and the others
 }
 
 type alertLine struct {
 	models.AlertIssue
+	URL string
+}
+
+type changeLine struct {
+	models.AlertChange
 	URL string
 }
 
@@ -176,6 +183,9 @@ func buildMessage(ctx context.Context, channel *models.AlertChannel, d *models.A
 	}
 	if m.Changes > 0 {
 		m.Headline = mails.MonitorHeadline(p.Missed, p.Failed, p.Recovered)
+	}
+	if p.Changed > 0 {
+		m.Headline, m.Changed = mails.ChangeHeadline(p.Changed), p.Changed
 	}
 	if d.Test || p.Project == nil {
 		org, err := model.Find[models.Organization](ctx, channel.OrganizationID)
@@ -198,13 +208,20 @@ func buildMessage(ctx context.Context, channel *models.AlertChannel, d *models.A
 		}
 		m.Issues = append(m.Issues, alertLine{AlertIssue: issue, URL: link})
 	}
+	for _, change := range p.Changes {
+		link, err := urls.Route(ctx, "issues.show", "organization", p.Organization.Slug, "project", p.Project.Slug, "issue", change.IssueID)
+		if err != nil {
+			return m, err
+		}
+		m.Activity = append(m.Activity, changeLine{AlertChange: change, URL: link})
+	}
 	return m, nil
 }
 
 func (m alertMessage) summary() bool { return m.New+m.Regressed > SummaryOver }
 
 func (m alertMessage) more() int {
-	return max(m.New+m.Regressed-len(m.Issues), 0) + max(m.Changes-len(m.Monitors), 0)
+	return max(m.New+m.Regressed-len(m.Issues), 0) + max(m.Changes-len(m.Monitors), 0) + max(m.Changed-len(m.Activity), 0)
 }
 
 // subject names only the project and counts: titles come from SDKs and
@@ -354,6 +371,19 @@ func webhookBody(format models.WebhookFormat, m alertMessage) ([]byte, error) {
 	if m.Test {
 		event = "test"
 	}
+	if m.Changed > 0 {
+		changes := make([]map[string]any, 0, len(m.Activity))
+		for _, c := range m.Activity {
+			changes = append(changes, map[string]any{
+				"issue_id": c.IssueID, "kind": c.Kind, "title": c.Title, "culprit": c.Culprit, "level": c.Level,
+				"actor": c.Actor, "assignee": c.Assignee, "previous_status": c.PreviousStatus, "url": c.URL,
+			})
+		}
+		return json.Marshal(map[string]any{
+			"event": "issue_activity", "organization": m.Organization, "project": m.Project, "url": m.ProjectURL,
+			"changed": m.Changed, "changes": changes,
+		})
+	}
 	body := map[string]any{
 		"event": event, "organization": m.Organization, "project": m.Project, "url": m.ProjectURL,
 		"new": m.New, "regressed": m.Regressed, "issues": issues,
@@ -385,6 +415,18 @@ func plainText(m alertMessage, escape func(string) string) string {
 			escape(truncate(mon.Slug, 200)), escape(environmentsText([]string{mon.Environment})), checkinText(mon),
 			timeText(mon.NextExpectedAt), m.ProjectURL)
 	}
+	for _, c := range m.Activity {
+		actor, title := escape(truncate(actorName(c.Actor), 100)), escape(truncate(c.Title, 200))
+		switch {
+		case c.Kind == models.ActivityAssigned && c.Assignee != nil:
+			fmt.Fprintf(&b, "• %s assigned %s to %s", actor, title, escape(truncate(*c.Assignee, 100)))
+		case c.Kind == models.ActivityAssigned:
+			fmt.Fprintf(&b, "• %s unassigned %s", actor, title)
+		default:
+			fmt.Fprintf(&b, "• %s %s %s", actor, c.Kind, title)
+		}
+		fmt.Fprintf(&b, ". %s\n", c.URL)
+	}
 	for _, l := range m.Issues {
 		kind := "New"
 		if l.Kind == models.TriggerRegressed {
@@ -404,6 +446,14 @@ func plainText(m alertMessage, escape func(string) string) string {
 		fmt.Fprintf(&b, "And %d more: %s\n", more, m.ProjectURL)
 	}
 	return b.String()
+}
+
+// actorName is who did something, or a stand-in once their account is gone.
+func actorName(name string) string {
+	if name == "" {
+		return "Someone"
+	}
+	return name
 }
 
 // monitorChange says what happened to a monitor: missed, failed, timed out, recovered.

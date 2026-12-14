@@ -33,8 +33,8 @@ var statusActions = map[models.IssueStatus]string{
 func SetIssueStatus(ctx context.Context, project *models.Project, ids []int64, status models.IssueStatus, userID int64) error {
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		found, err := db.Select[int64](ctx,
-			`select id from issues where project_id = ? and id in (?) order by id for update`, project.ID, db.In(ids))
+		found, err := db.Select[issueState](ctx,
+			`select id, status from issues where project_id = ? and id in (?) order by id for update`, project.ID, db.In(ids))
 		if err != nil {
 			return err
 		}
@@ -54,12 +54,42 @@ func SetIssueStatus(ctx context.Context, project *models.Project, ids []int64, s
 		if err != nil || len(changed) == 0 {
 			return err
 		}
+		action := statusActions[status]
 		_, err = db.Exec(ctx, `
 			insert into issue_history (issue_id, user_id, action, created_at)
 			select id, ?, ?, ? from issues where project_id = ? and id in (?)`,
-			userID, statusActions[status], now, project.ID, db.In(changed))
-		return err
+			userID, action, now, project.ID, db.In(changed))
+		if err != nil {
+			return err
+		}
+		for _, issue := range found {
+			if issue.Status == string(status) {
+				continue
+			}
+			if err := addActivity(ctx, issue.ID, action, userID, models.ActivityData{PreviousStatus: issue.Status}, now); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
+}
+
+type issueState struct {
+	ID         int64  `db:"id"`
+	Status     string `db:"status"`
+	AssigneeID *int64 `db:"assignee_id"`
+}
+
+// addActivity puts what a user did to an issue in the outbox, in the
+// transaction of the action: it goes out only if the action commits.
+func addActivity(ctx context.Context, issueID int64, kind string, actorID int64, data models.ActivityData, at time.Time) error {
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(ctx, `insert into issue_activity (issue_id, kind, actor_id, data, created_at) values (?, ?, ?, ?::jsonb, ?)`,
+		issueID, kind, actorID, string(encoded), at)
+	return err
 }
 
 // AssignIssues gives issues of a project to a member of the organization,
@@ -83,8 +113,8 @@ func AssignIssues(ctx context.Context, org *models.Organization, project *models
 			}
 			data = models.HistoryData{AssigneeID: assigneeID, AssigneeName: &name}
 		}
-		found, err := db.Select[int64](ctx,
-			`select id from issues where project_id = ? and id in (?) order by id for update`, project.ID, db.In(ids))
+		found, err := db.Select[issueState](ctx,
+			`select id, status, assignee_id from issues where project_id = ? and id in (?) order by id for update`, project.ID, db.In(ids))
 		if err != nil {
 			return err
 		}
@@ -112,8 +142,24 @@ func AssignIssues(ctx context.Context, org *models.Organization, project *models
 			insert into issue_history (issue_id, user_id, action, data, created_at)
 			select id, ?, 'assigned', ?::jsonb, ? from issues where project_id = ? and id in (?)`,
 			userID, string(encoded), now, project.ID, db.In(changed))
-		return err
+		if err != nil {
+			return err
+		}
+		for _, issue := range found {
+			if sameAssignee(issue.AssigneeID, assigneeID) {
+				continue
+			}
+			data := models.ActivityData{PreviousAssigneeID: issue.AssigneeID, AssigneeID: assigneeID}
+			if err := addActivity(ctx, issue.ID, models.ActivityAssigned, userID, data, now); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
+}
+
+func sameAssignee(a, b *int64) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 // IssueHistory is what users did to an issue, oldest first.

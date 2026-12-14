@@ -79,6 +79,41 @@ const (
 
 var Triggers = []string{TriggerNew, TriggerRegressed, TriggerMonitorMissed, TriggerMonitorFailed, TriggerMonitorRecovered}
 
+// Triggers of what users do to issues, for project webhooks only
+// (docs/architecture.md, "Alert"): an assignment, or a status change made by
+// hand (resolved, ignored, reopened).
+const (
+	TriggerAssigned      = "assigned"
+	TriggerStatusChanged = "status_changed"
+)
+
+// Kinds of issue_activity that users write; ingest writes new and regressed.
+const (
+	ActivityAssigned = "assigned"
+	ActivityResolved = "resolved"
+	ActivityIgnored  = "ignored"
+	ActivityReopened = "reopened"
+)
+
+// ActivityTrigger is the trigger a kind of issue_activity matches.
+func ActivityTrigger(kind string) string {
+	switch kind {
+	case ActivityAssigned:
+		return TriggerAssigned
+	case ActivityResolved, ActivityIgnored, ActivityReopened:
+		return TriggerStatusChanged
+	}
+	return kind
+}
+
+// ActivityData is what a user's activity was before and after: the status
+// before a status change, the assignees before and after an assignment.
+type ActivityData struct {
+	PreviousStatus     string `json:"previous_status,omitempty"`
+	PreviousAssigneeID *int64 `json:"previous_assignee_id,omitempty"`
+	AssigneeID         *int64 `json:"assignee_id,omitempty"`
+}
+
 // AlertDelivery is one message to one channel: queued, retried, then sent
 // or failed. It is the alert queue and its log at once.
 type AlertDelivery struct {
@@ -118,6 +153,25 @@ type AlertPayload struct {
 	Missed    int            `json:"missed,omitempty"`
 	Failed    int            `json:"failed,omitempty"`
 	Recovered int            `json:"recovered,omitempty"`
+	// A delivery about what users did has only changes; Changed counts them
+	// all, Changes keeps the first ones.
+	Changes []AlertChange `json:"changes,omitempty"`
+	Changed int           `json:"changed,omitempty"`
+}
+
+// AlertChange is what a user did to an issue: an assignment, or a status
+// change. Title and culprit come from an SDK, the names from users: every
+// format escapes them all.
+type AlertChange struct {
+	IssueID        int64   `json:"issue_id"`
+	Kind           string  `json:"kind"`
+	Title          string  `json:"title"`
+	Culprit        string  `json:"culprit"`
+	Level          string  `json:"level"`
+	Actor          string  `json:"actor"`
+	ActorID        *int64  `json:"actor_id,omitempty"`
+	Assignee       *string `json:"assignee,omitempty"`
+	PreviousStatus string  `json:"previous_status,omitempty"`
 }
 
 // AlertMonitor is a monitor's change of state as it was when queued. The

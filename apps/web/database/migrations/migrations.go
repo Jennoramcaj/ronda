@@ -20,4 +20,5 @@ var All = []db.Migration{
 	{Name: "2026_12_16_100011_create_session_aggregates", Run: createSessionAggregates, NoTransaction: true},
 	{Name: "2026_12_16_100012_grant_ronda_ingest", Run: grantRondaIngest},
 	{Name: "2026_12_17_100000_add_issue_assigned_by", Run: addIssueAssignedBy},
+	{Name: "2026_12_17_100001_add_issue_activity_of_users", Run: addIssueActivityOfUsers},
 }

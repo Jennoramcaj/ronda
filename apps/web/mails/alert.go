@@ -109,3 +109,12 @@ func joinParts(parts []string) string {
 	}
 	return parts[0]
 }
+
+// ChangeHeadline counts the issues users changed: "Issue changed", "30
+// issues changed".
+func ChangeHeadline(changed int) string {
+	if changed == 1 {
+		return "Issue changed"
+	}
+	return fmt.Sprintf("%d issues changed", changed)
+}

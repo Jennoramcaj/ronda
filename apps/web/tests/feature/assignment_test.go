@@ -24,7 +24,9 @@ func TestIssuesAreAssignedFromTheList(t *testing.T) {
 	b := storeEvent(t, client, p.ID, "php/captured", client.Now(), "")
 	foreign := storeEvent(t, client, other.ID, "php/unhandled", client.Now(), "")
 	as := client.ActingAs(&user).WithHeader("Referer", "http://example.com/orgs/acme/projects/shop")
-	assign := func(assignee any, ids ...int64) map[string]any { return map[string]any{"ids": ids, "assignee_id": assignee} }
+	assign := func(assignee any, ids ...int64) map[string]any {
+		return map[string]any{"ids": ids, "assignee_id": assignee}
+	}
 	const path = "/orgs/acme/projects/shop/issues/assignee"
 
 	// An issue of another project, a stranger, no issues, too many: nothing changes.

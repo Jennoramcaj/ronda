@@ -23,22 +23,36 @@ const AlertIssueLimit = 10
 // ClaimOutboxSQL takes outbox lines that no other worker holds. The lock
 // lasts until the transaction ends, after the lines are deleted.
 const ClaimOutboxSQL = `
-	select a.id, a.kind, a.environments, i.id as issue_id, i.project_id, i.title, i.culprit, i.level, i.times_seen
+	select a.id, a.kind, a.environments, a.actor_id, coalesce(actor.name, '') as actor_name,
+		coalesce(a.data, '{}') as data, assignee.name as assignee_name,
+		i.id as issue_id, i.project_id, i.title, i.culprit, i.level, i.times_seen
 	from issue_activity a join issues i on i.id = a.issue_id
+	left join users actor on actor.id = a.actor_id
+	left join users assignee on assignee.id = (a.data->>'assignee_id')::bigint
 	order by a.id
 	limit ?
 	for update of a skip locked`
 
 type outboxLine struct {
-	ID           int64            `db:"id"`
-	Kind         string           `db:"kind"`
-	Environments models.TextArray `db:"environments"`
-	IssueID      int64            `db:"issue_id"`
-	ProjectID    int64            `db:"project_id"`
-	Title        string           `db:"title"`
-	Culprit      string           `db:"culprit"`
-	Level        string           `db:"level"`
-	TimesSeen    int64            `db:"times_seen"`
+	ID           int64                        `db:"id"`
+	Kind         string                       `db:"kind"`
+	Environments models.TextArray             `db:"environments"`
+	ActorID      *int64                       `db:"actor_id"`
+	ActorName    string                       `db:"actor_name"`
+	Data         db.JSON[models.ActivityData] `db:"data"`
+	AssigneeName *string                      `db:"assignee_name"`
+	IssueID      int64                        `db:"issue_id"`
+	ProjectID    int64                        `db:"project_id"`
+	Title        string                       `db:"title"`
+	Culprit      string                       `db:"culprit"`
+	Level        string                       `db:"level"`
+	TimesSeen    int64                        `db:"times_seen"`
+}
+
+// byUser is whether a user wrote the line: an assignment or a status
+// change, rather than ingest's new issues and regressions.
+func (l outboxLine) byUser() bool {
+	return l.Kind != models.TriggerNew && l.Kind != models.TriggerRegressed
 }
 
 type ruleTarget struct {
@@ -58,8 +72,9 @@ type alertProject struct {
 
 // ProcessOutbox turns outbox lines into alert deliveries, in one
 // transaction: the lines it takes are matched against the enabled rules of
-// their project, become one pending delivery per channel and project, and
-// are deleted. It returns how many lines it took.
+// their project, become one pending delivery per channel and project (new
+// issues and regressions apart from what users did), and are deleted. It
+// returns how many lines it took.
 func ProcessOutbox(ctx context.Context, limit int) (int, error) {
 	return db.TransactionValue(ctx, func(ctx context.Context) (int, error) {
 		lines, err := db.Select[outboxLine](ctx, ClaimOutboxSQL, limit)
@@ -78,8 +93,12 @@ func ProcessOutbox(ctx context.Context, limit int) (int, error) {
 
 		deliveries := newDeliveries(projects)
 		for _, l := range lines {
-			for _, channel := range matchingChannels(targets, l.ProjectID, l.Kind, l.Environments) {
-				addIssue(deliveries.payload(channel, l.ProjectID), l)
+			for _, channel := range matchingChannels(targets, l.ProjectID, models.ActivityTrigger(l.Kind), l.Environments) {
+				if l.byUser() {
+					addChange(deliveries.payload(channel, l.ProjectID, changesFamily), l)
+				} else {
+					addIssue(deliveries.payload(channel, l.ProjectID, issuesFamily), l)
+				}
 			}
 		}
 		if err := deliveries.create(ctx); err != nil {
@@ -139,7 +158,7 @@ func ProcessMonitorOutbox(ctx context.Context, limit int) (int, error) {
 		deliveries := newDeliveries(projects)
 		for _, l := range lines {
 			for _, channel := range matchingChannels(targets, l.ProjectID, l.Kind, []string{l.Environment}) {
-				addMonitor(deliveries.payload(channel, l.ProjectID), l)
+				addMonitor(deliveries.payload(channel, l.ProjectID, issuesFamily), l)
 			}
 		}
 		if err := deliveries.create(ctx); err != nil {
@@ -175,20 +194,27 @@ func rulesOf(ctx context.Context, projectIDs []int64) ([]ruleTarget, []alertProj
 	return targets, projects, err
 }
 
-// deliveries gathers the payloads of one tick, one per channel and project,
-// in the order they were first needed.
+// Families of a tick's deliveries: what users did goes apart from new
+// issues and regressions.
+const (
+	issuesFamily int64 = iota
+	changesFamily
+)
+
+// deliveries gathers the payloads of one tick, one per channel, project and
+// family, in the order they were first needed.
 type deliveries struct {
 	projects []alertProject
-	payloads map[[2]int64]*models.AlertPayload
-	order    [][2]int64
+	payloads map[[3]int64]*models.AlertPayload
+	order    [][3]int64
 }
 
 func newDeliveries(projects []alertProject) *deliveries {
-	return &deliveries{projects: projects, payloads: map[[2]int64]*models.AlertPayload{}}
+	return &deliveries{projects: projects, payloads: map[[3]int64]*models.AlertPayload{}}
 }
 
-func (d *deliveries) payload(channel, project int64) *models.AlertPayload {
-	k := [2]int64{channel, project}
+func (d *deliveries) payload(channel, project, family int64) *models.AlertPayload {
+	k := [3]int64{channel, project, family}
 	p, ok := d.payloads[k]
 	if !ok {
 		p = newPayload(d.projects, project)
@@ -232,6 +258,19 @@ func matchingChannels(targets []ruleTarget, projectID int64, kind string, enviro
 		}
 	}
 	return channels
+}
+
+// addChange counts what a user did in its delivery and keeps the first
+// changes, in the order they happened.
+func addChange(p *models.AlertPayload, l outboxLine) {
+	p.Changed++
+	if len(p.Changes) == AlertIssueLimit {
+		return
+	}
+	p.Changes = append(p.Changes, models.AlertChange{
+		IssueID: l.IssueID, Kind: l.Kind, Title: l.Title, Culprit: l.Culprit, Level: l.Level,
+		Actor: l.ActorName, ActorID: l.ActorID, Assignee: l.AssigneeName, PreviousStatus: l.Data.V.PreviousStatus,
+	})
 }
 
 // addMonitor counts a monitor's change in its delivery and keeps the first
