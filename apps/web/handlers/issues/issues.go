@@ -46,7 +46,7 @@ func Render(r *web.Request, eventID string) *web.Response {
 	} else {
 		event, err = telemetry.FindEvent(r, project.ID, issue.Fingerprint, eventID)
 	}
-	props := inertia.Props{"project": project, "issue": issue, "event": nil, "neighbors": nil, "traceUrl": nil}
+	props := inertia.Props{"project": project, "issue": issue, "event": nil, "neighbors": nil, "traceUrl": nil, "traceLogs": []telemetry.LogRow{}}
 	switch {
 	case err == nil:
 		props["event"] = telemetry.NewEventView(event, issue.FingerprintParts.V)
@@ -62,6 +62,14 @@ func Render(r *web.Request, eventID string) *web.Response {
 			}
 			if found {
 				props["traceUrl"] = fmt.Sprintf("/orgs/%s/traces/%s?ts=%d", org.Slug, event.TraceID, event.TS.Unix())
+			}
+			from, to := telemetry.TraceWindow(&event.TS, event.TS)
+			logs, err := telemetry.TraceLogs(r, org.ID, event.TraceID, from, to, eventLogLimit)
+			if err != nil {
+				return web.Fail(err)
+			}
+			if logs != nil {
+				props["traceLogs"] = logs
 			}
 		}
 	case db.IsNotFound(err) && eventID == "":
@@ -103,6 +111,9 @@ func Render(r *web.Request, eventID string) *web.Response {
 	})
 	return inertia.Render("issues/Show", props)
 }
+
+// eventLogLimit is how many logs of its trace an event's page shows.
+const eventLogLimit = 100
 
 // Member is someone an issue can be assigned to.
 type Member struct {

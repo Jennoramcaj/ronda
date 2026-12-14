@@ -80,6 +80,7 @@ var routeSorts = map[string]string{
 	"4xx":        "status_4xx desc",
 	"5xx":        "status_5xx desc",
 	"ok":         "status_ok desc",
+	"p50":        "p50 desc nulls last",
 	"p95":        "p95 desc nulls last",
 	"avg":        "avg desc nulls last",
 	"path":       "name asc",

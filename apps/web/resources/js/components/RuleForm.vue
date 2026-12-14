@@ -60,6 +60,15 @@ function submit() {
         onSuccess: () => emit('saved'),
     });
 }
+
+// The triggers of a rule, as models.Triggers lists them: issues, then scheduled tasks.
+const triggerLabels = [
+    { value: 'new', label: 'A new issue appears' },
+    { value: 'regressed', label: 'A resolved issue comes back' },
+    { value: 'monitor_missed', label: 'A scheduled task misses a run' },
+    { value: 'monitor_failed', label: 'A scheduled task fails or times out' },
+    { value: 'monitor_recovered', label: 'A scheduled task recovers' },
+];
 </script>
 
 <template>
@@ -68,23 +77,14 @@ function submit() {
 
         <fieldset class="flex flex-col gap-2">
             <legend class="text-sm font-medium">When</legend>
-            <label class="flex items-center gap-2 text-sm">
+            <label v-for="t in triggerLabels" :key="t.value" class="flex items-center gap-2 text-sm">
                 <input
                     type="checkbox"
-                    :checked="form.triggers.includes('new')"
-                    @change="form.triggers = toggle(form.triggers, 'new')"
+                    :checked="form.triggers.includes(t.value)"
+                    @change="form.triggers = toggle(form.triggers, t.value)"
                     class="size-4 accent-[var(--primary)]"
                 />
-                A new issue appears
-            </label>
-            <label class="flex items-center gap-2 text-sm">
-                <input
-                    type="checkbox"
-                    :checked="form.triggers.includes('regressed')"
-                    @change="form.triggers = toggle(form.triggers, 'regressed')"
-                    class="size-4 accent-[var(--primary)]"
-                />
-                A resolved issue comes back
+                {{ t.label }}
             </label>
             <p v-if="errors.triggers" class="text-sm text-destructive">{{ errors.triggers }}</p>
         </fieldset>

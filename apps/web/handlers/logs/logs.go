@@ -1,0 +1,61 @@
+// Package logs searches the structured logs of a project.
+package logs
+
+import (
+	"errors"
+
+	"go.laravel.com/date"
+	"go.laravel.com/inertia"
+	"go.laravel.com/web"
+
+	"app/handlers/projects"
+	"app/middleware"
+	"app/telemetry"
+)
+
+// Index is a page of the search, newest first, with the histogram of the
+// period. "Load older" asks for the next page with before_ts and before_id,
+// and its logs append to the list; a search past its time limit is a
+// message, not an error page.
+func Index(r *web.Request) *web.Response {
+	org, _ := middleware.CurrentOrganization(r)
+	project, err := projects.Find(r, org)
+	if err != nil {
+		return web.Fail(err)
+	}
+	filter, err := r.Query[telemetry.LogFilter]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	filter = filter.Normalize()
+	now := date.Now(r)
+	rng := telemetry.NewRange(filter.Period, now)
+	environments, err := telemetry.LogEnvironments(r, project.ID, now)
+	if err != nil {
+		return web.Fail(err)
+	}
+	histogram, err := telemetry.LogHistogram(r, project.ID, filter.Environment, filter.Levels(), rng)
+	if err != nil {
+		return web.Fail(err)
+	}
+	page, err := telemetry.SearchLogs(r, project.ID, filter, rng)
+	timedOut := errors.Is(err, telemetry.ErrLogSearchTimeout)
+	if err != nil && !timedOut {
+		return web.Fail(err)
+	}
+	if page.Logs == nil {
+		page.Logs = []telemetry.LogRow{}
+	}
+	return inertia.Render("logs/Index", inertia.Props{
+		"project":      project,
+		"filters":      filter,
+		"range":        rng,
+		"periods":      telemetry.LogPeriods,
+		"levels":       telemetry.LogLevels,
+		"environments": environments,
+		"histogram":    histogram,
+		"logs":         inertia.Merge(page.Logs),
+		"older":        page.Older,
+		"timedOut":     timedOut,
+	})
+}

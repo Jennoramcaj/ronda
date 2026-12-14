@@ -41,6 +41,10 @@ declare module '@inertiajs/core' {
             currentProject?: ProjectSummary & {
                 tabs: {
                     requests: boolean;
+                    jobs: boolean;
+                    commands: boolean;
+                    scheduler: boolean;
+                    logs: boolean;
                     queries: boolean;
                     n_plus_one: boolean;
                     outgoing_http: boolean;

@@ -35,7 +35,18 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	return inertia.Render("traces/Show", inertia.Props{"trace": telemetry.BuildTrace(id, data)})
+	view := telemetry.BuildTrace(id, data)
+	// The trace's logs, from a minute before it to five after its end: logs
+	// written while the response was flushed, or by work it queued.
+	end := view.Start.Add(time.Duration(view.DurationMS * float64(time.Millisecond)))
+	logs, err := telemetry.TraceLogs(r, org.ID, id, view.Start.Add(-time.Minute), end.Add(5*time.Minute), telemetry.TraceLogLimit)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if logs == nil {
+		logs = []telemetry.LogRow{}
+	}
+	return inertia.Render("traces/Show", inertia.Props{"trace": view, "logs": logs})
 }
 
 // Hint reads the time of a trace link, unix seconds; anything else is none.

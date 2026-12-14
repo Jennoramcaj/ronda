@@ -4,6 +4,7 @@ import { TriangleAlert } from '@lucide/vue';
 import { computed, ref } from 'vue';
 
 import Button from '@/components/Button.vue';
+import LogList from '@/components/LogList.vue';
 import PairsTable from '@/components/PairsTable.vue';
 import PayloadDetails from '@/components/PayloadDetails.vue';
 import SqlBlock from '@/components/SqlBlock.vue';
@@ -12,13 +13,32 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import WaterfallRows from '@/components/WaterfallRows.vue';
 import { opColor, opFamilies } from '@/lib/ops';
 import { absolute } from '@/lib/time';
+import type { LogRow } from '@/types/logs';
 import { duration, type TraceView, type WaterfallRow } from '@/types/performance';
 
-const props = defineProps<{ trace: TraceView }>();
+const props = defineProps<{ trace: TraceView; logs: LogRow[] }>();
 
 const org = usePage().props.organization!;
 const total = computed(() => Math.max(props.trace.duration_ms, 0.001));
-const selected = ref<WaterfallRow | null>(null);
+// ?span= opens a span: the link of a log to its span.
+function findRow(rows: WaterfallRow[], id: string): WaterfallRow | null {
+    for (const r of rows) {
+        if (r.id === id) return r;
+        const inner = findRow(r.members ?? [], id);
+        if (inner) return inner;
+    }
+    return null;
+}
+const spanParam = new URL(usePage().url, 'http://localhost').searchParams.get('span');
+const selected = ref<WaterfallRow | null>(spanParam ? findRow(props.trace.rows, spanParam) : null);
+const view = ref<'waterfall' | 'logs'>('waterfall');
+const logCounts = computed(() => {
+    const out: Record<string, number> = {};
+    for (const l of props.logs) {
+        if (l.span_id) out[l.span_id] = (out[l.span_id] ?? 0) + 1;
+    }
+    return out;
+});
 const open = computed({
     get: () => selected.value !== null,
     set: (v: boolean) => {
@@ -92,7 +112,30 @@ const fields = computed(() => {
         </span>
     </p>
 
-    <section aria-label="Waterfall" class="overflow-hidden rounded-xl border bg-card">
+    <div
+        role="tablist"
+        aria-label="Trace views"
+        class="flex w-fit items-center gap-0.5 rounded-md border bg-card p-0.5"
+    >
+        <button
+            v-for="v in ['waterfall', 'logs'] as const"
+            :key="v"
+            type="button"
+            role="tab"
+            :aria-selected="view === v"
+            class="rounded px-3 py-1 text-sm capitalize"
+            :class="view === v ? 'bg-secondary font-medium' : 'text-muted-foreground hover:text-foreground'"
+            @click="view = v"
+        >
+            {{ v }}<template v-if="v === 'logs'"> ({{ logs.length }}{{ logs.length === 500 ? '+' : '' }})</template>
+        </button>
+    </div>
+
+    <LogList v-if="view === 'logs'" :logs="logs">
+        <template #empty>No logs in this trace.</template>
+    </LogList>
+
+    <section v-else aria-label="Waterfall" class="overflow-hidden rounded-xl border bg-card">
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-2.5 text-xs text-muted-foreground">
             <span v-for="f in opFamilies" :key="f.name" class="inline-flex items-center gap-1.5">
                 <span class="size-2 rounded-sm" :style="{ background: f.color }" />{{ f.name }}
@@ -117,7 +160,13 @@ const fields = computed(() => {
             </div>
             <span class="px-4 py-2 text-right font-medium">Duration</span>
         </div>
-        <WaterfallRows :rows="trace.rows" :total="total" :selected="selected?.id ?? ''" @select="selected = $event" />
+        <WaterfallRows
+            :rows="trace.rows"
+            :total="total"
+            :selected="selected?.id ?? ''"
+            :log-counts="logCounts"
+            @select="selected = $event"
+        />
     </section>
 
     <Sheet v-model:open="open">

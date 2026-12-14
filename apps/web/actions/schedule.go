@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+	"go.laravel.com/db"
 
 	"app/models"
 	"app/telemetry"
@@ -234,4 +235,19 @@ func MonitorRuns(ctx context.Context, m models.Monitor, now time.Time) ([]teleme
 
 func latest(ts ...time.Time) time.Time {
 	return slices.MaxFunc(ts, time.Time.Compare)
+}
+
+// MuteMonitor turns a monitor's alerts off or on; its state keeps changing.
+func MuteMonitor(ctx context.Context, m *models.Monitor, muted bool) error {
+	_, err := db.Exec(ctx, `update monitors set muted = ? where id = ? and project_id = ?`, muted, m.ID, m.ProjectID)
+	m.Muted = muted
+	return err
+}
+
+// DeleteMonitor deletes a monitor and its outbox rows; web doesn't write
+// telemetry, so its check-ins stay until the retention, and the SDK's next
+// check-in creates the monitor again, with a new id.
+func DeleteMonitor(ctx context.Context, m *models.Monitor) error {
+	_, err := db.Exec(ctx, `delete from monitors where id = ? and project_id = ?`, m.ID, m.ProjectID)
+	return err
 }

@@ -31,7 +31,9 @@ import {
     type UserRow,
 } from '@/types/performance';
 
+// A route of the requests, or a console command (kind): the same page.
 const props = defineProps<{
+    kind: 'requests' | 'commands';
     project: { name: string; slug: string; platform: string };
     filters: PerformanceFilters;
     range: Range;
@@ -47,11 +49,12 @@ const props = defineProps<{
 
 const { base, link, trace } = usePerformance(props);
 const title = computed(() => `${props.route.method} ${props.route.name}`.trim());
+const commands = computed(() => props.kind === 'commands');
 
 const tiles = computed(() => [
-    { label: 'Requests', value: count(props.stats.count) },
+    { label: commands.value ? 'Runs' : 'Requests', value: count(props.stats.count) },
     {
-        label: 'Server errors (5xx)',
+        label: commands.value ? 'Failed runs' : 'Server errors (5xx)',
         value: percent(props.stats.errors / (props.stats.count || 1)),
         tone: props.stats.errors > 0 ? ('error' as const) : undefined,
     },
@@ -65,25 +68,29 @@ const tiles = computed(() => [
 <template>
     <Head :title="`${title} · ${project.name}`" />
     <PageHeader :title="title">
-        <template #above><BackLink :href="link('/requests')" label="All routes" /></template>
+        <template #above
+            ><BackLink
+                :href="link(commands ? '/commands' : '/requests')"
+                :label="commands ? 'All commands' : 'All routes'"
+        /></template>
         <ViewFilters
             :environment="filters.environment"
             :period="filters.period"
             :environments="environments"
             :user="filters.user"
-            :users="users"
+            :users="commands ? undefined : users"
         />
     </PageHeader>
 
     <EmptyState
         v-if="!stats.count"
-        title="No requests in this period"
-        description="This route had no requests in the period and environment you picked."
+        :title="commands ? 'No runs in this period' : 'No requests in this period'"
+        :description="`This ${commands ? 'command' : 'route'} had no ${commands ? 'runs' : 'requests'} in the period and environment you picked.`"
     />
 
     <template v-else>
         <StatTiles :items="tiles" />
-        <RequestCharts :series="series" :stats="stats" :step="range.step" />
+        <RequestCharts :series="series" :stats="stats" :step="range.step" :commands="commands" />
 
         <section v-if="spans.queries.length" class="flex flex-col gap-2">
             <h2 class="text-base font-semibold">Queries</h2>
@@ -99,8 +106,10 @@ const tiles = computed(() => [
         </section>
 
         <section v-if="issues.length" class="flex flex-col gap-2">
-            <h2 class="text-base font-semibold">Issues on this route</h2>
-            <p class="text-xs text-muted-foreground">Errors whose transaction is this route's path, every method.</p>
+            <h2 class="text-base font-semibold">Issues on this {{ commands ? 'command' : 'route' }}</h2>
+            <p class="text-xs text-muted-foreground">
+                Errors whose transaction is this {{ commands ? 'command' : "route's path, every method" }}.
+            </p>
             <DataTable :columns="['Issue', 'Events', 'Last seen']">
                 <tr v-for="i in issues" :key="i.issue_id">
                     <td class="max-w-0 min-w-64 px-4 py-2">
@@ -116,12 +125,15 @@ const tiles = computed(() => [
         </section>
 
         <section class="flex flex-col gap-2">
-            <h2 class="text-base font-semibold">Slowest requests</h2>
+            <h2 class="text-base font-semibold">{{ commands ? 'Latest runs' : 'Slowest requests' }}</h2>
             <DataTable :columns="['When', 'Duration', 'Status', 'Environment', 'Trace']">
                 <tr v-for="s in transactions" :key="s.trace_id + s.ts">
                     <td class="px-4 py-2 text-xs whitespace-nowrap"><RelativeTime :at="s.ts" /></td>
                     <td class="px-4 py-2"><DurationBadge :ms="s.duration_ms" :slow="300" :very-slow="1000" /></td>
-                    <td class="px-4 py-2 tabular-nums">{{ s.http_status ?? '—' }}</td>
+                    <td v-if="commands" class="px-4 py-2">
+                        <Badge :tone="!s.status || s.status === 'ok' ? 'green' : 'red'">{{ s.status || 'ok' }}</Badge>
+                    </td>
+                    <td v-else class="px-4 py-2 tabular-nums">{{ s.http_status ?? '—' }}</td>
                     <td class="px-4 py-2">{{ s.environment || '(none)' }}</td>
                     <td class="px-4 py-2">
                         <Link :href="trace(s.trace_id, s.ts)" class="font-mono text-xs hover:underline">{{

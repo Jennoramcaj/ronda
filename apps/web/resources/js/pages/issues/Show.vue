@@ -8,12 +8,14 @@ import BackLink from '@/components/BackLink.vue';
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
 import EmptyState from '@/components/EmptyState.vue';
+import LogList from '@/components/LogList.vue';
 import PayloadDetails from '@/components/PayloadDetails.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
 import SelectField from '@/components/SelectField.vue';
 import StackTrace from '@/components/StackTrace.vue';
 import StatTiles from '@/components/StatTiles.vue';
 import { absolute, ago } from '@/lib/time';
+import type { LogRow } from '@/types/logs';
 import {
     environmentLabel,
     type EventView,
@@ -33,6 +35,7 @@ const props = defineProps<{
     event: EventView | null;
     neighbors: { first: string; previous: string; next: string; latest: string } | null;
     traceUrl: string | null;
+    traceLogs: LogRow[];
     members: { id: number; name: string }[];
     environments: { environment: string; times_seen: number; last_seen: string }[];
     history: HistoryEntry[];
@@ -343,6 +346,10 @@ const timeline = computed(() => {
                         }}</pre>
                     </details>
                 </Card>
+                <section v-if="traceLogs.length" class="flex flex-col gap-2">
+                    <h2 class="text-base font-semibold">Logs in this trace</h2>
+                    <LogList :logs="traceLogs" />
+                </section>
             </div>
 
             <aside class="flex min-w-0 flex-col gap-6">

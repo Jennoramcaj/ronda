@@ -61,10 +61,14 @@ const tabs = computed<Tab[]>(() => {
             ['Dashboard', '/dashboard', true],
             ['Issues', '', true],
             ['Requests', '/requests', t.requests],
+            ['Jobs', '/jobs', t.jobs],
+            ['Commands', '/commands', t.commands],
+            ['Scheduler', '/scheduler', t.scheduler],
             ['Queries', '/queries', t.queries],
             ['N+1', '/n-plus-one', t.n_plus_one],
             ['Outgoing HTTP', '/outgoing-http', t.outgoing_http],
             ['Cache', '/cache', t.cache],
+            ['Logs', '/logs', t.logs],
             ['Users', '/users', t.requests],
         ];
         const at = (suffix: string) =>

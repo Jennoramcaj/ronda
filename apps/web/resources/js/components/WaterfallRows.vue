@@ -7,7 +7,8 @@ import { opColor } from '@/lib/ops';
 import { duration, type WaterfallRow } from '@/types/performance';
 
 // Rows of the trace waterfall, as the backend built them: this component only draws.
-defineProps<{ rows: WaterfallRow[]; total: number; selected: string }>();
+// logCounts: the logs of each span, by span id.
+defineProps<{ rows: WaterfallRow[]; total: number; selected: string; logCounts?: Record<string, number> }>();
 const emit = defineEmits<{ select: [row: WaterfallRow] }>();
 
 const expanded = ref<Set<string>>(new Set());
@@ -53,6 +54,12 @@ const pct = (ms: number, total: number) => `${Math.max(0, (ms / total) * 100)}%`
                 >
                 <span v-if="row.parent_missing" class="shrink-0 text-muted-foreground italic">parent missing</span>
                 <span
+                    v-if="logCounts?.[row.id]"
+                    class="shrink-0 rounded-full bg-data-info/15 px-1.5 font-medium text-data-info"
+                    :title="`${logCounts[row.id]} log${logCounts[row.id] > 1 ? 's' : ''} on this span`"
+                    >{{ logCounts[row.id] }} log{{ logCounts[row.id] > 1 ? 's' : '' }}</span
+                >
+                <span
                     v-if="row.errors.length"
                     class="shrink-0 rounded-full bg-data-error px-1.5 font-medium text-white"
                     :title="row.errors.map((e) => e.title).join('\n')"
@@ -78,6 +85,7 @@ const pct = (ms: number, total: number) => `${Math.max(0, (ms / total) * 100)}%`
             :rows="row.members"
             :total="total"
             :selected="selected"
+            :log-counts="logCounts"
             @select="emit('select', $event)"
         />
     </template>
