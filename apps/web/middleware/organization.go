@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/models"
+	"app/telemetry"
 )
 
 type organizationKey struct{}
@@ -44,7 +45,26 @@ func (Organization) Handle(r *web.Request, next web.Next) *web.Response {
 	r.Session().Put(LastOrganizationKey, org.Slug)
 	inertia.Share(r, "organization", models.OrganizationSummary{ID: org.ID, Name: org.Name, Slug: org.Slug, Role: role})
 	inertia.Share(r, "projects", projects)
+	// On a project's routes, the layout draws its tabs: only the views it has data for.
+	if slug := r.PathValue("project"); slug != "" {
+		for _, p := range projects {
+			if p.Slug != slug {
+				continue
+			}
+			tabs, err := telemetry.ProjectTabs(r, p.ID, p.NPlusOneThreshold)
+			if err != nil {
+				return web.Fail(err)
+			}
+			inertia.Share(r, "currentProject", CurrentProject{ProjectSummary: p, Tabs: tabs})
+		}
+	}
 	return next(r.WithContext(context.WithValue(r.Context(), organizationKey{}, currentOrganization{org, role})))
+}
+
+// CurrentProject is the project of the route, as the layout shows it.
+type CurrentProject struct {
+	models.ProjectSummary
+	Tabs telemetry.Tabs `json:"tabs"`
 }
 
 // LastOrganizationKey and LastProjectKey hold, in the session, the slugs

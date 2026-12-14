@@ -6,15 +6,29 @@ dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react
 **`docs/architecture.md` è la fonte di tutte le decisioni.** Leggilo prima di lavorare su una nuova
 area; se il codice deve divergere, prima si aggiorna il documento.
 
-Stato: **fase 1 completa**, in attesa del gate (due settimane in produzione sulle proprie app senza
-eventi persi, `docs/deploy.md` § 7). Poi fase 2 (transaction e trace). Non anticipare il lavoro delle
-fasi successive.
+Stato: **fase 1 completa** su `main`, in produzione e in attesa del gate (due settimane sulle proprie app
+senza eventi persi, `docs/deploy.md` § 7): `main` non si tocca. **Fase 2 completa sul branch
+`fase-2`**, in attesa del gate della fase 1 per il merge: transaction e span da ingest agli aggregati
+continui (al minuto, orari, giornalieri), N+1 in ingestion, rate limit per categoria, viste richieste,
+query, N+1, HTTP in uscita e cache (`apps/web/telemetry`, `Range` sceglie gli aggregati), trace
+dell'organizzazione con waterfall ed errori, interfaccia rifatta con shadcn-vue. Il gate della fase 2
+(confronto con Nightwatch) è descritto in `docs/gate-fase-2.md`. **Fase 3A completa sul branch `fase-3`**
+(da `fase-2`, che non si tocca): tentativi dei job (`queue.process`) con `job_stats` ai tre livelli,
+check-in e monitor (stato calcolato solo dal tick `monitors.evaluate` del worker, alert
+`monitor_missed`/`monitor_failed`/`monitor_recovered`), log strutturati con `log_counts_1m` e rate limit
+`logs_per_minute`. **Fase 3B completa sul branch `fase-3`**, quindi **fase 3 completa, in attesa dei gate
+delle fasi 1 e 2**: viste di job, comandi (le pagine delle richieste per un altro `telemetry.Kind`),
+scheduler (run accoppiati e run mancati, mute e delete) e log (ricerca keyset in sola lettura con
+`statement_timeout`, istogramma, Live), log nella trace e nell'evento. **Timestamp vecchi:** un evento più
+vecchio di 24 ore (`store.LateAfter`) si salva alla ricezione, le righe delle altre hypertable si
+scartano (`too_old` in `client_outcomes`): nessuna riga finisce in un chunk compresso (hotfix su `main`,
+docs/architecture.md § Sicurezza). Non anticipare il lavoro delle fasi successive.
 
 ## Layout
 
 ```
 apps/web/            Laravel Go (module `app`): dashboard Inertia + Vue e worker. Ha il suo CLAUDE.md/AGENTS.md
-apps/ingest/         Go puro (module `ronda/ingest`): cmd/ingest e internal/ per dominio; cmd/recorder e cmd/fixtures solo sviluppo
+apps/ingest/         Go puro (module `ronda/ingest`): cmd/ingest e internal/ per dominio; cmd/recorder, cmd/fixtures e cmd/replay solo sviluppo
 pkg/telemetry/       Go puro (module `ronda/telemetry`): envelope, event (parsing, scrubbing, fingerprint)
 fixtures/            envelope reali degli SDK (vedi fixtures/README.md)
 tools/sandbox/       app sandbox e runner di cattura delle fixture: codice di test, mai in build o immagini
@@ -46,9 +60,9 @@ cd apps/web && npm run types:check && npm run check && npm run build
 # Per mandare le mail a Mailpit: MAIL_MAILER=smtp MAIL_HOST=127.0.0.1 MAIL_PORT=1025 MAIL_ENCRYPTION=none
 cd apps/web && laravel dev
 
-# Worker da solo (job in coda + tick alerts.outbox, alerts.deliver, alerts.prune)
+# Worker da solo (job in coda + tick alerts.outbox, alerts.deliver, alerts.prune, monitors.evaluate)
 cd apps/web && go run . queue:work
-# Un giro di outbox e consegne, subito (debug)
+# Un giro di valutazione dei monitor, outbox e consegne, subito (debug)
 cd apps/web && go run . ronda:alerts:run
 
 # Progetto e chiave DSN da console (stesso codice della UI; --owner serve per un'organizzazione nuova)
@@ -82,6 +96,21 @@ deploy/restore-test.sh                          # backup e ripristino con pre/po
 
 # Registratore di envelope (DSN: http://public@127.0.0.1:8099/1)
 go run ./apps/ingest/cmd/recorder
+
+# Benchmark di ingest: transaction a ritmo costante (apps/ingest/README.md); gli aggregati sono nello
+# schema `aggregates` (per esempio `aggregates.transaction_stats_1m`)
+go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 800 -spans 30
+# Dati per le viste: una fixture con i suoi span (-spans -1), durate variabili
+go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 3 -spans -1 \
+  -fixture fixtures/envelopes/sentry.php.laravel/4.31.0/n-plus-one-transaction.envelope -duration 10m
+go test ./pkg/telemetry/normalize -run '^$' -fuzz FuzzNormalizeSQL -fuzztime 30s
+go test ./pkg/telemetry/normalize -run '^$' -fuzz FuzzNormalizeURL -fuzztime 30s
+cd apps/web && go test ./telemetry -run '^$' -fuzz FuzzBuildTrace -fuzztime 30s   # waterfall con genitori ostili
+go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseTransaction -fuzztime 30s
+go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseCheckIn -fuzztime 30s
+go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseLogs -fuzztime 30s
+# Log a ritmo costante: envelope con un item di 100 log (body ~200 byte, 5 attributi)
+go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 200 -logs 100 -duration 60s
 ```
 
 ## Regole non negoziabili
@@ -135,7 +164,12 @@ go run ./apps/ingest/cmd/recorder
 - I test che hanno bisogno di eventi li inseriscono dalle fixture vere con `storeEvent`
   (`tests/feature/telemetry_helpers_test.go`), che passa da `ronda/telemetry/event`.
 - Il lavoro periodico è un tick in `commands/alerts.go` con `When: host.IsWorker()`: mai in `web`.
-  Le righe condivise tra worker si prendono con `FOR UPDATE SKIP LOCKED`.
+  Le righe condivise tra worker si prendono con `FOR UPDATE SKIP LOCKED`. Il tempo dei tick viene da
+  `date.Now(ctx)` passato come parametro, mai `now()` nell'SQL, così i test usano l'orologio finto.
+- Lo stato dei monitor lo scrive solo il worker (`actions.EvaluateMonitors`); ingest ha i `GRANT` solo
+  per configurazione e ultimo check-in. Le attività di monitor e issue diventano consegne separate.
+- I test della dashboard girano in una transazione (`RefreshDatabase`): la concorrenza tra worker si
+  prova negli integration test di ingest, con processi `ronda:alerts:run` veri.
 - Le richieste HTTP verso URL scelti dagli utenti passano solo da `services.From(ctx).Webhooks`
   (`support/webhook`): IP risolto controllato alla connessione, niente redirect, niente proxy. Gli errori
   e `last_error` non contengono mai l'URL di un webhook (`actions.MaskURL`).

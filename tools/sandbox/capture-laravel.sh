@@ -66,8 +66,8 @@ compose build --quiet
 compose run --rm -T laravel sh -c '
     composer install --no-interaction --quiet
     [ -f .env ] || { cp .env.example .env && php artisan key:generate --quiet; }
-    touch database/database.sqlite
     php artisan migrate:fresh --seed --force --quiet
+    php artisan migrate:fresh --database=pgsql --seed --force --quiet
 '
 
 # start_server RATE: (re)creates the container with the given traces sample rate.
@@ -140,7 +140,11 @@ scenario() {
 
 get() { curl -s -o /dev/null "$WEB/scenarios/$1"; }
 job() { get queue-job && artisan queue:work --stop-when-empty --quiet; }
-schedule() { artisan schedule:run --quiet; }
+failing_job() { get queue-job-failed && artisan queue:work --stop-when-empty --quiet; }
+released_job() { get queue-job-released && artisan queue:work --stop-when-empty --quiet; }
+# The worker kills itself on the timeout: a second run finds nothing left with one try.
+slow_job() { get queue-job-timeout && { artisan queue:work --stop-when-empty --quiet || true; } && artisan queue:work --stop-when-empty --quiet; }
+schedule() { compose exec -T -e SANDBOX_SCHEDULE="${1:-heartbeat}" laravel php artisan schedule:run --quiet; }
 many() { local i; for i in $(seq 1 "$2"); do get "$1"; done; }
 
 start_server 1.0
@@ -150,12 +154,22 @@ scenario capture-message "event transaction" "" get capture-message
 scenario user-context "event transaction" "" get user-context
 scenario custom-fingerprint "event transaction" "" get custom-fingerprint
 scenario queries "transaction" "" get queries
+scenario queries-pgsql "transaction" "" get queries-pgsql
+scenario slow-query "transaction" "" get slow-query
 scenario n-plus-one "transaction" "" get n-plus-one
 scenario http-client "transaction transaction" "" get http-client
+scenario http-client-ids "transaction transaction transaction transaction" "" get http-client-ids
 scenario cache "transaction" "" get cache
+scenario cache-keys "transaction" "" get cache-keys
 scenario queue-job "transaction transaction" "" job
-scenario scheduler "check_in check_in" "" schedule
+scenario queue-job-failed "event transaction transaction transaction" "" failing_job
+scenario console-command "transaction" "" artisan sandbox:digest
+scenario queue-job-released "transaction transaction transaction" "" released_job
+scenario queue-job-timeout "transaction" "event log" slow_job
+scenario scheduler "check_in check_in" "" schedule heartbeat
+scenario scheduler-failed "check_in check_in" "" schedule failing
 scenario log "log transaction" "" get log
+scenario log-structured "log transaction" "" get log-structured
 scenario before-send-discard "client_report transaction" "" get before-send-discard
 # /up is in ignore_transactions: an event processor drops its transaction and sentry-php reports it.
 scenario ignored-transaction "client_report" "" curl -s -o /dev/null "$WEB/up"

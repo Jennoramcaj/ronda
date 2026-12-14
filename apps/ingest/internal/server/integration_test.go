@@ -61,7 +61,8 @@ func integration(t *testing.T) (*pgxpool.Pool, string) {
 	}
 	t.Cleanup(admin.Close)
 	// Each test starts from empty tables.
-	_, err = admin.Exec(context.Background(), `truncate organizations, projects, project_keys, issues, issue_activity, events, client_outcomes restart identity cascade`)
+	_, err = admin.Exec(context.Background(), `truncate organizations, projects, project_keys, issues, issue_activity, events, client_outcomes,
+		transactions, spans, span_groups, query_repeats, monitors, monitor_activity, check_ins, logs restart identity cascade`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +96,13 @@ func setup(base string) error {
 
 	// migrate, then migrate:fresh: the second run checks that dropping and
 	// recreating the schema rebuilds hypertables and their policies.
+	// The continuous aggregates live in their own schema, out of the search
+	// path, so migrate:fresh doesn't try DROP VIEW on them: they go with the
+	// hypertables they read.
+	// The aggregate migrations meet no job (their first runs are an interval
+	// later), but a job racing a test's truncate fails it with "tuple
+	// concurrently updated": jobs are unscheduled, and tests refresh the
+	// aggregates themselves.
 	for _, command := range []string{"migrate", "migrate:fresh"} {
 		cmd := exec.Command("go", "run", ".", command, "--force")
 		cmd.Dir = filepath.Join("..", "..", "..", "web")
@@ -103,7 +111,24 @@ func setup(base string) error {
 			return &migrateError{err, string(out)}
 		}
 	}
-	return nil
+	return whileJobsRun(ctx, adminURL, `select alter_job(job_id, scheduled => false) from timescaledb_information.jobs where job_id >= 1000`)
+}
+
+// whileJobsRun runs sql, again while it fails because a background job is
+// updating the same catalog rows.
+func whileJobsRun(ctx context.Context, url, sql string) error {
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	for range 50 {
+		if _, err = conn.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "tuple concurrently") {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return err
 }
 
 type migrateError struct {
@@ -146,8 +171,12 @@ func integrationHarnessWith(t *testing.T, url string) (*harness, *pgxpool.Pool, 
 		t.Fatal(err)
 	}
 
+	// The fixtures were recorded days ago: tests that are not about late rows
+	// take them as they are. late_test.go restores the production rules.
 	cfg := testConfig()
+	cfg.EventsRetention = 10 * 365 * 24 * time.Hour
 	h := newHarness(t, cfg, db, keySource{})
+	h.srv.lateAfter = cfg.EventsRetention
 	keys := h.srv.keys
 	if err := keys.Load(ctx, db); err != nil {
 		t.Fatal(err)
@@ -183,27 +212,27 @@ func TestIntegrationFixturesBecomeIssues(t *testing.T) {
 		t.Fatalf("%d events dropped", d)
 	}
 
-	// 5 Laravel events and 2 Vue events; transactions, spans, logs, sessions and check-ins are not stored.
-	if n := query[int64](t, admin, `select count(*) from events where project_id = 1`); n != 5 {
-		t.Errorf("Laravel events: %d, want 5", n)
+	// 7 Laravel events (the failing queue job and the failing scheduled command add one each) and 2 Vue events.
+	if n := query[int64](t, admin, `select count(*) from events where project_id = 1`); n != 7 {
+		t.Errorf("Laravel events: %d, want 7", n)
 	}
 	if n := query[int64](t, admin, `select count(*) from events where project_id = 2`); n != 2 {
 		t.Errorf("Vue events: %d, want 2", n)
 	}
-	if n := query[int64](t, admin, `select count(*) from issues where project_id = 1`); n != 5 {
-		t.Errorf("Laravel issues: %d, want 5", n)
+	if n := query[int64](t, admin, `select count(*) from issues where project_id = 1`); n != 7 {
+		t.Errorf("Laravel issues: %d, want 7", n)
 	}
 	if n := query[int64](t, admin, `select count(*) from issues where project_id = 2`); n != 2 {
 		t.Errorf("Vue issues: %d, want 2", n)
 	}
-	if n := query[int64](t, admin, `select count(*) from issue_activity where kind = 'new'`); n != 7 {
-		t.Errorf("new issues in the outbox: %d, want 7", n)
+	if n := query[int64](t, admin, `select count(*) from issue_activity where kind = 'new'`); n != 9 {
+		t.Errorf("new issues in the outbox: %d, want 9", n)
 	}
 	if parts := query[string](t, admin, `select fingerprint_parts::text from issues where title like 'UnexpectedValueException%'`); parts != `["sandbox", "custom-fingerprint"]` {
 		t.Errorf("custom fingerprint parts: %s", parts)
 	}
-	if n := query[int64](t, admin, `select count(*) from events e join issues i using (project_id, fingerprint)`); n != 7 {
-		t.Errorf("events joined to their issue: %d, want 7", n)
+	if n := query[int64](t, admin, `select count(*) from events e join issues i using (project_id, fingerprint)`); n != 9 {
+		t.Errorf("events joined to their issue: %d, want 9", n)
 	}
 
 	// Client reports: before_send from Laravel, sample_rate from Vue.
@@ -217,14 +246,14 @@ func TestIntegrationFixturesBecomeIssues(t *testing.T) {
 	// SDK retries: the same envelopes again change nothing.
 	sendFixtures(t, h, "sentry.php.laravel", 1, keyA)
 	sendFixtures(t, h, "sentry.javascript.vue", 2, keyB)
-	if n := query[int64](t, admin, `select count(*) from events`); n != 7 {
-		t.Errorf("events after resending: %d, want 7", n)
+	if n := query[int64](t, admin, `select count(*) from events`); n != 9 {
+		t.Errorf("events after resending: %d, want 9", n)
 	}
-	if n := query[int64](t, admin, `select sum(times_seen) from issues`); n != 7 {
-		t.Errorf("times_seen after resending: %d, want 7", n)
+	if n := query[int64](t, admin, `select sum(times_seen) from issues`); n != 9 {
+		t.Errorf("times_seen after resending: %d, want 9", n)
 	}
-	if n := query[int64](t, admin, `select count(*) from issue_activity`); n != 7 {
-		t.Errorf("outbox after resending: %d, want 7", n)
+	if n := query[int64](t, admin, `select count(*) from issue_activity`); n != 9 {
+		t.Errorf("outbox after resending: %d, want 9", n)
 	}
 }
 
@@ -241,7 +270,7 @@ func TestIntegrationResolvedIssueRegresses(t *testing.T) {
 	}
 
 	// The same error again, as a new event.
-	again := bytes.Replace(body, []byte("eed64f439ef8442c94686461f5bff4c8"), []byte("eed64f439ef8442c94686461f5bff4c9"), 1)
+	again := bytes.Replace(body, []byte(fixtureEventID(t)), []byte(fixtureEventID(t)[:31]+"9"), 1)
 	if bytes.Equal(again, body) {
 		t.Fatal("event id not found in the fixture")
 	}
@@ -386,11 +415,29 @@ func TestIntegrationFreshSchemaHasHypertablesAndPolicies(t *testing.T) {
 			join timescaledb_information.hypertables h using (hypertable_schema, hypertable_name)
 			where not h.compression_enabled
 			union all
-			select proc_name || ' ' || hypertable_name || ' ' || coalesce(config->>'compress_after', config->>'drop_after')
+			select proc_name || ' ' || hypertable_name || ' ' || coalesce(config->>'compress_after', config->>'drop_after', config->>'start_offset')
 			from timescaledb_information.jobs where hypertable_name is not null
 		) s`)
-	want := "client_outcomes 7 days, events 1 day compressed, policy_compression events 1 day, " +
-		"policy_retention client_outcomes 30 days, policy_retention events 30 days"
+	want := "check_ins 1 day compressed, client_outcomes 7 days, events 1 day compressed, logs 1 day compressed, " +
+		"policy_compression check_ins 1 day, " +
+		"policy_compression events 1 day, policy_compression issue_counts_1h 7 days, policy_compression issue_counts_1m 1 day, " +
+		"policy_compression job_stats_1d 7 days, policy_compression job_stats_1h 7 days, policy_compression job_stats_1m 1 day, " +
+		"policy_compression log_counts_1m 1 day, policy_compression logs 1 day, " +
+		"policy_compression query_repeats 1 day, " +
+		"policy_compression span_stats_1d 7 days, policy_compression span_stats_1h 7 days, policy_compression span_stats_1m 1 day, policy_compression spans 1 day, " +
+		"policy_compression transaction_stats_1d 7 days, policy_compression transaction_stats_1h 7 days, policy_compression transaction_stats_1m 1 day, policy_compression transactions 1 day, " +
+		"policy_refresh_continuous_aggregate issue_counts_1h 3 days, policy_refresh_continuous_aggregate issue_counts_1m 03:00:00, " +
+		"policy_refresh_continuous_aggregate job_stats_1d 3 days, policy_refresh_continuous_aggregate job_stats_1h 3 days, policy_refresh_continuous_aggregate job_stats_1m 03:00:00, " +
+		"policy_refresh_continuous_aggregate log_counts_1m 03:00:00, " +
+		"policy_refresh_continuous_aggregate span_stats_1d 3 days, policy_refresh_continuous_aggregate span_stats_1h 3 days, policy_refresh_continuous_aggregate span_stats_1m 03:00:00, " +
+		"policy_refresh_continuous_aggregate transaction_stats_1d 3 days, policy_refresh_continuous_aggregate transaction_stats_1h 3 days, policy_refresh_continuous_aggregate transaction_stats_1m 03:00:00, " +
+		"policy_retention check_ins 30 days, policy_retention client_outcomes 30 days, policy_retention events 30 days, " +
+		"policy_retention issue_counts_1h 395 days, policy_retention issue_counts_1m 30 days, " +
+		"policy_retention job_stats_1d 395 days, policy_retention job_stats_1h 395 days, policy_retention job_stats_1m 30 days, " +
+		"policy_retention log_counts_1m 30 days, policy_retention logs 30 days, policy_retention query_repeats 30 days, " +
+		"policy_retention span_stats_1d 395 days, policy_retention span_stats_1h 395 days, policy_retention span_stats_1m 30 days, policy_retention spans 7 days, " +
+		"policy_retention transaction_stats_1d 395 days, policy_retention transaction_stats_1h 395 days, policy_retention transaction_stats_1m 30 days, policy_retention transactions 30 days, " +
+		"query_repeats 1 day compressed, spans 1 day compressed, transactions 1 day compressed"
 	if got != want {
 		t.Errorf("after migrate:fresh:\n got %s\nwant %s", got, want)
 	}
@@ -398,7 +445,7 @@ func TestIntegrationFreshSchemaHasHypertablesAndPolicies(t *testing.T) {
 		select count(*) from information_schema.columns
 		where table_schema = 'public' and data_type = 'timestamp without time zone'
 		  and table_name in ('users', 'organizations', 'organization_user', 'projects', 'project_keys',
-		                     'issues', 'issue_activity', 'events', 'client_outcomes')`); n != 0 {
+		                     'issues', 'issue_activity', 'events', 'client_outcomes', 'monitors', 'monitor_activity', 'check_ins', 'logs')`); n != 0 {
 		t.Errorf("%d application columns are timestamp without time zone", n)
 	}
 }
@@ -484,7 +531,7 @@ func TestIntegrationBatchIsOneTransaction(t *testing.T) {
 	}
 	t.Cleanup(func() { admin.Exec(context.Background(), `grant update (times_seen) on issues to ronda_ingest`) })
 
-	again := bytes.Replace(body, []byte("eed64f439ef8442c94686461f5bff4c8"), []byte("eed64f439ef8442c94686461f5bff4ca"), 1)
+	again := bytes.Replace(body, []byte(fixtureEventID(t)), []byte(fixtureEventID(t)[:31]+"a"), 1)
 	if got := h.do(t, request{key: keyA, body: again}).StatusCode; got != 200 {
 		t.Fatal(got)
 	}
@@ -511,7 +558,7 @@ func TestIntegrationContentEncodings(t *testing.T) {
 	for i, enc := range []string{"gzip", "deflate", "br", "zstd"} {
 		// A distinct event id per encoding, so each one is a new event.
 		id := []byte("eed64f439ef8442c94686461f5bff4d" + strconv.Itoa(i))
-		event := bytes.Replace(body, []byte("eed64f439ef8442c94686461f5bff4c8"), id, 1)
+		event := bytes.Replace(body, []byte(fixtureEventID(t)), id, 1)
 		if got := h.do(t, request{key: keyA, body: compress(t, enc, event), header: map[string]string{"Content-Encoding": enc}}).StatusCode; got != 200 {
 			t.Errorf("%s: %d", enc, got)
 		}
@@ -535,7 +582,7 @@ func TestIntegrationContentEncodings(t *testing.T) {
 func TestIntegrationBackpressureHeaders(t *testing.T) {
 	h, admin, db, keys := integrationHarness(t)
 	ctx := context.Background()
-	if _, err := admin.Exec(ctx, `update projects set events_per_minute = 1 where id = 2`); err != nil {
+	if _, err := admin.Exec(ctx, `update projects set errors_per_minute = 1 where id = 2`); err != nil {
 		t.Fatal(err)
 	}
 	if err := keys.Load(ctx, db); err != nil {
@@ -544,9 +591,7 @@ func TestIntegrationBackpressureHeaders(t *testing.T) {
 	body := eventEnvelope(simpleEvent)
 	h.do(t, request{project: 2, key: keyB, body: body})
 	resp := h.do(t, request{project: 2, key: keyB, body: body})
-	limits := strings.Split(resp.Header.Get("X-Sentry-Rate-Limits"), ":")
-	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "60" || len(limits) != 4 || limits[0] != "60" ||
-		!slices.Contains(strings.Split(limits[1], ";"), "error") || limits[2] != "key" {
+	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "60" || resp.Header.Get("X-Sentry-Rate-Limits") != "60:error:project:project_rate_limit" {
 		t.Errorf("429: %d, Retry-After %q, X-Sentry-Rate-Limits %q", resp.StatusCode, resp.Header.Get("Retry-After"), resp.Header.Get("X-Sentry-Rate-Limits"))
 	}
 
@@ -587,10 +632,15 @@ func TestIntegrationUnsupportedItemsAndReportsAreCounted(t *testing.T) {
 		select string_agg(x, ', ' order by x) from (
 			select project_id || ' ' || category || ' ' || reason || ' ' || sum(quantity) as x
 			from client_outcomes group by project_id, category, reason) o`)
-	want := "1 span event_processor 5, 1 transaction event_processor 1, 1 transaction unsupported_item 1, " +
-		"2 future_category brand new reason 3, 2 hologram unsupported_item 1, 2 span unsupported_item 13"
+	// Transactions and spans are stored since phase 2: only the client
+	// reports and the unknown item remain.
+	want := "1 span event_processor 5, 1 transaction event_processor 1, " +
+		"2 future_category brand new reason 3, 2 hologram unsupported_item 1"
 	if got != want {
 		t.Errorf("client_outcomes:\n got %s\nwant %s", got, want)
+	}
+	if got := query[string](t, admin, `select (select count(*) from transactions) || ' ' || (select count(*) from spans)`); got != "2 28" {
+		t.Errorf("transactions and spans: %s, want 2 28 (16 Laravel spans, 12 Vue spans below their segment)", got)
 	}
 	if n := query[int64](t, admin, `select count(*) from events`); n != 0 {
 		t.Errorf("%d events stored from unsupported items", n)
@@ -629,7 +679,7 @@ func TestIntegrationDroppedBatchesShowInMetrics(t *testing.T) {
 func laravelEvent(t *testing.T, last, env string) []byte {
 	t.Helper()
 	file := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "unhandled-exception-event.envelope")
-	body := bytes.Replace(readFile(t, file), []byte("eed64f439ef8442c94686461f5bff4c8"), []byte("eed64f439ef8442c94686461f5bff4"+last), 1)
+	body := bytes.Replace(readFile(t, file), []byte(fixtureEventID(t)), []byte(fixtureEventID(t)[:30]+last), 1)
 	if env != "" {
 		body = bytes.ReplaceAll(body, []byte(`"environment":"sandbox"`), []byte(`"environment":`+env))
 	}
@@ -832,4 +882,19 @@ func TestIntegrationNewIssueAlertReachesMailpit(t *testing.T) {
 			t.Errorf("the email doesn't contain %q:\n%s", want, message.Text)
 		}
 	}
+}
+
+// fixtureEventID is the event_id of the unhandled exception fixture, in its
+// envelope header: tests derive other events from it.
+func fixtureEventID(t *testing.T) string {
+	t.Helper()
+	file := filepath.Join("..", "..", "..", "..", "fixtures", "envelopes", "sentry.php.laravel", "4.31.0", "unhandled-exception-event.envelope")
+	header, _, _ := bytes.Cut(readFile(t, file), []byte("\n"))
+	var h struct {
+		EventID string `json:"event_id"`
+	}
+	if err := json.Unmarshal(header, &h); err != nil || len(h.EventID) != 32 {
+		t.Fatalf("no event_id in the fixture header: %v", err)
+	}
+	return h.EventID
 }

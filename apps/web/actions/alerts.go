@@ -24,8 +24,9 @@ func CreateDefaultChannel(ctx context.Context, org *models.Organization) (models
 	return channel, model.Create(ctx, &channel)
 }
 
-// CreateDefaultRule sends a project's new issues and regressions to the
-// first email channel of its organization, when there is one.
+// CreateDefaultRule sends a project's new issues, regressions, missed and
+// failed monitors to the first email channel of its organization, when there
+// is one.
 func CreateDefaultRule(ctx context.Context, project *models.Project) error {
 	channels, err := db.Select[int64](ctx, `
 		select id from alert_channels where organization_id = ? and type = 'email' order by id limit 1`, project.OrganizationID)
@@ -35,7 +36,7 @@ func CreateDefaultRule(ctx context.Context, project *models.Project) error {
 	rule := models.AlertRule{
 		ProjectID: project.ID,
 		Name:      "New issues and regressions",
-		Triggers:  models.TextArray{models.TriggerNew, models.TriggerRegressed},
+		Triggers:  models.TextArray{models.TriggerNew, models.TriggerRegressed, models.TriggerMonitorMissed, models.TriggerMonitorFailed},
 		Enabled:   true,
 	}
 	if err := model.Create(ctx, &rule); err != nil {

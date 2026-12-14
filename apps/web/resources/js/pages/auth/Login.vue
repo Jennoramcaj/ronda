@@ -30,7 +30,7 @@ defineProps<{ canRegister: boolean }>();
         />
         <Button type="submit" :disabled="processing">Log in</Button>
     </Form>
-    <div class="mt-4 flex justify-between text-sm text-gray-600 dark:text-gray-400">
+    <div class="mt-4 flex justify-between text-sm text-muted-foreground">
         <Link href="/forgot-password" class="underline">Forgot your password?</Link>
         <Link v-if="canRegister" href="/register" class="underline">Create the first account</Link>
     </div>

@@ -1,3 +1,3 @@
 {}
 {"type":"client_report"}
-{"timestamp":1796661540.510193,"discarded_events":[{"category":"error","reason":"before_send","quantity":1}]}
+{"timestamp":1796816770.020215,"discarded_events":[{"category":"error","reason":"before_send","quantity":1}]}

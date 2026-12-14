@@ -7,6 +7,6 @@ import Card from '@/components/Card.vue';
 <template>
     <Head title="Welcome" />
     <Card title="You're not in an organization yet">
-        <p class="text-sm text-gray-600 dark:text-gray-400">Ask an owner or admin of an organization to invite you.</p>
+        <p class="text-sm text-muted-foreground">Ask an owner or admin of an organization to invite you.</p>
     </Card>
 </template>

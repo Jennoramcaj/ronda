@@ -5,7 +5,7 @@ import { computed } from 'vue';
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
 import ConfirmsPassword from '@/components/ConfirmsPassword.vue';
-import SettingsNav from '@/components/SettingsNav.vue';
+import PageHeader from '@/components/PageHeader.vue';
 import TextField from '@/components/TextField.vue';
 
 const props = defineProps<{
@@ -29,8 +29,10 @@ function disable() {
 
 <template>
     <Head title="Two-factor authentication" />
-    <h1 class="text-xl font-semibold">Settings</h1>
-    <SettingsNav />
+    <PageHeader
+        title="Two-factor authentication"
+        description="A code from an authenticator app, on top of your password."
+    />
 
     <Card
         title="Two-factor authentication"
@@ -44,20 +46,22 @@ function disable() {
             <p class="text-sm font-medium">
                 Save these recovery codes somewhere safe. Each works once, and they won't be shown again.
             </p>
-            <ul class="grid max-w-sm grid-cols-2 gap-1 rounded-md bg-gray-100 p-3 font-mono text-sm dark:bg-gray-800">
+            <ul class="grid max-w-sm grid-cols-2 gap-1 rounded-md bg-muted p-3 font-mono text-sm">
                 <li v-for="code in recoveryCodes" :key="code">{{ code }}</li>
             </ul>
         </div>
 
         <div v-if="enabled" class="flex flex-col gap-4">
-            <p class="text-sm text-gray-600 dark:text-gray-400">Recovery codes left: {{ recoveryCodesLeft ?? 0 }}</p>
+            <p class="text-sm text-muted-foreground">Recovery codes left: {{ recoveryCodesLeft ?? 0 }}</p>
             <ConfirmsPassword v-slot="{ confirm }">
                 <div class="flex flex-wrap gap-2">
                     <Button variant="secondary" @click="confirm(regenerate)">New recovery codes</Button>
                     <Button variant="danger" @click="confirm(disable)">Turn off</Button>
                 </div>
             </ConfirmsPassword>
-            <p v-if="page.props.errors?.two_factor" class="text-sm text-red-600">{{ page.props.errors.two_factor }}</p>
+            <p v-if="page.props.errors?.two_factor" class="text-sm text-destructive">
+                {{ page.props.errors.two_factor }}
+            </p>
         </div>
 
         <div v-else-if="setup" class="flex flex-col gap-4">

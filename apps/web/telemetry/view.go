@@ -37,15 +37,11 @@ type EventView struct {
 	Platform    string    `json:"platform"`
 	Environment string    `json:"environment"`
 	Release     string    `json:"release"`
-	SDK         string    `json:"sdk"`
+	PayloadDetails
 
 	Exceptions       []Exception  `json:"exceptions"`
 	Minified         bool         `json:"minified"`
 	Message          *Message     `json:"message"`
-	Request          *Request     `json:"request"`
-	User             []Pair       `json:"user"`
-	Tags             []Pair       `json:"tags"`
-	Contexts         []Section    `json:"contexts"`
 	Breadcrumbs      []Breadcrumb `json:"breadcrumbs"`
 	TraceID          string       `json:"trace_id"`
 	FingerprintParts []string     `json:"fingerprint_parts"`
@@ -120,10 +116,8 @@ func NewEventView(e Event, fingerprintParts []string) EventView {
 		Environment:      cut(e.Environment, maxText),
 		Release:          cut(e.Release, maxText),
 		FingerprintParts: cutAll(fingerprintParts, maxText, maxPairs),
+		PayloadDetails:   payloadDetails(nil),
 		Exceptions:       []Exception{},
-		User:             []Pair{},
-		Tags:             []Pair{},
-		Contexts:         []Section{},
 		Breadcrumbs:      []Breadcrumb{},
 	}
 	v.Raw, v.RawTruncated = raw(e.Payload)
@@ -139,14 +133,10 @@ func NewEventView(e Event, fingerprintParts []string) EventView {
 	if v.Platform == "" {
 		v.Platform = cut(text(m["platform"]), 32)
 	}
-	v.SDK = sdk(m["sdk"])
+	v.PayloadDetails = payloadDetails(m)
 	v.Exceptions = exceptions(m["exception"])
 	v.Minified = v.Platform == "javascript" && minified(v.Exceptions)
 	v.Message = message(m["logentry"], m["message"])
-	v.Request = request(m["request"])
-	v.User = pairs(m["user"])
-	v.Tags = pairs(m["tags"])
-	v.Contexts = contexts(m["contexts"])
 	v.Breadcrumbs = breadcrumbs(m["breadcrumbs"])
 	if trace, ok := m["contexts"].(map[string]any); ok {
 		if t, ok := trace["trace"].(map[string]any); ok {
@@ -154,6 +144,27 @@ func NewEventView(e Event, fingerprintParts []string) EventView {
 		}
 	}
 	return v
+}
+
+// PayloadDetails are the parts of a stored payload that the event and the
+// transaction views share, normalized the same way.
+type PayloadDetails struct {
+	SDK      string    `json:"sdk"`
+	Request  *Request  `json:"request"`
+	User     []Pair    `json:"user"`
+	Tags     []Pair    `json:"tags"`
+	Contexts []Section `json:"contexts"`
+}
+
+// payloadDetails reads them from a decoded payload; nil gives the empty ones.
+func payloadDetails(m map[string]any) PayloadDetails {
+	return PayloadDetails{
+		SDK:      sdk(m["sdk"]),
+		Request:  request(m["request"]),
+		User:     pairs(m["user"]),
+		Tags:     pairs(m["tags"]),
+		Contexts: contexts(m["contexts"]),
+	}
 }
 
 func sdk(v any) string {

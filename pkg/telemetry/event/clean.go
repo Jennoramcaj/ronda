@@ -14,10 +14,11 @@ type Limits struct {
 	MaxDepth  int // nesting of objects and arrays
 	MaxString int // bytes per string; longer strings are cut
 	MaxFrames int // frames per stack trace; the innermost and outermost halves are kept
+	MaxSpans  int // spans per transaction or span item; the slowest are kept
 }
 
 // DefaultLimits mirror docs/architecture.md, "Sicurezza".
-var DefaultLimits = Limits{MaxDepth: 64, MaxString: 16 << 10, MaxFrames: 100}
+var DefaultLimits = Limits{MaxDepth: 64, MaxString: 16 << 10, MaxFrames: 100, MaxSpans: 1000}
 
 func (l Limits) withDefaults() Limits {
 	if l.MaxDepth <= 0 {
@@ -28,6 +29,9 @@ func (l Limits) withDefaults() Limits {
 	}
 	if l.MaxFrames <= 0 {
 		l.MaxFrames = DefaultLimits.MaxFrames
+	}
+	if l.MaxSpans <= 0 {
+		l.MaxSpans = DefaultLimits.MaxSpans
 	}
 	return l
 }

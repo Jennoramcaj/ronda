@@ -16,11 +16,13 @@ type Event struct {
 	Platform    string    `db:"platform"`
 	Environment string    `db:"environment"`
 	Release     string    `db:"release"`
+	TraceID     string    `db:"trace_id"`
 	Payload     []byte    `db:"payload"`
 }
 
 const eventColumns = `event_id::text as event_id, ts, received_at, level, platform,
-	coalesce(environment, '') as environment, coalesce(release, '') as release, payload::text as payload`
+	coalesce(environment, '') as environment, coalesce(release, '') as release,
+	coalesce(replace(trace_id::text, '-', ''), '') as trace_id, payload::text as payload`
 
 // LatestEvent is an issue's most recent event, or db.IsNotFound.
 func LatestEvent(ctx context.Context, projectID int64, fingerprint string) (Event, error) {

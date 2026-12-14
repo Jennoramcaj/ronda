@@ -16,7 +16,7 @@ defineProps<{
 <template>
     <Head title="Invitation" />
     <h1 class="text-lg font-semibold">Join {{ organization }}</h1>
-    <p class="mt-1 mb-4 text-sm text-gray-600 dark:text-gray-400">You're invited as {{ role }}.</p>
+    <p class="mt-1 mb-4 text-sm text-muted-foreground">You're invited as {{ role }}.</p>
 
     <Form v-if="mode === 'accept'" :action="`/invitations/${token}`" method="post" v-slot="{ processing }">
         <Button type="submit" :disabled="processing">Accept invitation</Button>
@@ -59,7 +59,5 @@ defineProps<{
         <Button type="submit" :disabled="processing">Create account and join</Button>
     </Form>
 
-    <Link v-if="mode !== 'login'" href="/" class="mt-4 block text-sm text-gray-600 underline dark:text-gray-400"
-        >Go to Ronda</Link
-    >
+    <Link v-if="mode !== 'login'" href="/" class="mt-4 block text-sm text-muted-foreground underline">Go to Ronda</Link>
 </template>

@@ -17,13 +17,25 @@ PROBE=ronda-restore-probe
 trap 'rm -f "$DUMP"; docker rm -f "$PROBE" >/dev/null 2>&1 || true' EXIT
 
 psql() { "${COMPOSE[@]}" exec -T db psql -U postgres -v ON_ERROR_STOP=1 -X "$@"; }
+# fresh prints a fixture moved to now: ingest drops transactions, check-ins and logs older than a day.
+fresh() {
+	perl -MPOSIX=strftime -0777 -ne 'my ($t) = /"(?:start_)?timestamp":(\d+(?:\.\d+)?)/; my $d = time() - 60 - ($t // time());
+		s/"(start_timestamp|timestamp|end_timestamp)":(\d+(?:\.\d+)?)/sprintf(q("%s":%.6f), $1, $2 + $d)/ge;
+		my $now = strftime("%Y-%m-%dT%H:%M:%SZ", gmtime()); s/"sent_at":"[^"]*"/"sent_at":"$now"/g; print' "$1"
+}
 value() { psql -d "$1" -Atc "$2"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # What the checks compare, in both databases.
 COUNTS="select (select count(*) from events) || ' events, ' || (select count(*) from issues) || ' issues, '
   || (select count(*) from users) || ' users, ' || (select count(*) from alert_channels) || ' channels, '
-  || (select count(*) from client_outcomes) || ' outcomes'"
+  || (select count(*) from client_outcomes) || ' outcomes, ' || (select count(*) from transactions) || ' transactions, '
+  || (select count(*) from spans) || ' spans, ' || (select count(*) from span_groups) || ' span groups, '
+  || (select count(*) from query_repeats) || ' query repeats, '
+  || (select count(*) from monitors) || ' monitors, ' || (select count(*) from check_ins) || ' check-ins, '
+  || (select count(*) from logs) || ' logs, ' || (select count(*) from aggregates.job_stats_1h) || ' hourly job stats, '
+  || (select count(*) from aggregates.transaction_stats_1h) || ' hourly transaction stats, '
+  || (select count(*) from aggregates.span_stats_1h) || ' hourly span stats'"
 HYPERTABLES="select string_agg(hypertable_name || ':' || compression_enabled, ',' order by hypertable_name)
   from timescaledb_information.hypertables"
 COMPRESSED="select count(*) from timescaledb_information.chunks where is_compressed"
@@ -55,10 +67,15 @@ for check in COUNTS HYPERTABLES COMPRESSED POLICIES GRANTS; do
 	[ "$before" = "$after" ] || fail "$check differs: $before / $after"
 	echo "    $check: $after"
 done
-[ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "client_outcomes,events" ] \
+[ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "check_ins,client_outcomes,events,logs,query_repeats,spans,transactions" ] \
 	|| fail "hypertables missing"
-[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 3 ] \
+# Compression and retention: events, transactions, spans, query_repeats, check_ins, logs and the 12
+# aggregates; retention of client_outcomes.
+[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 37 ] \
 	|| fail "compression and retention policies missing"
+[ "$(value $TARGET "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'")" = 12 ] \
+	&& [ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name = 'policy_refresh_continuous_aggregate' and scheduled")" = 12 ] \
+	|| fail "continuous aggregates or their refresh policies missing"
 [ "$(value $TARGET "select rolcanlogin and has_database_privilege('ronda_ingest', current_database(), 'CONNECT, TEMPORARY') from pg_roles where rolname = 'ronda_ingest'")" = t ] \
 	|| fail "ronda_ingest can't log in to $TARGET"
 [ "$(value $TARGET "select count(*) from timescaledb_information.jobs where scheduled and next_start is not null and hypertable_name = 'events'")" = 2 ] \
@@ -76,11 +93,32 @@ for _ in $(seq 30); do docker exec "$PROBE" ronda-ingest healthcheck >/dev/null 
 docker exec "$PROBE" ronda-ingest healthcheck || fail "ingest on $TARGET is not ready"
 before=$(value $TARGET "select count(*) from events")
 ID=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-sed "s/eed64f439ef8442c94686461f5bff4c8/$ID/" fixtures/envelopes/sentry.php.laravel/4.31.0/unhandled-exception-event.envelope |
+FIXTURE=fixtures/envelopes/sentry.php.laravel/4.31.0/unhandled-exception-event.envelope
+FIXTURE_ID=$(head -1 "$FIXTURE" | sed -n 's/.*"event_id":"\([0-9a-f]*\)".*/\1/p')
+sed "s/$FIXTURE_ID/$ID/" "$FIXTURE" |
 	curl -sf -o /dev/null -X POST --data-binary @- "http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused the event"
 sleep 2
 after=$(value $TARGET "select count(*) from events")
 [ "$after" = $((before + 1)) ] || fail "events $before -> $after, want one more"
 echo "    events $before -> $after"
+before=$(value $TARGET "select count(*) from transactions")
+fresh fixtures/envelopes/sentry.php.laravel/4.31.0/n-plus-one-transaction.envelope |
+	curl -sf -o /dev/null -X POST --data-binary @- "http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused the transaction"
+sleep 2
+after=$(value $TARGET "select count(*) from transactions")
+[ "$after" -gt "$before" ] && [ "$(value $TARGET "select count(*) from spans s join span_groups g using (project_id, group_hash) where s.project_id = $PROJECT")" -gt 0 ] \
+	&& [ "$(value $TARGET "select count(*) from query_repeats where project_id = $PROJECT")" -gt 0 ] \
+	|| fail "transactions $before -> $after, or no span joins its group, or no N+1 row"
+echo "    transactions $before -> $after"
+for f in scheduler-check_in-in_progress log-structured-log; do
+	fresh fixtures/envelopes/sentry.php.laravel/4.31.0/$f.envelope |
+		curl -sf -o /dev/null -X POST --data-binary @- "http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused $f"
+done
+sleep 2
+[ "$(value $TARGET "select count(*) from monitors where project_id = $PROJECT and slug = 'sandbox-heartbeat'")" = 1 ] \
+	&& [ "$(value $TARGET "select count(*) from check_ins where project_id = $PROJECT")" -gt 0 ] \
+	&& [ "$(value $TARGET "select count(*) from logs where project_id = $PROJECT")" -ge 3 ] \
+	|| fail "no monitor, check-in or logs"
+echo "    monitor, check-in and logs written"
 
 echo "OK: $TARGET is a working copy of $SOURCE"

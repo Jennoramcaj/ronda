@@ -64,12 +64,12 @@ function submit() {
                 <input
                     type="checkbox"
                     :checked="form.roles.includes(role)"
-                    class="rounded border-gray-300 dark:border-gray-700"
+                    class="size-4 rounded border-input accent-[var(--primary)]"
                     @change="toggleRole(role)"
                 />
                 {{ role }}
             </label>
-            <p v-if="errors.roles" class="text-sm text-red-600 dark:text-red-400">{{ errors.roles }}</p>
+            <p v-if="errors.roles" class="text-sm text-destructive">{{ errors.roles }}</p>
         </fieldset>
         <template v-else>
             <SelectField

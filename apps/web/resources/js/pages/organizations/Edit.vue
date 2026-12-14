@@ -3,7 +3,7 @@ import { Form, Head, router, usePage } from '@inertiajs/vue3';
 
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
-import OrganizationNav from '@/components/OrganizationNav.vue';
+import PageHeader from '@/components/PageHeader.vue';
 import TextField from '@/components/TextField.vue';
 
 defineProps<{ canUpdate: boolean }>();
@@ -20,7 +20,7 @@ function leave() {
 
 <template>
     <Head title="Organization settings" />
-    <OrganizationNav />
+    <PageHeader title="Organization settings" description="Name and identity of this organization." />
 
     <Card v-if="canUpdate" title="Name">
         <Form
@@ -36,7 +36,7 @@ function leave() {
 
     <Card title="Leave organization" description="You'll lose access to its projects until someone invites you again.">
         <Button variant="danger" @click="leave">Leave {{ org.name }}</Button>
-        <p v-if="page.props.errors?.member" class="mt-2 text-sm text-red-600 dark:text-red-400">
+        <p v-if="page.props.errors?.member" class="mt-2 text-sm text-destructive">
             {{ page.props.errors.member }}
         </p>
     </Card>

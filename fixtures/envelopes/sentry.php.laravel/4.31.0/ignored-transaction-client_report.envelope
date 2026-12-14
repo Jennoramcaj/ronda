@@ -1,3 +1,3 @@
 {}
 {"type":"client_report"}
-{"timestamp":1796671060.347322,"discarded_events":[{"category":"transaction","reason":"event_processor","quantity":1},{"category":"span","reason":"event_processor","quantity":5}]}
+{"timestamp":1796816771.134688,"discarded_events":[{"category":"transaction","reason":"event_processor","quantity":1},{"category":"span","reason":"event_processor","quantity":5}]}

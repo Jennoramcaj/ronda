@@ -22,16 +22,19 @@ const (
 var Platforms = []Platform{Laravel, JavaScript, ReactNative, Other}
 
 type Project struct {
-	ID                  int64      `json:"id"`
-	OrganizationID      int64      `json:"-"`
-	Name                string     `json:"name"`
-	Slug                string     `json:"slug"`
-	Platform            Platform   `json:"platform"`
-	EventsPerMinute     int64      `json:"events_per_minute" db:",default"`
-	AllowedOrigins      TextArray  `json:"allowed_origins" db:",default"`
-	DeletionRequestedAt *time.Time `json:"-"`
-	CreatedAt           time.Time  `json:"-"`
-	UpdatedAt           time.Time  `json:"-"`
+	ID                    int64      `json:"id"`
+	OrganizationID        int64      `json:"-"`
+	Name                  string     `json:"name"`
+	Slug                  string     `json:"slug"`
+	Platform              Platform   `json:"platform"`
+	ErrorsPerMinute       int64      `json:"errors_per_minute" db:",default"`
+	TransactionsPerMinute int64      `json:"transactions_per_minute" db:",default"`
+	EventsPerMinute       int64      `json:"-" db:",default"` // errors_per_minute for the phase 1 image, until a release drops it
+	AllowedOrigins        TextArray  `json:"allowed_origins" db:",default"`
+	NPlusOneThreshold     int64      `json:"n_plus_one_threshold" db:",default"`
+	DeletionRequestedAt   *time.Time `json:"-"`
+	CreatedAt             time.Time  `json:"-"`
+	UpdatedAt             time.Time  `json:"-"`
 }
 
 func (Project) RouteKeyName() string { return "slug" }
@@ -48,16 +51,17 @@ type ProjectKey struct {
 
 // ProjectSummary is a project as the layout shows it.
 type ProjectSummary struct {
-	ID       int64    `json:"id"`
-	Name     string   `json:"name"`
-	Slug     string   `json:"slug"`
-	Platform Platform `json:"platform"`
+	ID                int64    `json:"id"`
+	Name              string   `json:"name"`
+	Slug              string   `json:"slug"`
+	Platform          Platform `json:"platform"`
+	NPlusOneThreshold int64    `json:"-"`
 }
 
 // ProjectsOf lists the organization's projects, without those being deleted.
 func ProjectsOf(ctx context.Context, organizationID int64) ([]ProjectSummary, error) {
 	return db.Select[ProjectSummary](ctx, `
-		select id, name, slug, platform from projects
+		select id, name, slug, platform, n_plus_one_threshold from projects
 		where organization_id = ? and deletion_requested_at is null order by name, id`, organizationID)
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -192,5 +193,83 @@ func write(t *testing.T, path, data string) {
 	}
 	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A request and the queue job it dispatches are both transactions: promote keeps
+// one of each, named after their op, instead of only the larger.
+func TestPromoteKeepsOneTransactionPerOp(t *testing.T) {
+	from, to := t.TempDir(), t.TempDir()
+	dir := filepath.Join(from, "sentry.php.laravel", "4.31.0", "queue-job")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tx := func(op, pad string) string {
+		return "{}\n{\"type\":\"transaction\"}\n{\"contexts\":{\"trace\":{\"op\":\"" + op + "\"}},\"pad\":\"" + pad + "\"}\n"
+	}
+	for i, body := range []string{tx("http.server", "large"), tx("queue.process", ""), tx("queue.process", "larger one")} {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("2026-%d-transaction.envelope", i)), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := promote(io.Discard, from, to, false); err != nil || !ok {
+		t.Fatalf("promote = %v, %v", ok, err)
+	}
+	got, _ := filepath.Glob(filepath.Join(to, "*", "*", "*.envelope"))
+	var names []string
+	for _, g := range got {
+		names = append(names, filepath.Base(g))
+	}
+	if strings.Join(names, " ") != "queue-job-transaction-http.server.envelope queue-job-transaction-queue.process.envelope" {
+		t.Fatalf("promoted %v", names)
+	}
+	data, _ := os.ReadFile(filepath.Join(to, "sentry.php.laravel", "4.31.0", "queue-job-transaction-queue.process.envelope"))
+	if !strings.Contains(string(data), "larger one") {
+		t.Errorf("kept the smaller queue.process envelope: %s", data)
+	}
+}
+
+// A scheduled run sends two check-ins, in_progress and ok (or error), and a
+// retried job one transaction per attempt: promote keeps each of them.
+func TestPromoteKeepsOneCheckInPerStatusAndOneJobPerAttempt(t *testing.T) {
+	from, to := t.TempDir(), t.TempDir()
+	write := func(scenario string, bodies ...string) {
+		dir := filepath.Join(from, "sentry.php.laravel", "4.31.0", scenario)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for i, body := range bodies {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("2026-%d.envelope", i)), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	checkIn := func(status, pad string) string {
+		return "{}\n{\"type\":\"check_in\"}\n{\"status\":\"" + status + "\",\"pad\":\"" + pad + "\"}\n"
+	}
+	attempt := func(retry int, status string) string {
+		return fmt.Sprintf("{}\n{\"type\":\"transaction\"}\n{\"contexts\":{\"trace\":{\"op\":\"queue.process\",\"status\":%q,"+
+			"\"data\":{\"messaging.message.retry.count\":%d}}}}\n", status, retry)
+	}
+	write("scheduler", checkIn("in_progress", ""), checkIn("ok", ""), checkIn("in_progress", "larger"))
+	write("scheduler-failed", checkIn("in_progress", ""), checkIn("error", ""))
+	write("queue-job-released", attempt(0, "ok"), attempt(1, "ok"))
+	write("queue-job", attempt(0, "ok"))
+	if ok, err := promote(io.Discard, from, to, false); err != nil || !ok {
+		t.Fatalf("promote = %v, %v", ok, err)
+	}
+	got, _ := filepath.Glob(filepath.Join(to, "*", "*", "*.envelope"))
+	var names []string
+	for _, g := range got {
+		names = append(names, strings.TrimSuffix(filepath.Base(g), ".envelope"))
+	}
+	want := "queue-job-released-transaction-retry0 queue-job-released-transaction-retry1 queue-job-transaction " +
+		"scheduler-check_in-in_progress scheduler-check_in-ok scheduler-failed-check_in-error scheduler-failed-check_in-in_progress"
+	if strings.Join(names, " ") != want {
+		t.Fatalf("promoted %v", names)
+	}
+	data, _ := os.ReadFile(filepath.Join(to, "sentry.php.laravel", "4.31.0", "scheduler-check_in-in_progress.envelope"))
+	if !strings.Contains(string(data), "larger") {
+		t.Errorf("kept the smaller in_progress envelope: %s", data)
 	}
 }

@@ -5,7 +5,9 @@ import { createRouter, createWebHistory } from 'vue-router';
 import App from './App.vue';
 import About from './pages/About.vue';
 import Broken from './pages/Broken.vue';
+import Distributed from './pages/Distributed.vue';
 import Home from './pages/Home.vue';
+import Items from './pages/Items.vue';
 
 const router = createRouter({
     history: createWebHistory(),
@@ -13,6 +15,8 @@ const router = createRouter({
         { path: '/', name: 'home', component: Home },
         { path: '/about', name: 'about', component: About },
         { path: '/broken', name: 'broken', component: Broken },
+        { path: '/items', name: 'items', component: Items },
+        { path: '/distributed', name: 'distributed', component: Distributed },
     ],
 });
 
@@ -32,6 +36,8 @@ Sentry.init({
     release: 'ronda-sandbox-vue@1.0.0',
     integrations: [Sentry.browserTracingIntegration({ router })],
     tracesSampleRate: sampleRate,
+    // The Laravel sandbox of the "distributed" scenario gets the trace headers.
+    tracePropagationTargets: [/^\//, /^http:\/\/127\.0\.0\.1:8001\//],
     ...(traceLifecycle && { traceLifecycle }),
     // SDK 11 replaced sendDefaultPii with dataCollection, which collects everything by default.
     dataCollection: {

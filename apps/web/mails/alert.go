@@ -2,6 +2,7 @@ package mails
 
 import (
 	"fmt"
+	"strings"
 
 	"go.laravel.com/mail"
 )
@@ -17,8 +18,18 @@ type Alert struct {
 	Headline     string
 	Summary      bool
 	Issues       []AlertLine
+	Monitors     []AlertMonitorLine
 	More         int
 	Subject      string
+}
+
+// AlertMonitorLine is a monitor's change; its slug comes from an SDK.
+type AlertMonitorLine struct {
+	Change       string
+	Slug         string
+	Environment  string
+	LastCheckin  string
+	NextExpected string
 }
 
 type AlertLine struct {
@@ -52,6 +63,34 @@ func AlertHeadline(newIssues, regressions int) string {
 		parts = append(parts, plural(regressions, "regression", "regressions"))
 	}
 	return joinParts(parts)
+}
+
+// MonitorHeadline counts the monitors of a delivery: "Monitor missed",
+// "2 monitors failed, 1 recovered".
+func MonitorHeadline(missed, failed, recovered int) string {
+	switch {
+	case missed == 1 && failed+recovered == 0:
+		return "Monitor missed"
+	case failed == 1 && missed+recovered == 0:
+		return "Monitor failed"
+	case recovered == 1 && missed+failed == 0:
+		return "Monitor recovered"
+	}
+	var parts []string
+	for _, p := range []struct {
+		n    int
+		verb string
+	}{{missed, "missed"}, {failed, "failed"}, {recovered, "recovered"}} {
+		if p.n == 0 {
+			continue
+		}
+		if len(parts) == 0 {
+			parts = append(parts, plural(p.n, "monitor", "monitors")+" "+p.verb)
+		} else {
+			parts = append(parts, fmt.Sprintf("%d %s", p.n, p.verb))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func plural(n int, one, many string) string {

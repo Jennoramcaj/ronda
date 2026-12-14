@@ -45,3 +45,21 @@ func TestKeysAreBounded(t *testing.T) {
 		t.Errorf("%d idle buckets left after Prune", l.Len())
 	}
 }
+
+func TestAllowNTakesAllOrNothing(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := New(10)
+	l.now = func() time.Time { return now }
+	if ok, _ := l.AllowN("k", 60, 50); !ok {
+		t.Fatal("50 of 60 refused")
+	}
+	if ok, wait := l.AllowN("k", 60, 20); ok || wait != 10*time.Second {
+		t.Fatalf("20 more with 10 left: ok %v, wait %v; want refused, 10s", ok, wait)
+	}
+	if ok, _ := l.AllowN("k", 60, 10); !ok {
+		t.Fatal("the 10 left refused: a refusal took tokens")
+	}
+	if ok, _ := l.AllowN("big", 60, 61); ok {
+		t.Fatal("more than the bucket holds passed")
+	}
+}

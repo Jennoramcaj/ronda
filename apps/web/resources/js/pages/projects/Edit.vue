@@ -5,6 +5,7 @@ import { computed, ref } from 'vue';
 import Badge from '@/components/Badge.vue';
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
+import PageHeader from '@/components/PageHeader.vue';
 import ConfirmsPassword from '@/components/ConfirmsPassword.vue';
 import DataTable from '@/components/DataTable.vue';
 import SetupSnippet from '@/components/SetupSnippet.vue';
@@ -19,7 +20,15 @@ interface Key {
 }
 
 const props = defineProps<{
-    project: { name: string; slug: string; platform: string; allowed_origins: string[]; events_per_minute: number };
+    project: {
+        name: string;
+        slug: string;
+        platform: string;
+        allowed_origins: string[];
+        errors_per_minute: number;
+        transactions_per_minute: number;
+        n_plus_one_threshold: number;
+    };
     keys: Key[];
     canManage: boolean;
 }>();
@@ -45,28 +54,44 @@ function destroy() {
 
 <template>
     <Head :title="`${project.name} settings`" />
-    <div class="flex items-center justify-between">
-        <h1 class="text-xl font-semibold">{{ project.name }} settings</h1>
-        <Link :href="`/orgs/${page.props.organization!.slug}/projects/${project.slug}/alerts`" class="text-sm underline"
-            >Alert rules</Link
-        >
-    </div>
+    <PageHeader
+        title="Settings"
+        description="DSN keys, rate limits, allowed origins and the N+1 threshold of this project."
+    />
 
     <Card v-if="canManage" title="Project">
         <Form :action="base" method="put" class="flex max-w-xl flex-col gap-4" v-slot="{ errors, processing }">
             <TextField label="Name" name="name" :default-value="project.name" :error="errors.name" required />
             <TextField
-                label="Events per minute"
-                name="events_per_minute"
+                label="Errors per minute"
+                name="errors_per_minute"
                 type="number"
-                :default-value="project.events_per_minute"
-                hint="Ingest answers 429 above this rate, so SDKs slow down."
-                :error="errors.events_per_minute"
+                :default-value="project.errors_per_minute"
+                hint="Error events past this rate are dropped and counted; SDKs are told to slow down."
+                :error="errors.errors_per_minute"
+                required
+            />
+            <TextField
+                label="Transactions per minute"
+                name="transactions_per_minute"
+                type="number"
+                :default-value="project.transactions_per_minute"
+                hint="The same for transactions, including the segments of streamed spans."
+                :error="errors.transactions_per_minute"
+                required
+            />
+            <TextField
+                label="N+1 threshold"
+                name="n_plus_one_threshold"
+                type="number"
+                :default-value="project.n_plus_one_threshold"
+                hint="A query repeated at least this many times in one request is an N+1 (2 to 100)."
+                :error="errors.n_plus_one_threshold"
                 required
             />
             <fieldset class="flex flex-col gap-2">
                 <legend class="text-sm font-medium">Allowed origins</legend>
-                <p class="text-sm text-gray-600 dark:text-gray-400">
+                <p class="text-sm text-muted-foreground">
                     Browsers may send events only from these origins, like https://app.example.com. Leave empty for
                     server SDKs.
                 </p>
@@ -78,10 +103,10 @@ function destroy() {
                     type="url"
                     :aria-label="`Allowed origin ${i + 1}`"
                     placeholder="https://app.example.com"
-                    class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm dark:border-gray-700 dark:bg-gray-900"
+                    class="h-9 rounded-md border border-input bg-card px-3 py-1 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30"
                     @input="i === origins.length - 1 && origins[i] && origins.push('')"
                 />
-                <p v-if="errors.allowed_origins" class="text-sm text-red-600 dark:text-red-400">
+                <p v-if="errors.allowed_origins" class="text-sm text-destructive">
                     {{ errors.allowed_origins }}
                 </p>
             </fieldset>

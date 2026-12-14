@@ -1,6 +1,138 @@
 @import 'tailwindcss';
+@import 'tw-animate-css';
 
 @source '../js';
 @source '../views/app.html';
 
 @source not '../../storage';
+
+/* Dark is a class on <html>: the system's choice unless the user picked one (composables/useTheme.ts). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Ronda's palette: a midnight instrument panel with one lantern-amber accent, for active
+ * navigation and primary actions only. Data has its own colours (--data-*), the same in every view.
+ * Light and dark: the .dark class on <html>, set from the user's choice or the system's.
+ */
+:root {
+    --background: #f5f6f8;
+    --foreground: #0f1b2d;
+    --card: #ffffff;
+    --card-foreground: #0f1b2d;
+    --popover: #ffffff;
+    --popover-foreground: #0f1b2d;
+    --primary: #f2b03d;
+    --primary-foreground: #1d1503;
+    --secondary: #eceff4;
+    --secondary-foreground: #0f1b2d;
+    --muted: #eceff4;
+    --muted-foreground: #586477;
+    --accent: #e9edf3;
+    --accent-foreground: #0f1b2d;
+    --destructive: #d33a40;
+    --border: #e0e5ec;
+    --input: #d3dae4;
+    --ring: #e9a12a;
+    --radius: 0.5rem;
+
+    --data-ok: #24a072;
+    --data-info: #3f7cf0;
+    --data-warn: #ec7a35;
+    --data-error: #e0434a;
+    --data-p95: #8b67f0;
+    --data-muted: #a3aec0;
+    --chart-grid: #e3e8ef;
+    --chart-text: #6b7689;
+
+    /* Span families in the waterfall; the root of a transaction takes the lantern accent. */
+    --op-db: #4f6ef0;
+    --op-http: #1fa3c4;
+    --op-cache: #d98a1f;
+    --op-view: #9b5de5;
+    --op-queue: #d9467a;
+    --op-other: #8a94a6;
+}
+
+.dark {
+    --background: #0d1625;
+    --foreground: #e4e9f1;
+    --card: #131e31;
+    --card-foreground: #e4e9f1;
+    --popover: #17243a;
+    --popover-foreground: #e4e9f1;
+    --primary: #f2b03d;
+    --primary-foreground: #1d1503;
+    --secondary: #1b2840;
+    --secondary-foreground: #e4e9f1;
+    --muted: #1b2840;
+    --muted-foreground: #8b98ad;
+    --accent: #1e2d47;
+    --accent-foreground: #e4e9f1;
+    --destructive: #e5484d;
+    --border: #243450;
+    --input: #2b3c59;
+    --ring: #f2b03d;
+
+    --data-ok: #34b884;
+    --data-info: #5b8ff5;
+    --data-warn: #f28b4b;
+    --data-error: #ef5a5f;
+    --data-p95: #a184f5;
+    --data-muted: #56647c;
+    --chart-grid: #22314b;
+    --chart-text: #8b98ad;
+    --op-db: #6f8cff;
+    --op-http: #3cc4e0;
+    --op-cache: #f0a640;
+    --op-view: #b388f5;
+    --op-queue: #f0679a;
+    --op-other: #7d889b;
+    color-scheme: dark;
+}
+
+@theme inline {
+    --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+    --color-background: var(--background);
+    --color-foreground: var(--foreground);
+    --color-card: var(--card);
+    --color-card-foreground: var(--card-foreground);
+    --color-popover: var(--popover);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-primary: var(--primary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-secondary: var(--secondary);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-muted: var(--muted);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-accent: var(--accent);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-destructive: var(--destructive);
+    --color-border: var(--border);
+    --color-input: var(--input);
+    --color-ring: var(--ring);
+    --color-data-ok: var(--data-ok);
+    --color-data-info: var(--data-info);
+    --color-data-warn: var(--data-warn);
+    --color-data-error: var(--data-error);
+    --color-data-p95: var(--data-p95);
+    --color-data-muted: var(--data-muted);
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+    * {
+        @apply border-border outline-ring/50;
+    }
+    body {
+        @apply bg-background text-foreground antialiased;
+        font-feature-settings: 'cv11', 'ss01';
+    }
+    table,
+    .tabular-nums {
+        font-variant-numeric: tabular-nums;
+    }
+}

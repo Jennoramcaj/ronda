@@ -1,6 +1,7 @@
 package event
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -142,7 +143,7 @@ func TestVueErrorKeepsItsFingerprintAcrossBuilds(t *testing.T) {
 	fe := fixture(t, "error-component-event.envelope")
 	before := parseFixture(t, fe, nil)
 	after := parseFixture(t, fe, func(p string) string {
-		return strings.ReplaceAll(p, "index-Dxyt304R.js", "index-B7cQ91aZ.js")
+		return bundleName.ReplaceAllString(p, "index-B7cQ91aZ.js")
 	})
 	if before.Fingerprint != after.Fingerprint {
 		t.Errorf("fingerprint changed with the bundle hash: %q vs %q", before.FingerprintParts, after.FingerprintParts)
@@ -185,3 +186,6 @@ func TestFingerprintHash(t *testing.T) {
 		t.Errorf("parts are not separated: %s", got)
 	}
 }
+
+// bundleName matches the hashed bundle of the Vue fixtures, whatever the build.
+var bundleName = regexp.MustCompile(`index-[A-Za-z0-9_-]{8}\.js`)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
 	"go.laravel.com/queuetest"
 
 	"app/actions"
@@ -41,7 +42,7 @@ func TestProjectSettingsValidateOrigins(t *testing.T) {
 	user := member(t, client, &org, models.Member)
 	project(t, client, &org, "Web")
 	settings := func(origins ...string) map[string][]string {
-		f := form("name", "Web", "events_per_minute", "500")
+		f := form("name", "Web", "errors_per_minute", "500", "transactions_per_minute", "90000", "n_plus_one_threshold", "8")
 		f["allowed_origins[]"] = origins
 		return f
 	}
@@ -60,7 +61,11 @@ func TestProjectSettingsValidateOrigins(t *testing.T) {
 	if origins != "http://127.0.0.1:4173,https://app.example.com" {
 		t.Errorf("allowed_origins = %q", origins)
 	}
-	client.AssertDatabaseHas("projects", db.Values{"slug": "web", "events_per_minute": 500})
+	client.AssertDatabaseHas("projects", db.Values{"slug": "web", "errors_per_minute": 500, "events_per_minute": 500, "transactions_per_minute": 90000, "n_plus_one_threshold": 8})
+
+	bad := settings()
+	bad["n_plus_one_threshold"] = []string{"1"}
+	client.ActingAs(&admin).Put("/orgs/acme/projects/web", bad).AssertInvalid("n_plus_one_threshold")
 }
 
 func TestKeysAreAddedAndRevokedByAdmins(t *testing.T) {
@@ -133,10 +138,31 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 			`insert into issue_environments (issue_id, environment, first_seen, last_seen, times_seen)
 			 select id, '', now(), now(), 1 from issues where project_id = ?`,
 			`insert into issue_history (issue_id, action) select id, 'resolved' from issues where project_id = ?`,
+			`insert into transactions (ts, received_at, project_id, trace_id, segment_id, name, op, duration_ms, sample_rate, payload)
+			 values (now(), now(), ?, gen_random_uuid(), 1, '/', 'http.server', 10, 1, '{}')`,
+			`insert into spans (ts, project_id, trace_id, segment_id, span_id, op, group_hash, duration_ms, sample_rate)
+			 values (now(), ?, gen_random_uuid(), 1, 2, 'db', 3, 5, 1)`,
+			`insert into span_groups (project_id, group_hash, op, description, first_seen) values (?, 3, 'db', 'select ?', now())`,
+			`insert into query_repeats (ts, project_id, segment_op, segment_name, trace_id, segment_id, group_hash, repeats, total_duration_ms, sample_rate)
+			 values (now(), ?, 'http.server', '/', gen_random_uuid(), 1, 3, 6, 30, 1)`,
+			`insert into monitors (project_id, slug) values (?, 'nightly')`,
+			`insert into monitor_activity (monitor_id, kind, state, previous_state) select id, 'monitor_missed', 'missed', 'ok' from monitors where project_id = ?`,
+			`insert into check_ins (ts, project_id, monitor_id, check_in_id, status) select now(), project_id, id, gen_random_uuid(), 'ok' from monitors where project_id = ?`,
+			`insert into logs (id, ts, project_id, level, body) values (gen_random_uuid(), now(), ?, 'info', 'hello')`,
 		} {
 			if _, err := db.Exec(ctx, sql, p.ID); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+
+	// A bucket materialized long ago, outside any refresh window.
+	for _, p := range []models.Project{doomed, kept} {
+		if _, err := db.Exec(ctx, `
+			insert into `+materialization(t, client, "transaction_stats_1h")+` (bucket, project_id, op, name, weighted_count, count, errors,
+				status_2xx, status_3xx, status_4xx, status_5xx, duration_sum, durations)
+			select now() - interval '200 days', ?, 'http.server', '/secret-route', 1, 1, 0, 1, 0, 0, 0, 10, uddsketch(200, 0.001, 10.0)`, p.ID); err != nil {
+			t.Fatal(err)
 		}
 	}
 
@@ -149,13 +175,29 @@ func TestTheDeletionJobEmptiesEventsAndIssues(t *testing.T) {
 	}
 	client.Attempt(jobs.DeleteProject{ProjectID: doomed.ID}).AssertSucceeded()
 
-	for _, table := range []string{"events", "client_outcomes", "issues"} {
+	for _, table := range []string{"events", "client_outcomes", "issues", "transactions", "spans", "span_groups", "query_repeats",
+		"monitors", "check_ins", "logs",
+		"aggregates.transaction_stats_1m", "aggregates.span_stats_1m", "aggregates.issue_counts_1m", materialization(t, client, "transaction_stats_1h")} {
 		client.AssertDatabaseMissing(table, db.Values{"project_id": doomed.ID})
 		client.AssertDatabaseHas(table, db.Values{"project_id": kept.ID})
 	}
 	// Children of issues go with them, through their foreign keys.
 	client.AssertDatabaseCount("issue_environments", 1)
 	client.AssertDatabaseCount("issue_history", 1)
+	client.AssertDatabaseCount("monitor_activity", 1)
 	client.AssertDatabaseMissing("projects", db.Values{"id": doomed.ID})
 	client.Attempt(jobs.DeleteProject{ProjectID: doomed.ID}).AssertSucceeded()
+}
+
+// materialization is the hypertable where a continuous aggregate keeps its
+// materialized buckets.
+func materialization(t *testing.T, client *laraveltest.Client, view string) string {
+	t.Helper()
+	table, err := db.SelectOne[string](client.Context(), `
+		select format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name)
+		from timescaledb_information.continuous_aggregates where view_name = ?`, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return table
 }

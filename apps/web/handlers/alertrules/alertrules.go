@@ -75,7 +75,7 @@ type Form struct {
 func (f *Form) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(100)),
-		rule.Field(&f.Triggers, rule.Required, rule.Max(2), rule.Each(rule.In(models.Triggers...))),
+		rule.Field(&f.Triggers, rule.Required, rule.Max(len(models.Triggers)), rule.Each(rule.In(models.Triggers...))),
 		rule.Field(&f.Environments, rule.Max(20), rule.Each(rule.Max(200))),
 		rule.Field(&f.ChannelIDs, rule.Required, rule.Max(20)),
 	)

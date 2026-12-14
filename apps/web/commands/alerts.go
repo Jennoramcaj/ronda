@@ -17,6 +17,7 @@ var Ticks = []laravel.Tick{
 	{Name: "alerts.outbox", Every: 10 * time.Second, Jitter: 2 * time.Second, When: inWorker, Run: processOutbox},
 	{Name: "alerts.deliver", Every: 10 * time.Second, Jitter: 2 * time.Second, When: inWorker, Run: deliverAlerts},
 	{Name: "alerts.prune", Every: time.Hour, Jitter: 5 * time.Minute, When: inWorker, Run: actions.PruneDeliveries},
+	{Name: "monitors.evaluate", Every: 30 * time.Second, Jitter: 3 * time.Second, When: inWorker, Run: evaluateMonitors},
 	// The worker's healthcheck reads this heartbeat (ronda:healthcheck --worker).
 	{Name: "worker.heartbeat", Every: 30 * time.Second, Immediately: true, When: inWorker, Run: heartbeat},
 }
@@ -30,7 +31,15 @@ const (
 func inWorker(host laravel.Host) bool { return host.IsWorker() }
 
 func processOutbox(ctx context.Context) error {
-	_, err := actions.ProcessOutbox(ctx, actions.OutboxBatch)
+	if _, err := actions.ProcessOutbox(ctx, actions.OutboxBatch); err != nil {
+		return err
+	}
+	_, err := actions.ProcessMonitorOutbox(ctx, actions.OutboxBatch)
+	return err
+}
+
+func evaluateMonitors(ctx context.Context) error {
+	_, err := actions.EvaluateMonitors(ctx, actions.MonitorBatch)
 	return err
 }
 
@@ -47,20 +56,29 @@ type RunAlerts struct{}
 
 func (*RunAlerts) Name() string { return "ronda:alerts:run" }
 func (*RunAlerts) Description() string {
-	return "Turn the issue outbox into alert deliveries and send the due ones, once"
+	return "Evaluate the monitors, turn the outboxes into alert deliveries and send the due ones, once"
 }
 
 func (*RunAlerts) Run(ctx context.Context, c *console.Console) error {
+	monitors, err := actions.EvaluateMonitors(ctx, actions.MonitorBatch)
+	if err != nil {
+		return err
+	}
 	lines, err := actions.ProcessOutbox(ctx, actions.OutboxBatch)
 	if err != nil {
 		return err
 	}
+	monitorLines, err := actions.ProcessMonitorOutbox(ctx, actions.OutboxBatch)
+	if err != nil {
+		return err
+	}
+	lines += monitorLines
 	ctx, cancel := context.WithTimeout(ctx, deliverTimeout)
 	defer cancel()
 	sent, err := actions.DeliverDue(ctx, deliveriesPerTick)
 	if err != nil {
 		return err
 	}
-	c.Infof("%d outbox lines, %d deliveries attempted", lines, sent)
+	c.Infof("%d monitors evaluated, %d outbox lines, %d deliveries attempted", monitors, lines, sent)
 	return nil
 }

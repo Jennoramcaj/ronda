@@ -7,7 +7,7 @@ import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
 import ConfirmsPassword from '@/components/ConfirmsPassword.vue';
 import DataTable from '@/components/DataTable.vue';
-import OrganizationNav from '@/components/OrganizationNav.vue';
+import PageHeader from '@/components/PageHeader.vue';
 import SelectField from '@/components/SelectField.vue';
 import TextField from '@/components/TextField.vue';
 import type { Role } from '@/types/inertia';
@@ -62,16 +62,16 @@ function revoke(invitation: Invitation) {
 
 <template>
     <Head title="Members" />
-    <OrganizationNav />
+    <PageHeader title="Members" description="People in this organization, their roles, and pending invitations." />
 
     <Card v-if="page.flash.invitationLink" title="Invitation link">
         <p class="text-sm">We've emailed this link. It's shown only once and works for 72 hours.</p>
-        <p class="mt-2 rounded-md bg-gray-100 p-3 font-mono text-sm break-all select-all dark:bg-gray-800">
+        <p class="mt-2 rounded-md bg-muted p-3 font-mono text-sm break-all select-all">
             {{ page.flash.invitationLink }}
         </p>
     </Card>
 
-    <p v-if="page.props.errors?.member" class="text-sm text-red-600 dark:text-red-400">
+    <p v-if="page.props.errors?.member" class="text-sm text-destructive">
         {{ page.props.errors.member }}
     </p>
 
@@ -82,7 +82,7 @@ function revoke(invitation: Invitation) {
                     {{ member.name }}
                     <Badge v-if="member.id === me.id" class="ml-1">you</Badge>
                 </td>
-                <td class="px-4 py-2 text-gray-600 dark:text-gray-400">{{ member.email }}</td>
+                <td class="px-4 py-2 text-muted-foreground">{{ member.email }}</td>
                 <td class="px-4 py-2">
                     <SelectField
                         v-if="isOwner"
@@ -128,7 +128,7 @@ function revoke(invitation: Invitation) {
             <tr v-for="invitation in invitations" :key="invitation.id">
                 <td class="px-4 py-2">{{ invitation.email }}</td>
                 <td class="px-4 py-2"><Badge>{{ invitation.role }}</Badge></td>
-                <td class="px-4 py-2 text-gray-600 dark:text-gray-400">
+                <td class="px-4 py-2 text-muted-foreground">
                     {{ new Date(invitation.expires_at).toLocaleString() }}
                 </td>
                 <td class="px-4 py-2 text-right">

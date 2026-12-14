@@ -54,6 +54,7 @@ services:
       - RONDA_INGEST_ADDR=0.0.0.0:8090
       - RONDA_TRUSTED_PROXIES=${RONDA_TRUSTED_PROXIES:-}
       - RONDA_LOG_FORMAT=json
+      - RONDA_MAX_SPAN_GROUPS=${RONDA_MAX_SPAN_GROUPS:-20000}
     expose: ["8090"]
     healthcheck:
       test: ["CMD", "/usr/local/bin/ronda-ingest", "healthcheck"]

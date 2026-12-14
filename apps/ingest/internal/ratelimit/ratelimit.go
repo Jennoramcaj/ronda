@@ -30,7 +30,13 @@ func New(maxKeys int) *Limiter {
 // refills at perMinute per minute. When the bucket is empty it returns how
 // long until the next token.
 func (l *Limiter) Allow(key string, perMinute int) (bool, time.Duration) {
-	if perMinute <= 0 {
+	return l.AllowN(key, perMinute, 1)
+}
+
+// AllowN takes n tokens at once, or none: more than the bucket holds never
+// passes.
+func (l *Limiter) AllowN(key string, perMinute, n int) (bool, time.Duration) {
+	if perMinute <= 0 || n > perMinute {
 		return false, time.Minute
 	}
 	l.mu.Lock()
@@ -48,11 +54,11 @@ func (l *Limiter) Allow(key string, perMinute int) (bool, time.Duration) {
 	rate := float64(perMinute) / 60 // tokens per second
 	b.tokens = math.Min(float64(perMinute), b.tokens+now.Sub(b.last).Seconds()*rate)
 	b.last, b.perMin = now, perMinute
-	if b.tokens >= 1 {
-		b.tokens--
+	if b.tokens >= float64(n) {
+		b.tokens -= float64(n)
 		return true, 0
 	}
-	return false, time.Duration((1 - b.tokens) / rate * float64(time.Second))
+	return false, time.Duration((float64(n) - b.tokens) / rate * float64(time.Second))
 }
 
 // prune drops the buckets that have refilled completely: forgetting them

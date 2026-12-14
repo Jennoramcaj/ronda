@@ -14,22 +14,26 @@ type Point struct {
 }
 
 // Sparklines counts each issue's events per hour over the last 24 hours, in
-// one query, keyed by fingerprint. Hours without events are zero.
+// one query, keyed by fingerprint, from the issue_counts aggregates. Hours
+// without events are zero.
 func Sparklines(ctx context.Context, projectID int64, fingerprints []string, now time.Time) (map[string][]Point, error) {
 	out := make(map[string][]Point, len(fingerprints))
 	if len(fingerprints) == 0 {
 		return out, nil
 	}
 	start := now.UTC().Truncate(time.Hour).Add(-23 * time.Hour)
+	r := SeriesRange("24h", start, now, time.Hour)
+	filter, args := r.within("bucket", projectID, "")
+	bucket, bargs := r.bucketOf("bucket")
 	rows, err := db.Select[struct {
 		Fingerprint string
 		Bucket      time.Time
 		N           int64
 	}](ctx, `
-		select fingerprint, time_bucket('1 hour', ts) as bucket, count(*) as n
-		from events
-		where project_id = ? and fingerprint in (?) and ts >= ?
-		group by 1, 2`, projectID, db.In(fingerprints), start)
+		select fingerprint, `+bucket+` as bucket, sum(count)::bigint as n
+		from `+r.series("issue_counts")+`
+		where`+filter+` and fingerprint in (?)
+		group by 1, 2`, append(append(bargs, args...), db.In(fingerprints))...)
 	if err != nil {
 		return nil, err
 	}
@@ -46,26 +50,29 @@ func Sparklines(ctx context.Context, projectID int64, fingerprints []string, now
 
 // ChartPeriods are the periods of an issue's chart: 24 hourly or 30 daily buckets.
 var ChartPeriods = map[string]struct {
-	Step     time.Duration
-	Interval string
-	Count    int
+	Step  time.Duration
+	Count int
 }{
-	"24h": {time.Hour, "1 hour", 24},
-	"30d": {24 * time.Hour, "1 day", 30},
+	"24h": {time.Hour, 24},
+	"30d": {24 * time.Hour, 30},
 }
 
-// IssueSeries counts an issue's events per bucket over a chart period.
+// IssueSeries counts an issue's events per bucket over a chart period, from
+// the issue_counts aggregates.
 func IssueSeries(ctx context.Context, projectID int64, fingerprint, period string, now time.Time) ([]Point, error) {
 	p, ok := ChartPeriods[period]
 	if !ok {
-		p = ChartPeriods["24h"]
+		period, p = "24h", ChartPeriods["24h"]
 	}
 	start := now.UTC().Truncate(p.Step).Add(-time.Duration(p.Count-1) * p.Step)
+	r := SeriesRange(period, start, now, p.Step)
+	filter, args := r.within("bucket", projectID, "")
+	bucket, bargs := r.bucketOf("bucket")
 	rows, err := db.Select[Point](ctx, `
-		select time_bucket(?::interval, ts) as t, count(*) as n
-		from events
-		where project_id = ? and fingerprint = ? and ts >= ?
-		group by 1`, p.Interval, projectID, fingerprint, start)
+		select `+bucket+` as t, sum(count)::bigint as n
+		from `+r.series("issue_counts")+`
+		where`+filter+` and fingerprint = ?
+		group by 1`, append(append(bargs, args...), fingerprint)...)
 	if err != nil {
 		return nil, err
 	}

@@ -1,7 +1,8 @@
-// The only ECharts modules the dashboard uses: bar charts on the SVG renderer, with axes and tooltips.
-import { BarChart } from 'echarts/charts';
-import { GridComponent, TooltipComponent } from 'echarts/components';
+// The only ECharts modules the dashboard uses: bar and line charts on the SVG renderer, with axes,
+// tooltips and legends.
+import { BarChart, LineChart } from 'echarts/charts';
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
 import { use } from 'echarts/core';
 import { SVGRenderer } from 'echarts/renderers';
 
-use([BarChart, GridComponent, TooltipComponent, SVGRenderer]);
+use([BarChart, LineChart, GridComponent, LegendComponent, TooltipComponent, SVGRenderer]);

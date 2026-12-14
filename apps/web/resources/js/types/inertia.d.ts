@@ -37,6 +37,20 @@ declare module '@inertiajs/core' {
             organizations?: OrganizationSummary[];
             organization?: OrganizationSummary;
             projects?: ProjectSummary[];
+            /** The project of the route, on project pages, with the views it has data for. */
+            currentProject?: ProjectSummary & {
+                tabs: {
+                    requests: boolean;
+                    jobs: boolean;
+                    commands: boolean;
+                    scheduler: boolean;
+                    logs: boolean;
+                    queries: boolean;
+                    n_plus_one: boolean;
+                    outgoing_http: boolean;
+                    cache: boolean;
+                };
+            };
         };
         flashDataType: {
             status?: string;

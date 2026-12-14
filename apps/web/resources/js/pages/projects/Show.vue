@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { Head, Link, router, usePage, usePoll } from '@inertiajs/vue3';
+import { Search } from '@lucide/vue';
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
 
 import Badge from '@/components/Badge.vue';
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
+import PageHeader from '@/components/PageHeader.vue';
 import DataTable from '@/components/DataTable.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
 import SelectField from '@/components/SelectField.vue';
 import SetupSnippet from '@/components/SetupSnippet.vue';
-import TextField from '@/components/TextField.vue';
 import {
     type CursorPage,
     environmentLabel,
@@ -86,19 +87,19 @@ const statusOptions = [
     { value: 'unresolved', label: 'Unresolved' },
     { value: 'resolved', label: 'Resolved' },
     { value: 'ignored', label: 'Ignored' },
-    { value: 'all', label: 'All' },
+    { value: 'all', label: 'Any status' },
 ];
 const periodOptions = [
-    { value: '24h', label: 'Last 24 hours' },
-    { value: '7d', label: 'Last 7 days' },
-    { value: '14d', label: 'Last 14 days' },
-    { value: '30d', label: 'Last 30 days' },
-    { value: 'all', label: 'Any time' },
+    { value: '24h', label: 'Seen in the last 24 hours' },
+    { value: '7d', label: 'Seen in the last 7 days' },
+    { value: '14d', label: 'Seen in the last 14 days' },
+    { value: '30d', label: 'Seen in the last 30 days' },
+    { value: 'all', label: 'Seen any time' },
 ];
 const sortOptions = [
-    { value: 'last_seen', label: 'Last seen' },
-    { value: 'first_seen', label: 'First seen' },
-    { value: 'times_seen', label: 'Events' },
+    { value: 'last_seen', label: 'Most recent first' },
+    { value: 'first_seen', label: 'Newest issues first' },
+    { value: 'times_seen', label: 'Most events first' },
 ];
 const environmentOptions = computed(() => [
     { value: '', label: 'All environments' },
@@ -108,19 +109,14 @@ const environmentOptions = computed(() => [
 
 <template>
     <Head :title="project.name" />
-    <div class="flex items-center justify-between">
-        <h1 class="flex items-center gap-2 text-xl font-semibold">
-            {{ project.name }} <Badge>{{ project.platform }}</Badge>
-        </h1>
-        <span class="flex gap-4 text-sm">
-            <Link :href="`${base}/alerts`" class="underline">Alerts</Link>
-            <Link :href="`${base}/settings`" class="underline">Settings</Link>
-        </span>
-    </div>
+    <PageHeader
+        title="Issues"
+        :description="started ? 'Errors grouped by their cause. The list refreshes on its own.' : undefined"
+    />
 
     <template v-if="!started">
         <Card title="No events yet">
-            <p class="text-sm text-gray-600 dark:text-gray-400">
+            <p class="text-sm text-muted-foreground">
                 Set up the SDK with this project's DSN, then trigger an error. Issues show up here as events arrive.
             </p>
         </Card>
@@ -131,24 +127,35 @@ const environmentOptions = computed(() => [
     </template>
 
     <template v-else>
-        <form class="flex flex-wrap items-end gap-3" @submit.prevent="apply">
-            <SelectField v-model="filters.status" label="Status" name="status" :options="statusOptions" />
+        <form class="flex flex-wrap items-center gap-2" role="search" @submit.prevent="apply">
+            <div class="relative min-w-56 flex-1">
+                <Search
+                    class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+                />
+                <label for="issue-search" class="sr-only">Search issues</label>
+                <input
+                    id="issue-search"
+                    v-model="search"
+                    name="query"
+                    type="search"
+                    placeholder="Search by title or culprit, then press Enter"
+                    class="h-9 w-full rounded-md border border-input bg-card pr-3 pl-8 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30"
+                />
+            </div>
+            <SelectField v-model="filters.status" label="Status" name="status" hide-label :options="statusOptions" />
             <SelectField
                 v-model="filters.environment"
                 label="Environment"
                 name="environment"
+                hide-label
                 :options="environmentOptions"
             />
-            <SelectField v-model="filters.period" label="Last seen" name="period" :options="periodOptions" />
-            <SelectField v-model="filters.sort" label="Sort by" name="sort" :options="sortOptions" />
-            <div class="min-w-48 flex-1">
-                <TextField v-model="search" label="Search" name="query" type="search" placeholder="Title or culprit" />
-            </div>
-            <Button type="submit" variant="secondary">Search</Button>
+            <SelectField v-model="filters.period" label="Last seen" name="period" hide-label :options="periodOptions" />
+            <SelectField v-model="filters.sort" label="Sort by" name="sort" hide-label :options="sortOptions" />
         </form>
 
         <div v-if="selected.size" class="flex items-center gap-2 text-sm" role="toolbar" aria-label="Selected issues">
-            <span class="text-gray-600 dark:text-gray-400">{{ selected.size }} selected</span>
+            <span class="text-muted-foreground">{{ selected.size }} selected</span>
             <Button variant="secondary" @click="setStatus('resolved')">Resolve</Button>
             <Button variant="secondary" @click="setStatus('ignored')">Ignore</Button>
             <Button variant="secondary" @click="setStatus('unresolved')">Reopen</Button>
@@ -161,7 +168,7 @@ const environmentOptions = computed(() => [
                         type="checkbox"
                         :checked="selected.has(issue.id)"
                         :aria-label="`Select ${issue.title}`"
-                        class="rounded border-gray-300 dark:border-gray-700"
+                        class="size-4 rounded border-input accent-[var(--primary)]"
                         @change="toggle(issue.id)"
                     />
                 </td>
@@ -173,7 +180,7 @@ const environmentOptions = computed(() => [
                             issue.title
                         }}</Link>
                     </div>
-                    <p class="mt-1 truncate font-mono text-xs text-gray-600 dark:text-gray-400">{{ issue.culprit }}</p>
+                    <p class="mt-1 truncate font-mono text-xs text-muted-foreground">{{ issue.culprit }}</p>
                     <div
                         v-if="issue.environments.length || issue.assignee_name"
                         class="mt-1 flex flex-wrap items-center gap-1"
@@ -181,27 +188,27 @@ const environmentOptions = computed(() => [
                         <Badge v-for="env in issue.environments.slice(0, 3)" :key="env" tone="indigo">{{
                             environmentLabel(env)
                         }}</Badge>
-                        <span v-if="issue.environments.length > 3" class="text-xs text-gray-500"
+                        <span v-if="issue.environments.length > 3" class="text-xs text-muted-foreground"
                             >+{{ issue.environments.length - 3 }}</span
                         >
-                        <span v-if="issue.assignee_name" class="ml-2 text-xs text-gray-600 dark:text-gray-400"
+                        <span v-if="issue.assignee_name" class="ml-2 text-xs text-muted-foreground"
                             >Assigned to {{ issue.assignee_name }}</span
                         >
                     </div>
                 </td>
                 <td class="px-4 py-3">
                     <Sparkline v-if="sparklines?.[issue.id]" :points="sparklines[issue.id]" />
-                    <span v-else class="block h-6 w-24 animate-pulse rounded bg-gray-100 dark:bg-gray-800" />
+                    <span v-else class="block h-6 w-24 animate-pulse rounded bg-muted" />
                 </td>
                 <td class="px-4 py-3 tabular-nums">{{ issue.times_seen.toLocaleString('en') }}</td>
-                <td class="px-4 py-3 text-xs whitespace-nowrap text-gray-600 dark:text-gray-400">
+                <td class="px-4 py-3 text-xs whitespace-nowrap text-muted-foreground">
                     <RelativeTime :at="issue.last_seen" /><br />
                     first <RelativeTime :at="issue.first_seen" />
                 </td>
             </tr>
         </DataTable>
         <Card v-else title="No issues match">
-            <p class="text-sm text-gray-600 dark:text-gray-400">Try another status, environment or period.</p>
+            <p class="text-sm text-muted-foreground">Try another status, environment or period.</p>
         </Card>
 
         <div class="flex items-center justify-between">
@@ -209,7 +216,7 @@ const environmentOptions = computed(() => [
                 <input
                     type="checkbox"
                     :checked="allSelected"
-                    class="rounded border-gray-300 dark:border-gray-700"
+                    class="size-4 rounded border-input accent-[var(--primary)]"
                     @change="toggleAll"
                 />
                 Select all on this page

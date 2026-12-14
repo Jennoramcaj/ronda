@@ -1,10 +1,14 @@
 <?php
 
+use App\Jobs\FlakyDigest;
 use App\Jobs\PublishDigest;
+use App\Jobs\ReleasedDigest;
+use App\Jobs\SlowDigest;
 use App\Models\Author;
 use App\Models\Post;
 use App\Sentry\BeforeSend;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
@@ -79,7 +83,57 @@ Route::prefix('scenarios')->group(function () {
         return Http::timeout(5)->get(url('/scenarios/http-target'))->json();
     });
 
+    // Called by the Vue sandbox (capture-vue.mjs, "distributed"): its sentry-trace and baggage headers
+    // continue the browser's trace here (CORS in config/cors.php).
+    Route::get('distributed', function () {
+        return [
+            'authors' => Author::count(),
+            'latest' => Post::latest()->limit(3)->pluck('title'),
+        ];
+    });
+
     Route::get('http-target', fn () => ['ok' => true]);
+    Route::get('http-target/{id}', fn (string $id) => ['id' => $id]);
+
+    // The same queries on the Postgres connection: its SQL differs from MySQL's (quoting, placeholders).
+    Route::get('queries-pgsql', function () {
+        return [
+            'authors' => Author::on('pgsql')->count(),
+            'latest' => Post::on('pgsql')->latest()->limit(5)->pluck('title'),
+            'first' => Author::on('pgsql')->with('posts')->first()?->name,
+            'search' => DB::connection('pgsql')->select('select id from posts where title ilike ? and id > ? order by id limit 3', ['%a%', 1]),
+        ];
+    });
+
+    // Slow on purpose: SLEEP keeps the query running for 300 ms.
+    Route::get('slow-query', function () {
+        return DB::select('select sleep(0.3) as slept, count(*) as posts from posts where title like ?', ['%a%']);
+    });
+
+    // Outgoing requests with ids and query strings in the URL, which normalization must remove.
+    Route::get('http-client-ids', function () {
+        return [
+            Http::timeout(5)->get(url('/scenarios/http-target/12345'), ['page' => 2])->json(),
+            Http::timeout(5)->get(url('/scenarios/http-target/9f1c2e8a-4b5d-4e6f-8a7b-0c1d2e3f4a5b'), ['ref' => 'mail'])->json(),
+            Http::timeout(5)->get(url('/scenarios/http-target/a3f9b2c4d5e6f708'), ['v' => 1])->json(),
+        ];
+    });
+
+    // Cache keys with ids: numeric, uuid and a date.
+    Route::get('cache-keys', function () {
+        Cache::put('user:42:profile', ['name' => 'Sandbox'], 60);
+        $profile = Cache::get('user:42:profile');
+        $views = Cache::get('post:9f1c2e8a-4b5d-4e6f-8a7b-0c1d2e3f4a5b:views');
+        $totals = Cache::remember('report:2026-12-09:totals', 60, fn () => Post::count());
+
+        return compact('profile', 'views', 'totals');
+    });
+
+    Route::get('queue-job-failed', function () {
+        FlakyDigest::dispatch();
+
+        return 'dispatched';
+    });
 
     Route::get('cache', function () {
         Cache::forget('sandbox:authors');
@@ -94,6 +148,33 @@ Route::prefix('scenarios')->group(function () {
         PublishDigest::dispatch();
 
         return 'dispatched';
+    });
+
+    Route::get('queue-job-released', function () {
+        ReleasedDigest::dispatch();
+
+        return 'dispatched';
+    });
+
+    Route::get('queue-job-timeout', function () {
+        SlowDigest::dispatch();
+
+        return 'dispatched';
+    });
+
+    // Monolog keeps {placeholders} in the message and sends the context as attributes; only
+    // \Sentry\logger() with sprintf values sends sentry.message.template and its parameters.
+    Route::get('log-structured', function () {
+        Log::info('Order {order} shipped to {city}', [
+            'order' => 1042,
+            'city' => 'Torino',
+            'customer' => ['plan' => 'pro', 'authors' => Author::count()],
+            'password' => 'not-a-real-password',
+        ]);
+        Log::error('Payment declined for order {order}', ['order' => 1043, 'retryable' => false]);
+        \Sentry\logger()->info('Digest sent to %d authors in %s', [12, 'sandbox'], ['digest.kind' => 'weekly', 'digest.ratio' => 0.75]);
+
+        return 'logged';
     });
 
     Route::get('log', function () {
