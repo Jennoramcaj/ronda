@@ -94,6 +94,41 @@ func (r Range) series(family string) string {
 	return "aggregates." + family + "_1h"
 }
 
+// source is what a query of the views reads: an aggregate, with its totals
+// and series tables, or a subquery shaped like one, with its arguments.
+type source struct {
+	totals, series string
+	args           []any
+}
+
+func (r Range) aggregate(family string) source {
+	return source{totals: r.totals(family), series: r.series(family)}
+}
+
+// requests is transaction_stats for the requests of a project, or of one of
+// its users: the aggregates have no user, so a user's per-minute aggregate is
+// computed from the raw transactions of the range, with the same columns.
+// ponytail: scans the project's transactions in the range; a user column in
+// the aggregates when projects send millions of requests a day.
+func (r Range) requests(projectID int64, user string) source {
+	if user == "" {
+		return r.aggregate("transaction_stats")
+	}
+	class := func(c string) string {
+		return `coalesce(sum(1 / sample_rate) filter (where http_status between ` + c + `00 and ` + c + `99), 0)`
+	}
+	sub := `(select time_bucket('1 minute', ts) as bucket, project_id, environment, op, http_method, name,
+			sum(1 / sample_rate) as weighted_count, count(*) as count,
+			count(*) filter (where case when http_status > 0 then http_status >= 500 else coalesce(status, '') not in ('', 'ok') end) as errors,
+			` + class("2") + ` as status_2xx, ` + class("3") + ` as status_3xx,
+			` + class("4") + ` as status_4xx, ` + class("5") + ` as status_5xx,
+			sum(duration_ms) as duration_sum, uddsketch(200, 0.001, duration_ms) as durations
+		from transactions
+		where project_id = ? and ts >= ? and ts < ? and ` + isRequest + ` and "user"->>'id' = ?
+		group by 1, 2, 3, 4, 5, 6) u`
+	return source{totals: sub, series: sub, args: []any{projectID, r.Start, r.End, user}}
+}
+
 // within filters a table by project, range and environment: on column ts for
 // the raw tables, bucket for the aggregates.
 func (r Range) within(column string, projectID int64, environment string) (string, []any) {
@@ -140,6 +175,8 @@ type PerformanceFilter struct {
 	Environment string `json:"environment"`
 	Period      string `json:"period"`
 	Sort        string `json:"sort"`
+	User        string `json:"user"`  // a user's id: only the requests views read it
+	Query       string `json:"query"` // text searched in the names of a list
 }
 
 func (f PerformanceFilter) Normalize() PerformanceFilter {
@@ -151,6 +188,12 @@ func (f PerformanceFilter) Normalize() PerformanceFilter {
 	}
 	if len(f.Sort) > 32 {
 		f.Sort = ""
+	}
+	if len(f.User) > 200 {
+		f.User = ""
+	}
+	if len(f.Query) > 200 {
+		f.Query = ""
 	}
 	return f
 }
@@ -209,6 +252,7 @@ type StatPoint struct {
 	T         time.Time `json:"t"`
 	Count     float64   `json:"count"`
 	Errors    float64   `json:"errors"`
+	Avg       *float64  `json:"avg"`
 	P50       *float64  `json:"p50" db:"p50"`
 	P95       *float64  `json:"p95" db:"p95"`
 	Status2xx float64   `json:"status_2xx" db:"status_2xx"`
@@ -219,13 +263,19 @@ type StatPoint struct {
 
 // fill puts the rows of a chart in their buckets; empty buckets are zero.
 func (r Range) fill(rows []StatPoint) []StatPoint {
-	out := make([]StatPoint, r.Buckets())
+	return fillBuckets(r, rows, func(p *StatPoint) *time.Time { return &p.T })
+}
+
+// fillBuckets puts rows in the buckets of a range by the time at returns:
+// one row a bucket, the empty ones zero with only their time.
+func fillBuckets[T any](r Range, rows []T, at func(*T) *time.Time) []T {
+	out := make([]T, r.Buckets())
 	for i := range out {
-		out[i].T = r.Start.Add(time.Duration(i) * r.Bucket())
+		*at(&out[i]) = r.Start.Add(time.Duration(i) * r.Bucket())
 	}
 	for _, row := range rows {
-		if i := r.index(row.T); i >= 0 {
-			row.T = out[i].T
+		if i := r.index(*at(&row)); i >= 0 {
+			*at(&row) = *at(&out[i])
 			out[i] = row
 		}
 	}
@@ -235,20 +285,20 @@ func (r Range) fill(rows []StatPoint) []StatPoint {
 // percentiles is the outer select of a query that rolled up a sketch.
 const percentiles = `approx_percentile(0.5, sketch) as p50, approx_percentile(0.95, sketch) as p95, approx_percentile(0.99, sketch) as p99`
 
-// statsOf totals the rows of an aggregate family matching where, with
-// errors as the expression of the weighted errors.
-func (r Range) statsOf(ctx context.Context, family string, projectID int64, environment, errors, where string, args ...any) (Stats, error) {
+// statsOf totals the rows of a source matching where, with errors as the
+// expression of the weighted errors.
+func (r Range) statsOf(ctx context.Context, src source, projectID int64, environment, errors, where string, args ...any) (Stats, error) {
 	filter, fargs := r.within("bucket", projectID, environment)
 	sql := `select count, errors, total_time, total_time / nullif(count, 0) as avg, ` + percentiles + ` from (
 		select coalesce(` + weightedCount + `, 0) as count, coalesce(` + errors + `, 0) as errors,
 			coalesce(` + totalTime + `, 0) as total_time, rollup(durations) as sketch
-		from ` + r.totals(family) + ` where` + filter + ` and ` + where + `) s`
-	return db.SelectOne[Stats](ctx, sql, append(fargs, args...)...)
+		from ` + src.totals + ` where` + filter + ` and ` + where + `) s`
+	return db.SelectOne[Stats](ctx, sql, slices.Concat(src.args, fargs, args)...)
 }
 
-// seriesOf charts the rows of an aggregate family matching where; withClasses
-// adds the HTTP status classes of the transaction aggregates.
-func (r Range) seriesOf(ctx context.Context, family string, projectID int64, environment, errors string, withClasses bool, where string, args ...any) ([]StatPoint, error) {
+// seriesOf charts the rows of a source matching where; withClasses adds the
+// HTTP status classes of the transaction aggregates.
+func (r Range) seriesOf(ctx context.Context, src source, projectID int64, environment, errors string, withClasses bool, where string, args ...any) ([]StatPoint, error) {
 	filter, fargs := r.within("bucket", projectID, environment)
 	bucket, bargs := r.bucketOf("bucket")
 	outer, inner := "", ""
@@ -256,10 +306,12 @@ func (r Range) seriesOf(ctx context.Context, family string, projectID int64, env
 		outer = `, status_2xx, status_3xx, status_4xx, status_5xx`
 		inner = `, sum(status_2xx) as status_2xx, sum(status_3xx) as status_3xx, sum(status_4xx) as status_4xx, sum(status_5xx) as status_5xx`
 	}
-	sql := `select t, count, errors, approx_percentile(0.5, sketch) as p50, approx_percentile(0.95, sketch) as p95` + outer + ` from (
-		select ` + bucket + ` as t, ` + weightedCount + ` as count, ` + errors + ` as errors, rollup(durations) as sketch` + inner + `
-		from ` + r.series(family) + ` where` + filter + ` and ` + where + ` group by 1) s`
-	rows, err := db.Select[StatPoint](ctx, sql, slices.Concat(bargs, fargs, args)...)
+	sql := `select t, count, errors, total_time / nullif(count, 0) as avg,
+			approx_percentile(0.5, sketch) as p50, approx_percentile(0.95, sketch) as p95` + outer + ` from (
+		select ` + bucket + ` as t, ` + weightedCount + ` as count, ` + errors + ` as errors, ` + totalTime + ` as total_time,
+			rollup(durations) as sketch` + inner + `
+		from ` + src.series + ` where` + filter + ` and ` + where + ` group by 1) s`
+	rows, err := db.Select[StatPoint](ctx, sql, slices.Concat(bargs, src.args, fargs, args)...)
 	if err != nil {
 		return nil, err
 	}

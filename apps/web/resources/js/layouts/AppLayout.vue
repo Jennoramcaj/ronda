@@ -58,12 +58,14 @@ const tabs = computed<Tab[]>(() => {
         const base = `/orgs/${o.slug}/projects/${current.value.slug}`;
         const t = current.value.tabs;
         const views: [string, string, boolean][] = [
+            ['Dashboard', '/dashboard', true],
             ['Issues', '', true],
             ['Requests', '/requests', t.requests],
             ['Queries', '/queries', t.queries],
             ['N+1', '/n-plus-one', t.n_plus_one],
             ['Outgoing HTTP', '/outgoing-http', t.outgoing_http],
             ['Cache', '/cache', t.cache],
+            ['Users', '/users', t.requests],
         ];
         const at = (suffix: string) =>
             suffix === ''
@@ -107,7 +109,7 @@ const tabs = computed<Tab[]>(() => {
 <template>
     <div class="flex min-h-screen flex-col">
         <header class="sticky top-0 z-30 border-b bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/80">
-            <div class="mx-auto flex h-14 max-w-[1440px] items-center gap-2 px-4 sm:px-6">
+            <div class="mx-auto flex h-14 items-center gap-2 px-4 sm:px-6 lg:px-8">
                 <Link href="/" class="mr-2 flex items-center gap-2 font-semibold tracking-tight">
                     <BrandMark />
                     <span>{{ page.props.name }}</span>
@@ -245,13 +247,13 @@ const tabs = computed<Tab[]>(() => {
             <nav
                 v-if="tabs.length"
                 aria-label="Sections"
-                class="mx-auto flex max-w-[1440px] gap-1 overflow-x-auto px-4 sm:px-6"
+                class="mx-auto flex gap-1 overflow-x-auto overflow-y-hidden px-4 [scrollbar-width:none] sm:px-6 lg:px-8"
             >
                 <template v-for="(tab, i) in tabs" :key="tab.href">
                     <div v-if="tab.end && !tabs[i - 1]?.end" class="flex-1" />
                     <Link
                         :href="tab.href"
-                        class="relative px-3 pt-1.5 pb-2.5 text-sm whitespace-nowrap transition-colors after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full"
+                        class="relative px-3 pt-1.5 pb-2.5 text-sm whitespace-nowrap transition-colors after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full"
                         :class="
                             tab.active
                                 ? 'font-medium text-foreground after:bg-primary'
@@ -264,11 +266,11 @@ const tabs = computed<Tab[]>(() => {
             </nav>
         </header>
 
-        <main class="mx-auto flex w-full max-w-[1440px] min-w-0 flex-1 flex-col gap-6 px-4 py-6 sm:px-6">
+        <main class="mx-auto flex w-full min-w-0 flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
             <StatusMessage />
             <slot />
         </main>
-        <footer class="mx-auto w-full max-w-[1440px] px-4 pb-6 text-xs text-muted-foreground sm:px-6">
+        <footer class="mx-auto w-full px-4 pb-6 text-xs text-muted-foreground sm:px-6 lg:px-8">
             {{ $page.props.name }} {{ $page.props.version }}
         </footer>
     </div>

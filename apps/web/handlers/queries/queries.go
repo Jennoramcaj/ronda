@@ -18,10 +18,21 @@ func Index(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	queries, err := telemetry.Queries(r, v.Project.ID, v.Filter.Environment, v.Range, v.Filter.Sort)
+	p, env := v.Project.ID, v.Filter.Environment
+	overview, err := telemetry.QueriesOverview(r, p, env, v.Range)
 	if err != nil {
 		return web.Fail(err)
 	}
+	series, err := telemetry.QueriesSeries(r, p, env, v.Range)
+	if err != nil {
+		return web.Fail(err)
+	}
+	queries, err := telemetry.Queries(r, p, env, v.Filter.Query, v.Range, v.Filter.Sort)
+	if err != nil {
+		return web.Fail(err)
+	}
+	v.Props["overview"] = overview
+	v.Props["series"] = series
 	v.Props["queries"] = queries
 	v.Props["sorts"] = telemetry.QuerySorts
 	return inertia.Render("performance/Queries", v.Props)

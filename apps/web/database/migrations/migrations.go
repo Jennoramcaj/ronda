@@ -28,4 +28,5 @@ var All = []db.Migration{
 	{Name: "2026_12_14_100003_add_logs", Run: addLogs},
 	{Name: "2026_12_14_100004_add_log_aggregates", Run: addLogAggregates, NoTransaction: true},
 	{Name: "2026_12_14_100005_add_monitor_alert_triggers", Run: addMonitorAlertTriggers},
+	{Name: "2026_12_14_100006_add_transaction_user_index", Run: addTransactionUserIndex},
 }

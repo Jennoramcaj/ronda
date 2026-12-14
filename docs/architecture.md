@@ -593,6 +593,26 @@ dell'organizzazione o dell'account). `/` porta all'ultima organizzazione e all'u
   - Cache: `op` che comincia per `cache.`; hit rate = `cache_hits / cache_lookups`, per chiave
     normalizzata (tutte le operazioni sulla stessa chiave insieme).
   - I link alle trace portano alla pagina della trace dell'organizzazione (2C, sotto).
+- **Dashboard, utenti e filtri (richiesti durante la 3A, fuori dal piano delle fasi):**
+  - Pagine a tutta larghezza. Ogni grafico sta in un pannello con etichetta, valore principale e
+    legenda con i totali; il tooltip mostra il bucket (inizio – fine) e il valore di ogni serie, con
+    il totale per le barre impilate. Le richieste si dividono in 1/2/3xx, 4xx, 5xx; la durata mostra
+    p50 – p99 (gli aggregati non hanno minimo e massimo), media e p95.
+  - Scheda **Dashboard** del progetto: Activity (richieste e durata), Application (issue più
+    frequenti, route più lente per p95, job da `job_stats`), Users.
+  - Gli **utenti** sono il contesto `user` di transaction ed eventi con un `id` (sentry-laravel lo
+    manda con `send_default_pii`): nome (`name` o `username`) ed email dall'SDK, troncati a 200
+    caratteri e mostrati come testo. Gli aggregati non hanno l'utente: lista utenti, utenti per bucket
+    e richieste autenticate o guest si leggono dalle righe grezze, con l'indice parziale
+    `(project_id, "user"->>'id', ts desc) where "user"->>'id' is not null`. La scheda **Users** c'è
+    quando c'è quella delle richieste.
+  - **Filtro per utente** (`user` nella query string) nelle viste delle richieste: con un utente,
+    `statsOf`/`seriesOf`/`Routes` leggono al posto di `transaction_stats` una sottoquery con le stesse
+    colonne calcolata al minuto dalle transaction dell'utente nel periodo, quindi i numeri sono gli
+    stessi a parità di righe. Le query, gli HTTP in uscita e la cache non hanno l'utente.
+  - **Ricerca** (`query`) sul server: `ILIKE` con `%`, `_` e `\` escapati, sul metodo e path delle
+    route, sull'SQL normalizzato delle query (`span_groups.description`), su id, nome ed email degli
+    utenti. Le liste restano limitate (100 route e query, 200 utenti).
 - Sparkline e grafici delle issue leggono `issue_counts_1m`/`_1h` con lo stesso helper; gli `events`
   grezzi restano dove servono gli eventi (ultimo evento, vicini, utenti colpiti).
 

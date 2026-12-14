@@ -163,10 +163,10 @@ func storeTrace(t *testing.T, client *laraveltest.Client, projectID int64, fixtu
 
 	if _, err := db.Exec(ctx, `
 		insert into transactions (ts, received_at, project_id, environment, trace_id, segment_id, name, source, op, status,
-			http_method, http_status, duration_ms, sample_rate, payload)
-		values (?, ?, ?, nullif(?, ''), ?::uuid, ?, ?, nullif(?, ''), ?, nullif(?, ''), nullif(?, ''), nullif(?, 0), ?, ?, '{}')`,
+			http_method, http_status, duration_ms, sample_rate, "user", payload)
+		values (?, ?, ?, nullif(?, ''), ?::uuid, ?, ?, nullif(?, ''), ?, nullif(?, ''), nullif(?, ''), nullif(?, 0), ?, ?, ?::jsonb, '{}')`,
 		ts, ts, projectID, env, trace, segmentID, tx.Name, tx.Source, tx.Op, tx.Status, tx.HTTPMethod, tx.HTTPStatus,
-		tx.DurationMS, tx.SampleRate); err != nil {
+		tx.DurationMS, tx.SampleRate, nullableJSON(tx.User)); err != nil {
 		t.Fatal(err)
 	}
 	for i, s := range tx.Spans {

@@ -13,17 +13,19 @@ import (
 // name (sentry-laravel names a transaction after the route's path only).
 const isRequest = `op = 'http.server'`
 
-// RequestsOverview is the requests of a project over a range.
-func RequestsOverview(ctx context.Context, projectID int64, environment string, r Range) (Stats, error) {
-	return r.statsOf(ctx, "transaction_stats", projectID, environment, requestErrors, isRequest)
+// RequestsOverview is the requests of a project over a range, or of one of
+// its users when user is set.
+func RequestsOverview(ctx context.Context, projectID int64, environment, user string, r Range) (Stats, error) {
+	return r.statsOf(ctx, r.requests(projectID, user), projectID, environment, requestErrors, isRequest)
 }
 
-// RequestsSeries charts the requests of a project, or of one route when name is set.
-func RequestsSeries(ctx context.Context, projectID int64, environment string, r Range, route *Route) ([]StatPoint, error) {
+// RequestsSeries charts the requests of a project, or of one route when route is set.
+func RequestsSeries(ctx context.Context, projectID int64, environment, user string, r Range, route *Route) ([]StatPoint, error) {
+	src := r.requests(projectID, user)
 	if route == nil {
-		return r.seriesOf(ctx, "transaction_stats", projectID, environment, requestErrors, true, isRequest)
+		return r.seriesOf(ctx, src, projectID, environment, requestErrors, true, isRequest)
 	}
-	return r.seriesOf(ctx, "transaction_stats", projectID, environment, requestErrors, true,
+	return r.seriesOf(ctx, src, projectID, environment, requestErrors, true,
 		isRequest+` and coalesce(http_method, '') = ? and name = ?`, route.Method, route.Name)
 }
 
@@ -42,42 +44,60 @@ func (r Route) SegmentName() string {
 	return r.Method + " " + r.Name
 }
 
-// RouteRow is a route with its measures over a range.
+// RouteRow is a route with its measures over a range. StatusOK counts the
+// responses that are neither 4xx nor 5xx (1xx, 2xx, 3xx, no status).
 type RouteRow struct {
 	Route
 	Stats
 	ErrorRate float64 `json:"error_rate"`
+	StatusOK  float64 `json:"status_ok" db:"status_ok"`
+	Status4xx float64 `json:"status_4xx" db:"status_4xx"`
+	Status5xx float64 `json:"status_5xx" db:"status_5xx"`
 }
 
 var routeSorts = map[string]string{
 	"total_time": "total_time desc",
 	"requests":   "count desc",
 	"errors":     "error_rate desc",
-	"p95":        "p95 desc",
-	"avg":        "avg desc",
+	"4xx":        "status_4xx desc",
+	"5xx":        "status_5xx desc",
+	"ok":         "status_ok desc",
+	"p95":        "p95 desc nulls last",
+	"avg":        "avg desc nulls last",
+	"path":       "name asc",
+	"method":     "method asc",
 }
 
 // RouteSorts are the orders of the route list.
 var RouteSorts = keys(routeSorts)
 
-// Routes lists the routes of a project, slowest in total first, at most 100.
-func Routes(ctx context.Context, projectID int64, environment string, r Range, sort string) ([]RouteRow, error) {
+// Routes lists the routes of a project, or of one of its users, whose method
+// and path contain query, slowest in total first, at most 100.
+func Routes(ctx context.Context, projectID int64, environment, user, query string, r Range, sort string) ([]RouteRow, error) {
+	src := r.requests(projectID, user)
 	filter, args := r.within("bucket", projectID, environment)
+	where := isRequest
+	if query != "" {
+		where += ` and coalesce(http_method, '') || ' ' || name ilike ?`
+		args = append(args, "%"+escapeLike(query)+"%")
+	}
 	return db.Select[RouteRow](ctx, `
 		select method, name, count, errors, total_time, total_time / nullif(count, 0) as avg,
-			errors / nullif(count, 0) as error_rate, `+percentiles+`
+			errors / nullif(count, 0) as error_rate, count - status_4xx - status_5xx as status_ok, status_4xx, status_5xx,
+			`+percentiles+`
 		from (
 			select coalesce(http_method, '') as method, name, `+weightedCount+` as count, `+requestErrors+` as errors,
-				`+totalTime+` as total_time, rollup(durations) as sketch
-			from `+r.totals("transaction_stats")+` where`+filter+` and `+isRequest+`
+				`+totalTime+` as total_time, sum(status_4xx) as status_4xx, sum(status_5xx) as status_5xx,
+				rollup(durations) as sketch
+			from `+src.totals+` where`+filter+` and `+where+`
 			group by 1, 2
 		) s
-		order by `+orderBy(routeSorts, sort, "total_time")+`, name, method limit 100`, args...)
+		order by `+orderBy(routeSorts, sort, "total_time")+`, name, method limit 100`, slices.Concat(src.args, args)...)
 }
 
 // RouteStats totals one route.
-func RouteStats(ctx context.Context, projectID int64, environment string, r Range, route Route) (Stats, error) {
-	return r.statsOf(ctx, "transaction_stats", projectID, environment, requestErrors,
+func RouteStats(ctx context.Context, projectID int64, environment, user string, r Range, route Route) (Stats, error) {
+	return r.statsOf(ctx, r.requests(projectID, user), projectID, environment, requestErrors,
 		isRequest+` and coalesce(http_method, '') = ? and name = ?`, route.Method, route.Name)
 }
 
@@ -91,8 +111,12 @@ type SlowTransaction struct {
 }
 
 // SlowestTransactions are the 20 slowest requests of a route in the range.
-func SlowestTransactions(ctx context.Context, projectID int64, environment string, r Range, route Route) ([]SlowTransaction, error) {
+func SlowestTransactions(ctx context.Context, projectID int64, environment, user string, r Range, route Route) ([]SlowTransaction, error) {
 	filter, args := r.within("ts", projectID, environment)
+	if user != "" {
+		filter += ` and "user"->>'id' = ?`
+		args = append(args, user)
+	}
 	return db.Select[SlowTransaction](ctx, `
 		select ts, trace_id::text as trace_id, duration_ms, http_status, coalesce(environment, '') as environment
 		from transactions

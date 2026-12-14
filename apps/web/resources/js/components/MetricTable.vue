@@ -49,7 +49,9 @@ function sortHref(sort: string): string {
                     </th>
                 </tr>
             </thead>
-            <tbody class="divide-y [&>tr]:transition-colors [&>tr:hover]:bg-muted/40">
+            <tbody
+                class="divide-y [&_td.text-right]:whitespace-nowrap [&>tr]:transition-colors [&>tr:hover]:bg-muted/40"
+            >
                 <slot />
             </tbody>
         </table>

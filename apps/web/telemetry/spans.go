@@ -63,9 +63,24 @@ func (r Range) spanGroups(ctx context.Context, projectID int64, environment, whe
 		order by `+order+`, t.group_hash`, slices.Concat(scoped, []any{limit}, scoped, []any{projectID})...)
 }
 
-// Queries lists the query groups of a project, at most 100.
-func Queries(ctx context.Context, projectID int64, environment string, r Range, sort string) ([]SpanGroup, error) {
-	return r.spanGroups(ctx, projectID, environment, isQuery, sort, 100)
+// Queries lists the query groups of a project whose SQL contains query, at most 100.
+func Queries(ctx context.Context, projectID int64, environment, query string, r Range, sort string) ([]SpanGroup, error) {
+	if query == "" {
+		return r.spanGroups(ctx, projectID, environment, isQuery, sort, 100)
+	}
+	return r.spanGroups(ctx, projectID, environment,
+		isQuery+` and group_hash in (select group_hash from span_groups where project_id = ? and description ilike ?)`,
+		sort, 100, projectID, "%"+escapeLike(query)+"%")
+}
+
+// QueriesOverview totals the queries of a project over a range.
+func QueriesOverview(ctx context.Context, projectID int64, environment string, r Range) (Stats, error) {
+	return r.statsOf(ctx, r.aggregate("span_stats"), projectID, environment, spanErrors, isQuery)
+}
+
+// QueriesSeries charts the queries of a project.
+func QueriesSeries(ctx context.Context, projectID int64, environment string, r Range) ([]StatPoint, error) {
+	return r.seriesOf(ctx, r.aggregate("span_stats"), projectID, environment, spanErrors, false, isQuery)
 }
 
 // RouteSpans are the queries, outgoing requests and cache operations of a
@@ -109,12 +124,12 @@ func QueryGroup(ctx context.Context, projectID, groupHash int64) (SpanGroup, err
 
 // GroupStats totals one span group.
 func GroupStats(ctx context.Context, projectID int64, environment string, r Range, groupHash int64) (Stats, error) {
-	return r.statsOf(ctx, "span_stats", projectID, environment, spanErrors, `group_hash = ?`, groupHash)
+	return r.statsOf(ctx, r.aggregate("span_stats"), projectID, environment, spanErrors, `group_hash = ?`, groupHash)
 }
 
 // GroupSeries charts one span group.
 func GroupSeries(ctx context.Context, projectID int64, environment string, r Range, groupHash int64) ([]StatPoint, error) {
-	return r.seriesOf(ctx, "span_stats", projectID, environment, spanErrors, false, `group_hash = ?`, groupHash)
+	return r.seriesOf(ctx, r.aggregate("span_stats"), projectID, environment, spanErrors, false, `group_hash = ?`, groupHash)
 }
 
 // GroupRoute is a route (or job, command) that runs a span group.

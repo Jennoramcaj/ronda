@@ -14,6 +14,7 @@ import (
 	"app/handlers/caches"
 	"app/handlers/channelsecrets"
 	"app/handlers/channeltests"
+	"app/handlers/dashboard"
 	"app/handlers/emailchanges"
 	"app/handlers/home"
 	"app/handlers/invitationlinks"
@@ -43,6 +44,7 @@ import (
 	"app/handlers/traces"
 	"app/handlers/twofactor"
 	"app/handlers/twofactorchallenges"
+	"app/handlers/users"
 	"app/middleware"
 )
 
@@ -118,6 +120,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Get("/projects/{project}/issues/{issue}", issues.Show).Name("issues.show")
 		org.Get("/projects/{project}/issues/{issue}/events/{event}", issueevents.Show).Name("issues.events.show")
 		org.Put("/projects/{project}/issues/{issue}/assignee", issueassignees.Update)
+		org.Get("/projects/{project}/dashboard", dashboard.Index).Name("dashboard.index")
+		org.Get("/projects/{project}/users", users.Index).Name("users.index")
 		org.Get("/projects/{project}/requests", requests.Index).Name("requests.index")
 		org.Get("/projects/{project}/requests/route", requests.Show).Name("requests.show")
 		org.Get("/projects/{project}/queries", queries.Index).Name("queries.index")

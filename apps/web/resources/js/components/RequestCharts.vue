@@ -1,55 +1,52 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent } from 'vue';
+import { computed } from 'vue';
 
-import Card from '@/components/Card.vue';
-import type { StatPoint } from '@/types/performance';
+import ChartPanel from '@/components/ChartPanel.vue';
+import { count, duration, type StatPoint, type Stats } from '@/types/performance';
 
-// ECharts is large: it loads after the page.
-const TimeSeriesChart = defineAsyncComponent(() => import('@/components/TimeSeriesChart.vue'));
+// The two charts of a set of requests: how many by status class, and how long.
+const props = defineProps<{ series: StatPoint[]; stats: Stats; step: number }>();
 
-// Requests by status class, stacked, and their p50 and p95: the two charts of a set of requests.
-const props = defineProps<{ series: StatPoint[]; step: number }>();
 const times = computed(() => props.series.map((p) => p.t));
+const sum = (pick: (p: StatPoint) => number) => props.series.reduce((s, p) => s + pick(p), 0);
+const ok = (p: StatPoint) => p.count - p.status_4xx - p.status_5xx;
+const classes = computed(() => [
+    { label: '1/2/3xx', value: count(sum(ok)), color: 'var(--data-muted)' },
+    { label: '4xx', value: count(sum((p) => p.status_4xx)), color: 'var(--data-warn)' },
+    { label: '5xx', value: count(sum((p) => p.status_5xx)), color: 'var(--data-error)' },
+]);
 </script>
 
 <template>
     <div class="grid gap-4 xl:grid-cols-2">
-        <Card title="Requests" description="By response status class." flush>
-            <div class="px-3 pb-3">
-                <TimeSeriesChart
-                    :times="times"
-                    :step="step"
-                    unit="count"
-                    height="h-72"
-                    label="Requests by status class over time"
-                    :series="[
-                        { name: '2xx', values: series.map((p) => p.status_2xx), color: 'var(--data-ok)', stack: 's' },
-                        { name: '3xx', values: series.map((p) => p.status_3xx), color: 'var(--data-info)', stack: 's' },
-                        { name: '4xx', values: series.map((p) => p.status_4xx), color: 'var(--data-warn)', stack: 's' },
-                        {
-                            name: '5xx',
-                            values: series.map((p) => p.status_5xx),
-                            color: 'var(--data-error)',
-                            stack: 's',
-                        },
-                    ]"
-                />
-            </div>
-        </Card>
-        <Card title="Duration" description="Median and 95th percentile." flush>
-            <div class="px-3 pb-3">
-                <TimeSeriesChart
-                    :times="times"
-                    :step="step"
-                    unit="ms"
-                    height="h-72"
-                    label="p50 and p95 durations over time"
-                    :series="[
-                        { name: 'p50', values: series.map((p) => p.p50), color: 'var(--data-info)', type: 'line' },
-                        { name: 'p95', values: series.map((p) => p.p95), color: 'var(--data-p95)', type: 'line' },
-                    ]"
-                />
-            </div>
-        </Card>
+        <ChartPanel
+            label="Requests"
+            :value="count(stats.count)"
+            :legend="classes"
+            :times="times"
+            :step="step"
+            unit="count"
+            total
+            :series="[
+                { name: '1/2/3xx', values: series.map(ok), color: 'var(--data-muted)', stack: 's' },
+                { name: '4xx', values: series.map((p) => p.status_4xx), color: 'var(--data-warn)', stack: 's' },
+                { name: '5xx', values: series.map((p) => p.status_5xx), color: 'var(--data-error)', stack: 's' },
+            ]"
+        />
+        <ChartPanel
+            label="Duration · p50 – p99"
+            :value="`${duration(stats.p50)} – ${duration(stats.p99)}`"
+            :legend="[
+                { label: 'Avg', value: duration(stats.avg), color: 'var(--data-muted)' },
+                { label: 'p95', value: duration(stats.p95), color: 'var(--data-p95)' },
+            ]"
+            :times="times"
+            :step="step"
+            unit="ms"
+            :series="[
+                { name: 'Avg', values: series.map((p) => p.avg), color: 'var(--data-muted)', type: 'line' },
+                { name: 'p95', values: series.map((p) => p.p95), color: 'var(--data-p95)', type: 'line', area: true },
+            ]"
+        />
     </div>
 </template>

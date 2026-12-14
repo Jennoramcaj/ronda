@@ -15,19 +15,24 @@ func Index(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	p, env := v.Project.ID, v.Filter.Environment
-	overview, err := telemetry.RequestsOverview(r, p, env, v.Range)
+	p, env, user := v.Project.ID, v.Filter.Environment, v.Filter.User
+	overview, err := telemetry.RequestsOverview(r, p, env, user, v.Range)
 	if err != nil {
 		return web.Fail(err)
 	}
-	series, err := telemetry.RequestsSeries(r, p, env, v.Range, nil)
+	series, err := telemetry.RequestsSeries(r, p, env, user, v.Range, nil)
 	if err != nil {
 		return web.Fail(err)
 	}
-	routes, err := telemetry.Routes(r, p, env, v.Range, v.Filter.Sort)
+	routes, err := telemetry.Routes(r, p, env, user, v.Filter.Query, v.Range, v.Filter.Sort)
 	if err != nil {
 		return web.Fail(err)
 	}
+	users, err := telemetry.Users(r, p, env, "", v.Range, "requests", 200, false)
+	if err != nil {
+		return web.Fail(err)
+	}
+	v.Props["users"] = users
 	v.Props["overview"] = overview
 	v.Props["series"] = series
 	v.Props["routes"] = routes
@@ -51,12 +56,12 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	route := telemetry.Route{Method: limit(q.Method, 16), Name: limit(q.Name, 500)}
-	p, env := v.Project.ID, v.Filter.Environment
-	stats, err := telemetry.RouteStats(r, p, env, v.Range, route)
+	p, env, user := v.Project.ID, v.Filter.Environment, v.Filter.User
+	stats, err := telemetry.RouteStats(r, p, env, user, v.Range, route)
 	if err != nil {
 		return web.Fail(err)
 	}
-	series, err := telemetry.RequestsSeries(r, p, env, v.Range, &route)
+	series, err := telemetry.RequestsSeries(r, p, env, user, v.Range, &route)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -64,7 +69,7 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	slowest, err := telemetry.SlowestTransactions(r, p, env, v.Range, route)
+	slowest, err := telemetry.SlowestTransactions(r, p, env, user, v.Range, route)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -72,6 +77,11 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	users, err := telemetry.Users(r, p, env, "", v.Range, "requests", 200, false)
+	if err != nil {
+		return web.Fail(err)
+	}
+	v.Props["users"] = users
 	v.Props["route"] = route
 	v.Props["stats"] = stats
 	v.Props["series"] = series

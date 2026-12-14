@@ -6,6 +6,8 @@ export interface PerformanceFilters {
     environment: string;
     period: string;
     sort: string;
+    user: string;
+    query: string;
 }
 
 export interface Range {
@@ -37,6 +39,7 @@ export interface StatPoint {
     t: string;
     count: number;
     errors: number;
+    avg: number | null;
     p50: number | null;
     p95: number | null;
     status_2xx: number;
@@ -52,6 +55,48 @@ export interface Route {
 
 export interface RouteRow extends Route, Stats {
     error_rate: number;
+    status_ok: number;
+    status_4xx: number;
+    status_5xx: number;
+}
+
+export interface UserRow {
+    id: string;
+    name: string;
+    email: string;
+    requests: number;
+    exceptions: number;
+    last_seen: string;
+}
+
+export interface UserPoint {
+    t: string;
+    users: number;
+    authenticated: number;
+    guests: number;
+}
+
+export interface TopIssue {
+    issue_id: number;
+    title: string;
+    level: string;
+    events: number;
+    users: number;
+    last_seen: string;
+}
+
+export interface JobStats {
+    t: string;
+    jobs: number;
+    attempts: number;
+    failed: number;
+    avg: number | null;
+    p95: number | null;
+}
+
+/** A user as the SDK names it: its name, else its email, else its id. */
+export function userLabel(u: Pick<UserRow, 'id' | 'name' | 'email'>): string {
+    return u.name || u.email || u.id;
 }
 
 export interface SpanGroup extends Stats {
@@ -189,6 +234,7 @@ export interface TraceView {
     transactions: TransactionView[];
 }
 
+/** The periods of the views, short labels for the period switch. */
 export const periods = [
     { value: '1h', label: 'Last hour' },
     { value: '6h', label: 'Last 6 hours' },
@@ -197,14 +243,15 @@ export const periods = [
     { value: '30d', label: 'Last 30 days' },
 ];
 
-/** A path with the shared environment and period, plus extra query values. */
+/** A path with the shared environment, period and user, plus extra query values. */
 export function withFilters(
     path: string,
-    filters: Pick<PerformanceFilters, 'environment' | 'period'>,
+    filters: Pick<PerformanceFilters, 'environment' | 'period'> & { user?: string },
     extra: Record<string, string> = {},
 ): string {
     const query = new URLSearchParams();
-    for (const [k, v] of Object.entries({ environment: filters.environment, period: filters.period, ...extra })) {
+    const shared = { environment: filters.environment, period: filters.period, user: filters.user ?? '' };
+    for (const [k, v] of Object.entries({ ...shared, ...extra })) {
         if (v) {
             query.set(k, v);
         }

@@ -28,6 +28,7 @@ import {
     type SlowTransaction,
     type StatPoint,
     type Stats,
+    type UserRow,
 } from '@/types/performance';
 
 const props = defineProps<{
@@ -41,6 +42,7 @@ const props = defineProps<{
     series: StatPoint[];
     spans: RouteSpans;
     slowest: SlowTransaction[];
+    users: UserRow[];
 }>();
 
 const { base, link, trace } = usePerformance(props);
@@ -64,7 +66,13 @@ const tiles = computed(() => [
     <Head :title="`${title} · ${project.name}`" />
     <PageHeader :title="title">
         <template #above><BackLink :href="link('/requests')" label="All routes" /></template>
-        <ViewFilters :environment="filters.environment" :period="filters.period" :environments="environments" />
+        <ViewFilters
+            :environment="filters.environment"
+            :period="filters.period"
+            :environments="environments"
+            :user="filters.user"
+            :users="users"
+        />
     </PageHeader>
 
     <EmptyState
@@ -75,7 +83,7 @@ const tiles = computed(() => [
 
     <template v-else>
         <StatTiles :items="tiles" />
-        <RequestCharts :series="series" :step="range.step" />
+        <RequestCharts :series="series" :stats="stats" :step="range.step" />
 
         <section v-if="spans.queries.length" class="flex flex-col gap-2">
             <h2 class="text-base font-semibold">Queries</h2>

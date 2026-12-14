@@ -15,6 +15,8 @@ export interface ChartSeries {
     color: string;
     type?: 'bar' | 'line';
     stack?: string;
+    /** Fills the area under a line. */
+    area?: boolean;
 }
 
 const props = withDefaults(
@@ -25,66 +27,146 @@ const props = withDefaults(
         step: number;
         label: string;
         height?: string;
+        /** Adds a total row to the tooltip: for stacked bars. */
+        total?: boolean;
+        /** Panels show their own legend, with totals. */
+        hideLegend?: boolean;
     }>(),
     { height: 'h-64' },
 );
+const showLegend = computed(() => !props.hideLegend && props.series.length > 1);
 
 const format = (v: number) => (props.unit === 'ms' ? duration(v) : count(v));
+
+// Axis labels by bucket: times of the day for short ranges, days for long ones.
+function axisTime(t: string): string {
+    const d = new Date(t);
+    if (props.step >= 86400) {
+        return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    }
+    const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    return props.step >= 3600 ? `${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} ${time}` : time;
+}
+
+function tooltipTime(t: string): string {
+    const d = new Date(t);
+    const end = new Date(d.getTime() + props.step * 1000);
+    const day = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    const time = (x: Date) => x.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    return props.step >= 86400 ? day : `${day}, ${time(d)} – ${time(end)}`;
+}
+
+const escape = (s: string) =>
+    s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+interface TooltipParam {
+    dataIndex: number;
+    seriesName: string;
+    value: number | null;
+    color: string;
+}
+
+// The tooltip is ECharts' own HTML: only our series names, formatted numbers and dates go in, escaped.
+function tooltip(params: TooltipParam[]): string {
+    if (!params.length) {
+        return '';
+    }
+    const row = (marker: string, name: string, value: string, strong = false) =>
+        `<div style="display:flex;align-items:center;gap:8px;padding:3px 0;${strong ? 'font-weight:600' : ''}">` +
+        marker +
+        `<span style="flex:1;text-transform:uppercase;font-size:11px;letter-spacing:.04em">${escape(name)}</span>` +
+        `<span style="font-variant-numeric:tabular-nums">${escape(value)}</span></div>`;
+    const marker = (color: string) =>
+        `<span style="width:3px;height:12px;border-radius:2px;background:${escape(color)}"></span>`;
+    const rows = params.map((p) => row(marker(p.color), p.seriesName, p.value == null ? '—' : format(p.value)));
+    if (props.total) {
+        const sum = params.reduce((s, p) => s + (p.value ?? 0), 0);
+        rows.push(
+            `<div style="border-top:1px solid ${escape(cssColor('var(--border)'))};margin-top:4px;padding-top:4px">` +
+                row('<span style="width:3px"></span>', 'Total', format(sum), true) +
+                '</div>',
+        );
+    }
+    return (
+        `<div style="min-width:200px;font-family:inherit">` +
+        `<div style="padding:8px 12px;border-bottom:1px solid ${escape(cssColor('var(--border)'))};font-size:12px;font-family:ui-monospace,monospace">` +
+        escape(tooltipTime(props.times[params[0].dataIndex])) +
+        `</div><div style="padding:6px 12px;font-size:12px">${rows.join('')}</div></div>`
+    );
+}
+
+// A point between two empty buckets draws no line: it gets a dot.
+const isolated = (values: (number | null)[], i: number) =>
+    values[i] != null && values[i - 1] == null && values[i + 1] == null;
 
 const option = computed<EChartsCoreOption>(() => {
     void isDark.value; // redraw with the theme's colours
     const text = cssColor('var(--chart-text)');
     const grid = cssColor('var(--chart-grid)');
+    const hasBars = props.series.some((s) => s.type !== 'line');
     return {
         animation: false,
         textStyle: { fontFamily: 'inherit' },
-        grid: { left: 8, right: 8, top: props.series.length > 1 ? 32 : 12, bottom: 4, containLabel: true },
-        legend:
-            props.series.length > 1
-                ? { top: 0, left: 0, icon: 'roundRect', itemWidth: 10, itemHeight: 10, textStyle: { color: text } }
-                : undefined,
+        grid: { left: 4, right: 4, top: showLegend.value ? 32 : 8, bottom: 0, containLabel: true },
+        legend: showLegend.value
+            ? { top: 0, left: 0, icon: 'roundRect', itemWidth: 10, itemHeight: 10, textStyle: { color: text } }
+            : undefined,
         tooltip: {
             trigger: 'axis',
-            axisPointer: { type: props.series.some((s) => s.type !== 'line') ? 'shadow' : 'line' },
+            confine: true,
+            padding: 0,
+            axisPointer: hasBars
+                ? { type: 'shadow', shadowStyle: { color: cssColor('var(--chart-grid)'), opacity: 0.5 } }
+                : { type: 'line', lineStyle: { color: text, type: 'dashed' } },
             backgroundColor: cssColor('var(--popover)'),
             borderColor: cssColor('var(--border)'),
             textStyle: { color: cssColor('var(--popover-foreground)') },
-            valueFormatter: (v: number | null) => (v == null ? '—' : format(v)),
+            extraCssText: 'border-radius:8px;box-shadow:0 8px 24px rgb(0 0 0 / .25)',
+            formatter: tooltip,
         },
         xAxis: {
             type: 'category',
-            data: props.times.map((t) =>
-                new Date(t).toLocaleString(
-                    'en',
-                    props.step >= 86400
-                        ? { month: 'short', day: 'numeric' }
-                        : props.step >= 3600
-                          ? { month: 'short', day: 'numeric', hour: '2-digit' }
-                          : { hour: '2-digit', minute: '2-digit' },
-                ),
-            ),
+            data: props.times.map(axisTime),
+            boundaryGap: hasBars,
             axisTick: { show: false },
             axisLine: { lineStyle: { color: grid } },
-            axisLabel: { color: text, hideOverlap: true },
+            axisLabel: {
+                color: text,
+                fontSize: 11,
+                margin: 10,
+                interval: Math.max(0, Math.ceil(props.times.length / 6) - 1),
+                showMinLabel: true,
+                showMaxLabel: true,
+                hideOverlap: true,
+            },
         },
         yAxis: {
             type: 'value',
             min: 0,
-            splitNumber: 4,
-            splitLine: { lineStyle: { color: grid } },
-            axisLabel: { formatter: format, color: text },
+            minInterval: props.unit === 'count' ? 1 : undefined,
+            splitNumber: 3,
+            splitLine: { lineStyle: { color: grid, type: 'dashed' } },
+            axisLabel: { formatter: format, color: text, fontSize: 11 },
         },
-        series: props.series.map((s) => ({
-            name: s.name,
-            type: s.type ?? 'bar',
-            stack: s.stack,
-            data: s.values,
-            itemStyle: { color: cssColor(s.color), borderRadius: s.stack ? 0 : [2, 2, 0, 0] },
-            lineStyle: { width: 2 },
-            showSymbol: false,
-            connectNulls: false,
-            barCategoryGap: '25%',
-        })),
+        series: props.series.map((s) => {
+            const color = cssColor(s.color);
+            return {
+                name: s.name,
+                type: s.type ?? 'bar',
+                stack: s.stack,
+                data: s.values,
+                itemStyle: { color, borderRadius: s.stack ? 0 : [2, 2, 0, 0] },
+                lineStyle: { width: 1.5 },
+                areaStyle: s.area ? { color, opacity: 0.12 } : undefined,
+                symbol: 'circle',
+                showSymbol: true,
+                symbolSize: (_: unknown, p: { dataIndex: number }) => (isolated(s.values, p.dataIndex) ? 5 : 0),
+                emphasis: { focus: 'none' },
+                connectNulls: false,
+                barMaxWidth: 14,
+                barCategoryGap: '35%',
+            };
+        }),
     };
 });
 </script>

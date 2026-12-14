@@ -159,7 +159,9 @@ func routes(w world) []route {
 		everyone("GET", issue+"/events/"+w.issue.EventID, nil),
 		everyone("PUT", issue+"/assignee", form("assignee_id", fmt.Sprint(w.victim.ID))),
 
-		everyone("GET", "/orgs/acme/projects/shop/requests", nil),
+		everyone("GET", "/orgs/acme/projects/shop/dashboard", nil),
+		everyone("GET", "/orgs/acme/projects/shop/users", nil),
+		everyone("GET", "/orgs/acme/projects/shop/requests?user=42&query=GET", nil),
 		everyone("GET", "/orgs/acme/projects/shop/requests/route?method=GET&name=/scenarios/n-plus-one", nil),
 		everyone("GET", "/orgs/acme/projects/shop/queries", nil),
 		everyone("GET", "/orgs/acme/projects/shop/queries/"+w.queryGroup, nil),
@@ -233,6 +235,8 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 		{method: "PUT", path: fmt.Sprintf("/orgs/beta/projects/api/alerts/%d", w.rule.ID), form: form("name", "Mine", "triggers[]", "new", "channel_ids[]", fmt.Sprint(w.mailChannel.ID))},
 		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/projects/api/alerts/%d", w.rule.ID)},
 		{method: "GET", path: "/orgs/beta/projects/shop/requests"},
+		{method: "GET", path: "/orgs/beta/projects/shop/dashboard"},
+		{method: "GET", path: "/orgs/beta/projects/shop/users"},
 		{method: "GET", path: "/orgs/beta/projects/api/queries/" + w.queryGroup},
 		{method: "GET", path: "/orgs/beta/traces/" + w.trace.TraceID},
 	} {

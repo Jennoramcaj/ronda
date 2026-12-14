@@ -1,25 +1,24 @@
 <script setup lang="ts">
 import { Head, Link } from '@inertiajs/vue3';
-import { computed } from 'vue';
+import { ArrowUpRight, Globe, TriangleAlert } from '@lucide/vue';
 
 import EmptyState from '@/components/EmptyState.vue';
-import DurationBadge from '@/components/DurationBadge.vue';
+import MethodTag from '@/components/MethodTag.vue';
 import MetricTable from '@/components/MetricTable.vue';
 import PageHeader from '@/components/PageHeader.vue';
-import ViewFilters from '@/components/ViewFilters.vue';
 import RequestCharts from '@/components/RequestCharts.vue';
-import RouteName from '@/components/RouteName.vue';
-import StatTiles from '@/components/StatTiles.vue';
+import SearchField from '@/components/SearchField.vue';
+import ViewFilters from '@/components/ViewFilters.vue';
 import { usePerformance } from '@/composables/usePerformance';
 import {
     count,
     duration,
-    percent,
     type PerformanceFilters,
     type Range,
     type RouteRow,
     type StatPoint,
     type Stats,
+    type UserRow,
 } from '@/types/performance';
 
 const props = defineProps<{
@@ -27,6 +26,7 @@ const props = defineProps<{
     filters: PerformanceFilters;
     range: Range;
     environments: string[];
+    users: UserRow[];
     overview: Stats;
     series: StatPoint[];
     routes: RouteRow[];
@@ -34,68 +34,88 @@ const props = defineProps<{
 
 const { link } = usePerformance(props);
 
-const tiles = computed(() => [
-    { label: 'Requests', value: count(props.overview.count) },
-    {
-        label: 'Server errors (5xx)',
-        value: percent(props.overview.errors / (props.overview.count || 1)),
-        hint: `${count(props.overview.errors)} responses`,
-        tone: props.overview.errors > 0 ? ('error' as const) : undefined,
-    },
-    { label: 'Median', value: duration(props.overview.p50) },
-    { label: '95th percentile', value: duration(props.overview.p95) },
-    { label: 'Average', value: duration(props.overview.avg) },
-    { label: 'Time spent', value: duration(props.overview.total_time) },
-]);
-
 const columns = [
-    { label: 'Route' },
-    { label: 'Requests', sort: 'requests', numeric: true },
-    { label: '5xx', sort: 'errors', numeric: true },
-    { label: 'p50', numeric: true },
+    { label: 'Method', sort: 'method' },
+    { label: 'Path', sort: 'path' },
+    { label: '1/2/3xx', sort: 'ok', numeric: true },
+    { label: '4xx', sort: '4xx', numeric: true },
+    { label: '5xx', sort: '5xx', numeric: true },
+    { label: 'Total', sort: 'requests', numeric: true },
+    { label: 'Avg', sort: 'avg', numeric: true },
     { label: 'p95', sort: 'p95', numeric: true },
-    { label: 'p99', numeric: true },
-    { label: 'Average', sort: 'avg', numeric: true },
-    { label: 'Total time', sort: 'total_time', numeric: true },
+    { label: '' },
 ];
 </script>
 
 <template>
     <Head :title="`Requests · ${project.name}`" />
-    <PageHeader title="Requests" description="Every request to your app, by route.">
-        <ViewFilters :environment="filters.environment" :period="filters.period" :environments="environments" />
+    <PageHeader title="Requests">
+        <ViewFilters
+            :environment="filters.environment"
+            :period="filters.period"
+            :environments="environments"
+            :user="filters.user"
+            :users="users"
+        />
     </PageHeader>
 
     <EmptyState
-        v-if="!overview.count"
+        v-if="!overview.count && !filters.query"
         title="No requests in this period"
-        description="Try a longer period or another environment."
+        :description="
+            filters.user ? 'This user made no requests in this period.' : 'Try a longer period or another environment.'
+        "
     />
 
     <template v-else>
-        <StatTiles :items="tiles" />
-        <RequestCharts :series="series" :step="range.step" />
+        <RequestCharts :series="series" :stats="overview" :step="range.step" />
 
-        <h2 class="mt-2 text-base font-semibold">Routes</h2>
+        <div class="mt-2 flex flex-wrap items-center justify-between gap-3">
+            <h2 class="flex items-center gap-2 text-lg font-semibold">
+                <Globe class="size-4 text-muted-foreground" />
+                {{ routes.length }}{{ routes.length === 100 ? '+' : '' }} Routes
+            </h2>
+            <SearchField :query="filters.query" placeholder="Search routes" />
+        </div>
         <MetricTable :columns="columns" :sort="filters.sort" default-sort="total_time">
             <tr v-for="r in routes" :key="r.method + ' ' + r.name">
-                <td class="w-2/5 max-w-0 min-w-72 px-4 py-2.5">
+                <td class="w-24 px-4 py-2.5"><MethodTag :method="r.method" /></td>
+                <td class="max-w-0 min-w-72 px-4 py-2.5">
                     <Link
                         :href="link('/requests/route', { method: r.method, name: r.name })"
-                        class="block hover:underline"
+                        class="flex items-center gap-2 font-mono text-[13px] hover:underline"
                     >
-                        <RouteName :method="r.method" :name="r.name" />
+                        <Globe class="size-3.5 shrink-0 text-muted-foreground" />
+                        <span class="truncate" :title="r.name">{{ r.name }}</span>
                     </Link>
                 </td>
-                <td class="px-4 py-2.5 text-right tabular-nums">{{ count(r.count) }}</td>
-                <td class="px-4 py-2.5 text-right tabular-nums" :class="{ 'text-data-error': r.error_rate > 0 }">
-                    {{ percent(r.error_rate) }}
+                <td class="px-4 py-2.5 text-right tabular-nums">{{ count(r.status_ok) }}</td>
+                <td class="px-4 py-2.5 text-right tabular-nums">
+                    <span v-if="r.status_4xx" class="inline-flex items-center gap-1 text-data-warn">
+                        <TriangleAlert class="size-3.5" />{{ count(r.status_4xx) }}
+                    </span>
+                    <span v-else class="text-muted-foreground">0</span>
                 </td>
-                <td class="px-4 py-2.5 text-right tabular-nums">{{ duration(r.p50) }}</td>
-                <td class="px-4 py-2.5 text-right"><DurationBadge :ms="r.p95" :slow="300" :very-slow="1000" /></td>
-                <td class="px-4 py-2.5 text-right tabular-nums">{{ duration(r.p99) }}</td>
+                <td class="px-4 py-2.5 text-right tabular-nums">
+                    <span v-if="r.status_5xx" class="inline-flex items-center gap-1 text-data-error">
+                        <TriangleAlert class="size-3.5" />{{ count(r.status_5xx) }}
+                    </span>
+                    <span v-else class="text-muted-foreground">0</span>
+                </td>
+                <td class="px-4 py-2.5 text-right tabular-nums">{{ count(r.count) }}</td>
                 <td class="px-4 py-2.5 text-right tabular-nums">{{ duration(r.avg) }}</td>
-                <td class="px-4 py-2.5 text-right tabular-nums">{{ duration(r.total_time) }}</td>
+                <td class="px-4 py-2.5 text-right tabular-nums">{{ duration(r.p95) }}</td>
+                <td class="w-10 px-2 py-2.5">
+                    <Link
+                        :href="link('/requests/route', { method: r.method, name: r.name })"
+                        class="flex size-7 items-center justify-center rounded-md border text-muted-foreground hover:text-foreground"
+                        :aria-label="`Open ${r.method} ${r.name}`"
+                        ><ArrowUpRight class="size-3.5"
+                    /></Link>
+                </td>
+            </tr>
+            <tr v-if="!routes.length">
+                <td colspan="9" class="px-4 py-8 text-center text-sm text-muted-foreground">No routes match.</td>
             </tr>
         </MetricTable>
     </template>
