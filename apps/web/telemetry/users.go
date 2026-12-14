@@ -56,7 +56,7 @@ func Users(ctx context.Context, projectID int64, environment, query string, r Ra
 		join = "right join"
 	}
 	var rows []UserRow
-	err := readOnly(ctx, RawReadTimeout, func(ctx context.Context) (err error) {
+	err := ReadOnly(ctx, RawReadTimeout, func(ctx context.Context) (err error) {
 		rows, err = db.Select[UserRow](ctx, `
 		select * from (
 			select coalesce(r.id, e.id) as id, coalesce(nullif(r.name, ''), e.name, '') as name,
@@ -102,7 +102,7 @@ func UserActivity(ctx context.Context, projectID int64, environment string, r Ra
 	bucket, bargs := r.bucketOf("ts")
 	var rows []UserPoint
 	var total int64
-	err := readOnly(ctx, RawReadTimeout, func(ctx context.Context) (err error) {
+	err := ReadOnly(ctx, RawReadTimeout, func(ctx context.Context) (err error) {
 		rows, err = db.Select[UserPoint](ctx, `
 			select `+bucket+` as t, count(distinct "user"->>'id') as users,
 				coalesce(sum(1 / sample_rate) filter (where `+hasUser+`), 0) as authenticated,

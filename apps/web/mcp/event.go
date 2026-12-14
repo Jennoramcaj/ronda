@@ -35,8 +35,9 @@ func writeEvent(b *strings.Builder, c *call, s scope, issue *models.Issue, v tel
 		fmt.Fprintf(b, " · SDK %s", sdkText(v.SDK))
 	}
 	fmt.Fprintf(b, "\nDashboard: %s\n", c.link("%s/issues/%d/events/%s", s.path(), issue.ID, id))
-	if v.TraceID != "" {
-		fmt.Fprintf(b, "Trace: `%s` (get_trace with project %q)\n", v.TraceID, s.name())
+	// The payload's trace id, as the SDK sent it: shown only when it is one.
+	if id := eventID(v.TraceID); id != "" {
+		fmt.Fprintf(b, "Trace: `%s` (get_trace with project %q)\n", id, s.name())
 	}
 
 	if len(v.Exceptions) > 0 {

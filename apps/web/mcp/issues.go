@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/pagination"
@@ -462,7 +463,9 @@ func updateIssues(c *call, in updateIssuesInput) (string, error) {
 		ids = append(ids, issue.ID)
 	}
 	user := c.access.User
-	if err := models.TriageIssues(&s.Org)(c.ctx, &user); err != nil {
+	if ok, err := auth.Allows(c.ctx, &user, models.TriageIssues(&s.Org)); err != nil {
+		return "", err
+	} else if !ok {
 		return "", deniedf("Your role in %s doesn't let you change issues.", plain(s.Org.Name))
 	}
 	var assigneeID *int64

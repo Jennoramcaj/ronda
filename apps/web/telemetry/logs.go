@@ -31,7 +31,7 @@ var LogSearchTimeout = 5 * time.Second
 // ErrLogSearchTimeout is a search that ran out of LogSearchTimeout.
 var ErrLogSearchTimeout = ErrTimeout
 
-// ErrTimeout is a read that ran past its statement timeout (readOnly).
+// ErrTimeout is a read that ran past its statement timeout (ReadOnly).
 var ErrTimeout = errors.New("the query took too long")
 
 // LogPageSize is how many logs a page of the search holds.
@@ -162,7 +162,7 @@ func SearchLogs(ctx context.Context, projectID int64, f LogFilter, r Range) (Log
 	args = append(args, size+1)
 
 	var rows []LogRow
-	err := readOnly(ctx, LogSearchTimeout, func(ctx context.Context) (err error) {
+	err := ReadOnly(ctx, LogSearchTimeout, func(ctx context.Context) (err error) {
 		rows, err = db.Select[LogRow](ctx, sql.String(), args...)
 		return err
 	})
@@ -199,8 +199,8 @@ func attributeValues(key, value string) []any {
 // test's transaction), where a release would keep them.
 var errReadOnlyDone = errors.New("read-only transaction done")
 
-// readOnly runs fn in a read-only transaction with a statement timeout.
-func readOnly(ctx context.Context, timeout time.Duration, fn func(context.Context) error) error {
+// ReadOnly runs fn in a read-only transaction with a statement timeout.
+func ReadOnly(ctx context.Context, timeout time.Duration, fn func(context.Context) error) error {
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		if _, err := db.Exec(ctx, `set transaction read only`); err != nil {
 			return err

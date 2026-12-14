@@ -5,8 +5,11 @@
 package mcp
 
 import (
+	"bufio"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -30,11 +33,37 @@ func Handler() http.Handler {
 	})
 	addTools(server)
 	addPrompts(server)
-	return sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{
+	return noBatches(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{
 		Stateless:           true,
 		JSONResponse:        true,
 		MaxRequestBodyBytes: MaxBody,
 		Logger:              slog.Default(),
+	}))
+}
+
+// noBatches refuses JSON-RPC batches, which the SDK still accepts below
+// protocol 2025-06-18: one request would carry thousands of tool calls past
+// the per-key limit of requests (docs/security-review.md, 4E). It reads only
+// the whitespace before the body's first character.
+func noBatches(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := bufio.NewReader(r.Body)
+		for {
+			b, err := body.Peek(1)
+			if err != nil || !strings.ContainsRune(" \t\r\n", rune(b[0])) {
+				if err == nil && b[0] == '[' {
+					http.Error(w, "JSON-RPC batches are not accepted: send one request at a time.", http.StatusBadRequest)
+					return
+				}
+				break
+			}
+			body.ReadByte()
+		}
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{body, r.Body}
+		next.ServeHTTP(w, r)
 	})
 }
 

@@ -11,9 +11,10 @@ import (
 // (docs/architecture.md, "Contenuti non affidabili"): it leaves only between
 // <sdk-data> and </sdk-data>, with what could break out of them neutralized.
 
-// delimiter matches what imitates a delimiter: <sdk-data or </sdk-data, any
-// case, with spaces.
-var delimiter = regexp.MustCompile(`(?i)<\s*/?\s*sdk\s*-\s*data`)
+// delimiter matches what could read as a delimiter: a "<" (or a fullwidth or
+// small one) followed, past anything but letters and digits, by "sdk" in any
+// case or width. A model reading "<\u00a0/sdk\u2011data>" sees a tag too.
+var delimiter = regexp.MustCompile(`(?i)[<\x{FF1C}\x{FE64}][^\p{L}\p{N}]{0,32}[s\x{FF53}\x{FF33}][d\x{FF44}\x{FF24}][k\x{FF4B}\x{FF2B}]`)
 
 // neutralize makes s safe inside the delimiters: control and Unicode format
 // characters (bidi overrides, zero-width) become U+FFFD, except newlines and
@@ -36,7 +37,10 @@ func neutralize(s string, block bool) string {
 		}
 		return r
 	}, s)
-	return delimiter.ReplaceAllStringFunc(s, func(m string) string { return "‹" + m[1:] })
+	return delimiter.ReplaceAllStringFunc(s, func(m string) string {
+		_, size := utf8.DecodeRuneInString(m)
+		return "‹" + m[size:]
+	})
 }
 
 // sdkText is one line of text from an SDK, delimited.

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -204,7 +205,23 @@ func walk(rows []telemetry.WaterfallRow, visit func(telemetry.WaterfallRow)) {
 	}
 }
 
-func hotspots(c *call, in hotspotsInput) (string, error) {
+// hotspotTimeout bounds each query of get_performance_hotspots, in one
+// read-only transaction: a 30-day period reads raw spans for its examples
+// (docs/security-review.md, 4E).
+const hotspotTimeout = 5 * time.Second
+
+func hotspots(c *call, in hotspotsInput) (text string, err error) {
+	err = telemetry.ReadOnly(c.ctx, hotspotTimeout, func(ctx context.Context) error {
+		read := *c
+		read.ctx = ctx
+		text, err = readHotspots(&read, in)
+		c.projectID = read.projectID
+		return err
+	})
+	return text, err
+}
+
+func readHotspots(c *call, in hotspotsInput) (string, error) {
 	s, err := c.project(in.Project)
 	if err != nil {
 		return "", err

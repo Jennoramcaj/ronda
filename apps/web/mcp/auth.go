@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -41,15 +42,15 @@ func (Authenticate) Handle(r *web.Request, next web.Next) *web.Response {
 		return failure(http.StatusForbidden, "Browser requests are not accepted: use an MCP client with an API key.")
 	}
 	ip := r.IP()
-	failures := services.From(r).APIKeyFailures
-	if failures.Exhausted(ip, FailuresPerMinute) {
+	failures, from := services.From(r).APIKeyFailures, network(ip)
+	if failures.Exhausted(from, FailuresPerMinute) {
 		return failure(http.StatusTooManyRequests, "Too many requests without a valid API key: try again in a minute.").
 			WithHeader("Retry-After", "60")
 	}
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	access, err := actions.AuthenticateAPIKey(r, strings.TrimSpace(token))
 	if errors.Is(err, actions.ErrInvalidAPIKey) {
-		failures.Allow(ip, FailuresPerMinute)
+		failures.Allow(from, FailuresPerMinute)
 		// No resource_metadata: Claude Code would look for OAuth and drop the
 		// static Authorization header.
 		return failure(http.StatusUnauthorized, "Invalid, expired or revoked API key: create one in Ronda, Settings → API keys.").
@@ -67,10 +68,31 @@ func (Authenticate) Handle(r *web.Request, next web.Next) *web.Response {
 	return next(r.WithContext(context.WithValue(r.Context(), accessKey{}, &access)))
 }
 
+// network is what the failures count per: an IPv4 address, or the /64 of
+// an IPv6 one, which a single client holds whole.
+func network(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Is4() || addr.Is4In6() {
+		return ip
+	}
+	prefix, _ := addr.Prefix(64)
+	return prefix.String()
+}
+
 // Access is the key of the request and what it may reach.
 func Access(ctx context.Context) *actions.APIAccess {
 	a, _ := ctx.Value(accessKey{}).(*actions.APIAccess)
 	return a
+}
+
+// countCall counts a tool call against the key's limit, as requests are
+// (Authenticate): calls are what cost, whatever requests carry them.
+func countCall(ctx context.Context, keyID int64) error {
+	_, err := rate.Attempt(ctx, fmt.Sprintf("mcp-calls:%d", keyID), callLimit)
+	if _, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+		return limitedf("Too many calls with this API key (120 a minute): slow down.")
+	}
+	return err
 }
 
 // limit counts an attempt against a limit: past it, the 429 to answer.

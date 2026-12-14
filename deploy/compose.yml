@@ -114,6 +114,8 @@ services:
       # The rate limits of the keys live in the database cache, shared with web.
       - CACHE_STORE=database
       - QUEUE_CONNECTION=database
+      # It sends no mail (the worker sends the ones its changes cause): no SMTP, and no warning.
+      - RONDA_SENDS_MAIL=false
       - RONDA_MCP_ADDR=0.0.0.0:8095
       # Its public URL: in production it answers only this host.
       - RONDA_MCP_URL=${RONDA_MCP_URL:?set RONDA_MCP_URL to the domain of the mcp service (docs/deploy.md)}

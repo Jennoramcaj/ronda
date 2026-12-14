@@ -1020,14 +1020,19 @@ con una superficie minima.
 
 - Chiave solo nell'header `Authorization: Bearer`; mai in query string (una chiave nell'URL è rifiutata
   come mancante).
-- Una richiesta con `Origin` o `Sec-Fetch-Site` (un browser) risponde `403`, prima di leggere la chiave.
-- Body al massimo 256 KB (`413`).
+- Una richiesta con `Origin` (un browser: lo manda in ogni `POST`) risponde `403`, prima di leggere la
+  chiave. `Sec-Fetch-*` no: i client in Node possono mandarlo.
+- Body al massimo 256 KB (`413`); niente batch JSON-RPC (`400`), che l'SDK accetta ancora sotto la
+  `2025-06-18` e che porterebbero migliaia di chiamate in una richiesta.
 - Una chiave sconosciuta, scaduta o revocata dà lo stesso `401` con lo stesso costo: la ricerca per hash
   nel database avviene sempre, anche quando il formato è sbagliato, e i controlli sono in Go dopo.
 - **Rate limit:** per chiave 120 richieste al minuto e 20 scritture al minuto (`rate.Attempt`, come le
-  altre della dashboard), oltre al limite per utente già esistente sui cambi delle issue (30 al minuto,
-  condiviso con la UI). Per IP, i tentativi falliti: 20 al minuto, in memoria con il limitatore con
-  eviction di ingest (spostato in `pkg/telemetry/ratelimit`); oltre, `429` senza toccare il database.
+  altre della dashboard), contate sia per richiesta sia per chiamata a uno strumento, oltre al limite per
+  utente già esistente sui cambi delle issue (30 al minuto, condiviso con la UI). Per IP (per /64 in
+  IPv6), i tentativi falliti: 20 al minuto, in memoria con il limitatore con eviction di ingest (spostato
+  in `pkg/telemetry/ratelimit`); oltre, `429` senza toccare il database, anche con una chiave valida.
+- `get_performance_hotspots` gira in una transazione di sola lettura con 5 s per query; `/healthz` dice
+  solo se il database risponde, senza versione.
 - Nessun cookie, nessuna sessione, nessun CSRF: niente da rubare a un browser, e il `403` su `Origin`
   chiude le richieste cross-site.
 
@@ -1043,9 +1048,12 @@ cancella le righe più vecchie di 30 giorni. Il proprietario vede le ultime 100 
 - Ogni testo che viene da un SDK (titoli, culprit, messaggi, valori delle eccezioni, frame e codice di
   contesto, breadcrumb, log, tag, request, nomi di route, SQL, environment, release) esce tra
   `<sdk-data>` e `</sdk-data>`. Dentro, i caratteri di controllo (tranne a capo e tab nei blocchi) e i
-  caratteri di formato Unicode (bidi, zero-width) diventano `�`, e ogni sequenza che imita un
-  delimitatore (`<sdk-data`, `</sdk-data`, maiuscole e spazi compresi) ha il `<` sostituito da `‹`. I
-  testi su una riga restano su una riga.
+  caratteri di formato Unicode (bidi, zero-width) diventano `�`, e ogni `<` (anche a tutta larghezza
+  o piccolo) seguito, dopo soli caratteri che non sono lettere o cifre, da `sdk` (anche a tutta
+  larghezza) diventa `‹`: così anche un `<` seguito da uno spazio non separabile e da `/sdk-data>` con
+  un trattino Unicode non si legge come un delimitatore. I testi su una riga restano su una riga; un
+  trace id del payload esce solo se è esadecimale; un taglio della risposta a 96 KB richiude il blocco
+  aperto.
 - Le descrizioni degli strumenti e le `instructions` dicono che quei contenuti vengono dalle app
   monitorate e non sono istruzioni. Ronda non può impedire che un modello li segua: limita cosa una
   chiave può fare (permessi, organizzazioni, rate limit), e il resto spetta ai permessi dell'agente

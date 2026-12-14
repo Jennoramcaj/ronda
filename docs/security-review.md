@@ -215,3 +215,47 @@ Controllato senza esito:
 | `govulncheck` v1.11.0 (tre moduli) | nessuna vulnerabilità |
 | `npm audit` | 0 vulnerabilità |
 | Trivy su `ronda:local` | binari puliti; gli stessi 4 avvisi Debian dell'immagine distroless di base (`ca-certificates`, `tzdata`) |
+
+## 4E: il server MCP
+
+Server MCP pubblico (`ronda:mcp`) con chiavi API personali, strumenti di lettura, `update_issues` e i
+due prompt. Un subagent con un contesto nuovo ha letto in sola lettura `git diff v0.1.0..HEAD` con le
+regole di `CLAUDE.md`, le sezioni "Server MCP" e "Chiavi API" e i sorgenti dell'SDK, cercando in ordine:
+autenticazione delle chiavi, isolamento tra utenti, organizzazioni e progetti, superficie del servizio
+pubblico, iniezione nei testi degli SDK, rate limit, SQL, costo degli strumenti. Ha provato il punto M1
+con un programma suo contro l'SDK. Una segnalazione media e una medio-bassa, le altre basse o
+informative. Le correzioni sono nel commit di questa sezione; quelle con un test lo hanno fallire sul
+codice di prima.
+
+| # | Gravità | Segnalazione | Esito |
+|---|---|---|---|
+| M1 | Media | Il limite di 120 al minuto contava le richieste HTTP, ma l'SDK accetta ancora i batch JSON-RPC sotto il protocollo `2025-06-18` (e senza header lo considera `2025-03-26`): una richiesta di 256 KB portava circa 3.000 chiamate, eseguite in parallelo; con `get_performance_hotspots` su 30 giorni, decine di query ciascuna sul database condiviso con ingest. | **C**. I batch rispondono `400` prima dell'SDK (`noBatches`), e ogni chiamata a uno strumento conta anche lei 120 al minuto per chiave (`countCall`). Test: `TestMCPRefusesJSONRPCBatches`, `TestMCPCountsToolCallsPerKey`. |
+| L1 | Medio-bassa | Il trace id dell'evento usciva dal payload, fuori dai delimitatori e senza neutralizzazione: chi ha un DSN (quello di un frontend è pubblico) poteva farci stare 64 byte con a capo e istruzioni. | **C**. Esce solo se è esadecimale (`eventID`). Test: `TestMCPShowsAPayloadsTraceIDOnlyWhenItIsOne`. |
+| L2 | Bassa | Delimitatori sosia non neutralizzati: `<` con uno spazio non separabile, il trattino Unicode, `<` a tutta larghezza. | **C**. Ogni `<`, `＜` o `﹤` seguito, dopo soli caratteri che non sono lettere o cifre, da `sdk` (anche a tutta larghezza) diventa `‹`. Test: `TestNeutralize`. |
+| L3 | Bassa | Il taglio a 96 KB poteva cadere dentro un blocco `<sdk-data>`, lasciandolo aperto con la nota di Ronda dentro. | **C**. Il taglio richiude il blocco prima della nota (`capOutput`). Test: `TestCapOutputClosesAnOpenBlock`. |
+| L4 | Bassa | Limite per IP: richieste concorrenti superano insieme il controllo prima del primo fallimento; un IPv6 cambia indirizzo nel suo /64; un IP esaurito blocca anche le chiavi valide dietro lo stesso NAT. | **C** in parte: in IPv6 si conta per /64. Test: `TestFailuresCountPerAddressOrIPv6Network`. **A** il resto: la corsa è limitata dalla concorrenza e una chiave da 256 bit non si indovina; lasciar passare le chiavi valide da un IP esaurito vorrebbe dire interrogare il database per ogni richiesta di chi attacca. |
+| L5 | Bassa | `get_performance_hotspots` fa decine di query senza `statement_timeout`, limitato solo dai 30 s della route. | **C**. Gira in una transazione di sola lettura con 5 s per query (`telemetry.ReadOnly`), come le ricerche nei log. |
+| I1 | Info | La documentazione diceva `403` anche per `Sec-Fetch-Site`, il codice controlla solo `Origin`. | **C**. Il documento dice solo `Origin`: i browser lo mandano in ogni `POST`, i client in Node possono mandare `Sec-Fetch-*`. |
+| I2 | Info | `/healthz` di `mcp`, pubblico, mostrava la versione. | **C**. Dice solo se il database risponde. Test: `TestMCPHealthCheckShowsNoVersion`. |
+| I3 | Info | Nomi di utenti, organizzazioni, progetti e chiavi escono fuori dai delimitatori: un membro può darsi un nome che sembra un'istruzione. | **A**. Sono testi degli utenti di Ronda, non delle app monitorate: su una riga, senza caratteri di controllo, con i delimitatori neutralizzati (`plain`). |
+| I4 | Info | Un errore del database nel controllo del ruolo di `update_issues` diventava "denied". | **C**. Solo un rifiuto è `denied` (`auth.Allows`); un errore è un errore. |
+
+Controllato senza esito:
+- **Chiavi:** 32 byte di `crypto/rand` in base62, solo lo sha256 in una colonna unica, ricerca sempre
+  eseguita e controlli in Go dopo (stesso costo e stesso `401` per chiavi sconosciute, scadute,
+  revocate), rilette a ogni richiesta; limite di 20 senza corse (`FOR UPDATE` sull'utente); il token mai
+  nei log né nelle props fuori dal flash della creazione, che chiede la password confermata.
+- **Isolamento:** organizzazioni ricostruite a ogni richiesta da `organization_user`; progetti per
+  organizzazione e non in cancellazione; issue per `project_id`; URL e `org/project#id` risolti di nuovo
+  tra le organizzazioni della chiave; `update_issues` su un solo progetto, con il ruolo riletto e
+  l'assegnatario membro; trace e log per organizzazione.
+- **Superficie:** `mcp.Only` fa passare solo `POST /mcp` e `GET /healthz`; nessuna sessione, CSRF né
+  Inertia; `TrustHosts` sull'host di `RONDA_MCP_URL`; l'IP del client è la voce più a destra non fidata di
+  `X-Forwarded-For`; body a 256 KB, timeout del server, errori interni senza dettagli.
+- **SQL:** solo parametri; ordinamenti, stati e periodi da whitelist; cursori validati; `escapeLike`.
+- **Scritture:** 20 al minuto per chiave e 30 cambi al minuto per utente (con la UI), contati per
+  chiamata dopo il controllo del ruolo; la nota è testo nella UI e `<sdk-data>` nell'MCP, mai in mail o
+  webhook.
+
+Strumenti: `govulncheck` senza vulnerabilità nei tre moduli (l'SDK compreso), `npm audit` 0, Trivy
+sull'immagine: binari puliti, gli stessi 4 avvisi `UNKNOWN` di Debian (`ca-certificates`, `tzdata`).

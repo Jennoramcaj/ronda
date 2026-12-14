@@ -71,10 +71,12 @@ func addTool[In any](server *sdk.Server, tool *sdk.Tool, write bool, run func(c 
 		start := time.Now()
 		c := &call{ctx: ctx, access: access}
 		var text string
-		var err error
-		if write && !access.CanWrite() {
+		err := countCall(ctx, access.Key.ID)
+		switch {
+		case err != nil:
+		case write && !access.CanWrite():
 			err = deniedf("This API key is read-only: create a key with \"Read and write\" to change issues.")
-		} else {
+		default:
 			text, err = run(c, in)
 		}
 		outcome := "ok"
@@ -90,14 +92,25 @@ func addTool[In any](server *sdk.Server, tool *sdk.Tool, write bool, run func(c 
 				outcome, text = "error", "Ronda could not answer because of an internal error."
 			}
 		}
-		if len(text) > maxOutput {
-			text = clip(text, maxOutput) + "\n\n(Truncated: the answer was longer than 96 KB.)"
-		}
+		text = capOutput(text, maxOutput)
 		if err := actions.LogAPIKeyCall(ctx, access.Key.ID, tool.Name, c.projectID, outcome, time.Since(start)); err != nil {
 			slog.ErrorContext(ctx, "mcp call log failed", "error", err)
 		}
 		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: text}}, IsError: err != nil}, nil, nil
 	})
+}
+
+// capOutput cuts an answer to max bytes and says so. A cut inside a block
+// closes it: the note after it is Ronda's, not the SDK's.
+func capOutput(text string, max int) string {
+	if len(text) <= max {
+		return text
+	}
+	text = clip(text, max)
+	if strings.Count(text, "<sdk-data>") > strings.Count(text, "</sdk-data>") {
+		text += "\n</sdk-data>"
+	}
+	return text + "\n\n(Truncated: the answer was longer than 96 KB.)"
 }
 
 // scope is a project the key reaches, with its organization and the user's

@@ -112,7 +112,7 @@ func MCPOptions() laravel.Options {
 			m.Replace(lmiddleware.TrustHosts{Hosts: []string{mcpHost}})
 		}
 	}
-	o.Commands, o.Schedule, o.Ticks = nil, nil, nil
+	o.Commands, o.Schedule, o.Ticks, o.Register = nil, nil, nil, nil
 	return o
 }
 
@@ -129,7 +129,8 @@ func register(app *laravel.Registrar) error {
 		}
 		app.Mailer("smtp", transport)
 	}
-	if mailer == "log" && env.String("APP_ENV", "") == "production" {
+	// mcp sends no mail (RONDA_SENDS_MAIL=false in the Compose): no warning there.
+	if mailer == "log" && env.String("APP_ENV", "") == "production" && env.Bool("RONDA_SENDS_MAIL", true) {
 		slog.Warn("MAIL_MAILER is log in production: emails, with their password reset and invitation links, are written to the log instead of being sent. Set MAIL_MAILER=smtp.")
 	}
 	return nil
