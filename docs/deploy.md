@@ -1,6 +1,6 @@
 # Deploy di Ronda su Coolify
 
-Guida da eseguire nell'ordine. Le decisioni dietro ogni passo sono in
+Guida da eseguire nell'ordine: la sequenza in breve è la prima sezione, i dettagli seguono. Le decisioni dietro ogni passo sono in
 [`docs/architecture.md`](architecture.md#deploy-su-coolify); tutto quello che si può provare senza
 Coolify è stato provato in locale con `deploy/compose.local.yml` e `deploy/restore-test.sh`. Quello che
 dipende da Coolify è segnato con **Verifica** ed elencato in fondo.
@@ -14,6 +14,50 @@ Tre servizi in una risorsa Docker Compose, con la stessa immagine:
 | `worker` | `ronda-web ronda:worker` | nessuna porta |
 
 Il database è una risorsa separata di Coolify.
+
+## Il primo deploy, in ordine
+
+La sequenza completa; ogni passo rimanda alla sezione con i dettagli. L'ordine conta: la risorsa
+Compose scarica un'immagine che la CI deve aver già pubblicato, e le variabili del deploy nella CI
+esistono solo dopo la risorsa.
+
+1. **GitLab: progetto e registry.**
+   - Crea un progetto **privato** su GitLab e manda il repository: `git remote add origin
+     git@gitlab.com:<group>/ronda.git && git push -u origin main`.
+   - Il Container Registry è attivo di default (Settings → General → Visibility: Container registry).
+   - La pipeline (`.gitlab-ci.yml`) vuole un runner con executor Docker e Docker-in-Docker: vanno bene i
+     runner condivisi di GitLab.com, altrimenti un runner tuo privilegiato (meglio nella tailnet:
+     sezione 9).
+   - Il primo push fa girare test, govulncheck, controlli del frontend e l'immagine
+     `registry.gitlab.com/<group>/ronda:<sha>` più `:latest`. Aspetta la pipeline verde.
+2. **GitLab: deploy token** con scope `read_registry` (Settings → Repository → Deploy tokens), e login
+   del server al registry ([1. Requisiti](#1-requisiti)).
+3. **Coolify: risorsa database** con l'immagine fissata, `PGDATA` e `--user root`, la memoria, il
+   setup con `deploy/db-setup.sql` e il test di persistenza ([2. Risorsa database](#2-risorsa-database)).
+4. **Coolify: risorsa Compose** con `deploy/compose.yml`, "Connect To Predefined Network", le
+   variabili di `deploy/ronda.env.example` e il dominio di ingest
+   ([3. Risorsa Compose](#3-risorsa-compose)). Al primo avvio `web` e `worker` eseguono le migrazioni;
+   `ingest` aspetta il passo 6.
+5. **Tailscale:** `tailscale serve` verso la porta di `web`, `APP_URL` con l'indirizzo della tailnet,
+   riavvio di `web` e `worker` ([4. Dashboard sulla tailnet](#4-dashboard-sulla-tailnet)).
+6. **Primo avvio:** password di `ronda_ingest` e riavvio di `ingest`, primo utente (diventa admin
+   dell'istanza), organizzazione, 2FA, mail di prova ([5. Primo avvio](#5-primo-avvio)).
+7. **Proxy fidati:** leggi le sottoreti reali e restringi `RONDA_INGEST_TRUSTED_PROXIES` e
+   `RONDA_WEB_TRUSTED_PROXIES` (passo 3.5), poi Redeploy.
+8. **Smoke test** con la sandbox ([6. Smoke test](#6-smoke-test)) e **monitoraggio** con Uptime Kuma
+   ([7. Monitoraggio](#7-monitoraggio)).
+9. **Backup** verso S3 e prova di ripristino del primo backup ([8. Backup e ripristino](#8-backup-e-ripristino)).
+10. **GitLab: variabili del deploy** in Settings → CI/CD → Variables, protette e mascherate:
+    `COOLIFY_WEBHOOK` (Coolify → risorsa Compose → Webhooks; un URL `https`) e `COOLIFY_TOKEN` (Coolify
+    → Keys & Tokens → API tokens, permesso di deploy). Prova il job manuale **deploy** dall'ultima
+    pipeline di `main` ([9. Aggiornamento e rollback](#9-aggiornamento-e-rollback)).
+11. **Progetti e SDK:** limiti, SDK, retention, spazio ([9b](#9b-progetti-sdk-e-spazio)), poi le app,
+    una alla volta ([10. Migrazione da GlitchTip](#10-migrazione-da-glitchtip)).
+12. **Da verificare su Coolify:** l'elenco [in fondo](#da-verificare-su-coolify), durante i passi sopra.
+13. **I gate**, in ordine: [`docs/gates.md`](gates.md).
+
+Le operazioni ricorrenti dopo il primo deploy (aggiornamenti, rollback, backup, retention, cosa
+guardare quando qualcosa non va) sono in [`docs/operations.md`](operations.md).
 
 ## 1. Requisiti
 
@@ -248,10 +292,8 @@ Intervallo 60 secondi. Note:
   nelle ultime 24 ore ingest ha scartato dati per il limite al minuto o per timestamp troppo vecchi.
   `/metrics` conta i batch persi dopo l'accettazione; Usage gli scarti voluti, prima.
 
-**Gate della fase 1**: due settimane in produzione sulle proprie app senza eventi persi, cioè con il
-monitor "Eventi persi" sempre verde, nessuna riga `dropping batch` nei log di ingest, e nella pagina
-Usage di ogni progetto nessun avviso, né errori scartati da ingest se non quelli spiegati (per esempio
-un limite al minuto troppo basso, da alzare).
+**Gate della fase 1:** due settimane senza eventi persi, con il monitor "Eventi persi" sempre verde;
+cosa guardare ogni giorno è in [`docs/gates.md`](gates.md).
 
 ## 8. Backup e ripristino
 
