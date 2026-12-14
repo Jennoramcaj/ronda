@@ -6,23 +6,16 @@ dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript, sentry-react
 **`docs/architecture.md` è la fonte di tutte le decisioni.** Leggilo prima di lavorare su una nuova
 area; se il codice deve divergere, prima si aggiorna il documento.
 
-Stato: **fase 1 completa** su `main`, in produzione e in attesa del gate (due settimane sulle proprie app
-senza eventi persi, `docs/deploy.md` § 7): `main` non si tocca. **Fase 2 completa sul branch
-`fase-2`**, in attesa del gate della fase 1 per il merge: transaction e span da ingest agli aggregati
-continui (al minuto, orari, giornalieri), N+1 in ingestion, rate limit per categoria, viste richieste,
-query, N+1, HTTP in uscita e cache (`apps/web/telemetry`, `Range` sceglie gli aggregati), trace
-dell'organizzazione con waterfall ed errori, interfaccia rifatta con shadcn-vue. Il gate della fase 2
-(confronto con Nightwatch) è descritto in `docs/gate-fase-2.md`. **Fase 3A completa sul branch `fase-3`**
-(da `fase-2`, che non si tocca): tentativi dei job (`queue.process`) con `job_stats` ai tre livelli,
-check-in e monitor (stato calcolato solo dal tick `monitors.evaluate` del worker, alert
-`monitor_missed`/`monitor_failed`/`monitor_recovered`), log strutturati con `log_counts_1m` e rate limit
-`logs_per_minute`. **Fase 3B completa sul branch `fase-3`**, quindi **fase 3 completa, in attesa dei gate
-delle fasi 1 e 2**: viste di job, comandi (le pagine delle richieste per un altro `telemetry.Kind`),
-scheduler (run accoppiati e run mancati, mute e delete) e log (ricerca keyset in sola lettura con
-`statement_timeout`, istogramma, Live), log nella trace e nell'evento. **Timestamp vecchi:** un evento più
-vecchio di 24 ore (`store.LateAfter`) si salva alla ricezione, le righe delle altre hypertable si
-scartano (`too_old` in `client_outcomes`): nessuna riga finisce in un chunk compresso (hotfix su `main`,
-docs/architecture.md § Sicurezza). Non anticipare il lavoro delle fasi successive.
+Stato: fasi 1, 2 e 3 complete su `main`. **Ronda non è ancora in produzione:** il primo deploy avviene
+dopo la fase 4, e da lì si verificano in ordine i gate delle fasi 1, 2 e 3 (`docs/architecture.md`,
+"Funzionalità per fasi"; il gate della fase 2 è in `docs/gate-fase-2.md`). Si lavora su `main`, con un
+commit per step; niente branch per le fasi. Fasi fatte: 1 errori, issue, alert e deploy; 2 transaction e
+span con aggregati continui, viste di performance e trace (`apps/web/telemetry`, `Range` sceglie gli
+aggregati); 3 job, comandi, scheduler (stato dei monitor solo dal tick `monitors.evaluate` del worker) e
+log strutturati, con le loro viste. **Timestamp vecchi:** un evento più vecchio di 24 ore
+(`store.LateAfter`) si salva alla ricezione, le righe delle altre hypertable si scartano (`too_old` in
+`client_outcomes`): nessuna riga finisce in un chunk compresso. Fase in corso: **4A**, il debito tecnico
+delle fasi 1–3 (niente funzioni nuove, che sono la 4B, né pubblicazione, la 4C). Non anticipare il lavoro delle fasi successive.
 
 ## Layout
 
@@ -140,8 +133,10 @@ go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chi
 - L'immagine resta distroless, nonroot e senza shell: healthcheck e avvio sono sottocomandi dei binari
   (`ronda:web`, `ronda:worker`, `ronda:healthcheck`, `ronda-ingest healthcheck`). Ogni nuova variabile
   di produzione va in `deploy/ronda.env.example` e in `deploy/compose.yml`.
-- Migrazioni solo additive tra due release (tabelle e colonne nuove, mai tolte o rinominate insieme al
-  codice che smette di usarle): il rollback all'immagine precedente deve restare possibile.
+- Migrazioni: **fino al primo deploy** si possono correggere quelle esistenti (nessun database da
+  proteggere); **dal primo deploy** solo additive tra due release (tabelle e colonne nuove, mai tolte o
+  rinominate insieme al codice che smette di usarle), perché il rollback all'immagine precedente deve
+  restare possibile.
 - Commit in stile Conventional Commits.
 
 ## Convenzioni della dashboard (`apps/web`)

@@ -714,7 +714,7 @@ dell'organizzazione o dell'account). `/` porta all'ultima organizzazione e all'u
 
 ### Job, monitor e log (3A)
 
-Sul branch `fase-3`. Dati e calcolo degli stati, nessuna vista: le viste sono la 3B.
+Dati e calcolo degli stati, nessuna vista: le viste sono la 3B.
 
 - **Job: le transaction `queue.process`.** sentry-laravel apre una transaction per ogni *tentativo*
   di un job, con questi attributi in `contexts.trace.data` (nomi letti dalle fixture e dal sorgente di
@@ -861,7 +861,7 @@ Sul branch `fase-3`. Dati e calcolo degli stati, nessuna vista: le viste sono la
 
 ### Viste della 3B
 
-Sul branch `fase-3`. Le query sono in `apps/web/telemetry` (`jobs.go`, `logs.go`, `monitors.go`, il `Kind`
+Le query sono in `apps/web/telemetry` (`jobs.go`, `logs.go`, `monitors.go`, il `Kind`
 di `requests.go`), le frasi e i run attesi dei monitor in `actions/schedule.go`.
 
 - **Schede del progetto:** Dashboard, Issues, Requests, Jobs, Commands, Scheduler, Queries, N+1, Outgoing
@@ -928,9 +928,10 @@ di `requests.go`), le frasi e i run attesi dei monitor in `actions/schedule.go`.
 
 ## Funzionalità per fasi
 
-Cinque fasi, ognuna rilasciabile da sola. Alla fine della fase 1 il progetto sostituisce già
-GlitchTip; le fasi 2 e 3 portano le viste in stile Nightwatch. Si passa alla fase successiva solo
-quando il criterio del gate è soddisfatto.
+Cinque fasi. Le fasi 1, 2 e 3 sono su `main`; **Ronda non è ancora in produzione**: il primo deploy
+avviene dopo la fase 4, e da lì si verificano in ordine i gate delle fasi 1, 2 e 3 (il gate della fase 1
+per primo: due settimane senza eventi persi). Si lavora su `main`, con un commit per step; i branch per
+fase (`fase-2`, `fase-3`) sono stati riuniti in `main` all'inizio della 4A.
 
 **Fase 0 · Fixture**
 - Registratore che salva su disco gli envelope reali inviati dagli SDK.
@@ -943,24 +944,26 @@ quando il criterio del gate è soddisfatto.
 - 1B-2: UI delle issue.
 - 1C-1: alert email (SMTP) e webhook su nuove issue e regressioni, worker, cambio email.
 - 1C-2: immagini Docker e deploy su Coolify: da qui sostituisce GlitchTip.
-- *Gate:* due settimane in produzione sulle proprie app senza eventi persi.
+- *Gate (dopo il primo deploy, primo dei tre):* due settimane in produzione sulle proprie app senza
+  eventi persi.
 
-**Fase 2 · Performance** (sul branch `fase-2` finché la fase 1 passa il gate)
+**Fase 2 · Performance**
 - 2A: transaction e span dall'envelope agli aggregati a 1 minuto e orari; nessuna UI.
 - 2B: viste route, query lente, N+1, HTTP in uscita, cache.
 - 2C: waterfall della singola trace con gli errori collegati.
-- *Gate:* numeri coerenti con Nightwatch sulla stessa app, in parallelo.
+- *Gate (dopo quello della fase 1):* numeri coerenti con Nightwatch sulla stessa app, in parallelo.
 
-**Fase 3 · Job e log** (sul branch `fase-3`)
+**Fase 3 · Job e log**
 - 3A: dati di job (`queue.process` con esito, durata, tentativi e latenza in coda), check-in e log
   dall'envelope agli aggregati; stati dei monitor e alert sui run mancati, falliti e ripresi; nessuna UI.
 - 3B: viste di job, monitor e log, log collegati alla trace.
-- *Gate:* tutte le app dei clienti migrate.
+- *Gate (dopo quello della fase 2):* tutte le app dei clienti migrate.
 
-**Fase 4 · Rifiniture**
-- Release health, unione manuale delle issue.
+**Fase 4 · Rifiniture** (prima del primo deploy)
+- 4A: debito tecnico delle fasi 1–3 (vedi [Debito tecnico](#debito-tecnico-delle-fasi-13)).
+- 4B: release health, unione manuale delle issue.
 - Retention e compressione configurabili dalla UI.
-- Pubblicazione: README, documentazione, template Coolify.
+- 4C: pubblicazione: README, documentazione, template Coolify.
 
 ## Sicurezza
 
@@ -1144,9 +1147,10 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` a tag fiss
 - La CI GitLab esegue i test, costruisce e pubblica l'immagine nel registry del progetto con tag = sha
   del commit (più `latest` su `main`), poi, su richiesta manuale, chiama il webhook di deploy di
   Coolify. Coolify non compila: scarica l'immagine `RONDA_IMAGE`.
-- Le migrazioni sono solo in avanti: un rollback all'immagine precedente funziona finché le migrazioni
-  nuove sono compatibili con il codice vecchio (colonne e tabelle aggiunte, mai tolte o rinominate
-  nella stessa release).
+- Le migrazioni sono solo in avanti. **Fino al primo deploy** si correggono quelle esistenti: non c'è un
+  database da proteggere. **Dal primo deploy** sono solo additive tra due release, perché un rollback
+  all'immagine precedente funziona finché le migrazioni nuove sono compatibili con il codice vecchio
+  (colonne e tabelle aggiunte, mai tolte o rinominate nella stessa release).
 - Backup: quelli programmati della risorsa database di Coolify verso S3. Il ripristino usa
   `timescaledb_pre_restore()` e `timescaledb_post_restore()`; `deploy/restore-test.sh` lo prova in
   locale.
@@ -1178,6 +1182,7 @@ in `apps/web`.
 - Normalizzazione SQL e fingerprint con test a tabella in `pkg/telemetry`, perché da loro dipendono
   tutte le viste aggregate.
 - Ogni fase si chiude con una review di sicurezza del codice prima del deploy.
+- Si lavora su `main`, con un commit per step (Conventional Commits).
 
 ## Licenza
 
