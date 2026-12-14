@@ -10,6 +10,8 @@ type Invitation struct {
 	Organization string
 	Role         string
 	InvitedBy    string
+	Email        string
+	ExpiresAt    string
 	Token        string
 }
 

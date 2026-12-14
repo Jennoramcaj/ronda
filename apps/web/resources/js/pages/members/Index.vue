@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { Form, Head, router, usePage } from '@inertiajs/vue3';
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import Badge from '@/components/Badge.vue';
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
 import ConfirmsPassword from '@/components/ConfirmsPassword.vue';
 import DataTable from '@/components/DataTable.vue';
+import Dialog from '@/components/Dialog.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import SelectField from '@/components/SelectField.vue';
 import TextField from '@/components/TextField.vue';
@@ -40,6 +41,40 @@ const roles: { value: Role; label: string }[] = [
     { value: 'member', label: 'Member' },
 ];
 const invitableRoles = computed(() => (isOwner.value ? roles : roles.filter((r) => r.value === 'member')));
+const lifetimes = [
+    { value: '1', label: '1 day' },
+    { value: '3', label: '3 days' },
+    { value: '7', label: '7 days' },
+    { value: '14', label: '14 days' },
+];
+
+// A link is flashed once, after an invitation or a "Copy link": the dialog
+// shows it until closed, and never again.
+const link = computed(() => page.flash.invitationLink);
+const linkOpen = ref(false);
+const copied = ref(false);
+watch(
+    link,
+    (value) => {
+        linkOpen.value = !!value;
+        copied.value = false;
+    },
+    { immediate: true },
+);
+async function copyLink() {
+    if (link.value) {
+        await navigator.clipboard.writeText(link.value.url);
+        copied.value = true;
+    }
+}
+
+function canManageInvitation(invitation: Invitation) {
+    return isOwner.value || (canManage.value && invitation.role === 'member');
+}
+
+function renew(invitation: Invitation, delivery: 'email' | 'link') {
+    router.post(`/orgs/${org.value.slug}/invitations/${invitation.id}/token`, { delivery }, { preserveScroll: true });
+}
 
 function canRemove(member: Member) {
     return member.id !== me.value.id && (isOwner.value || (canManage.value && member.role === 'member'));
@@ -64,12 +99,25 @@ function revoke(invitation: Invitation) {
     <Head title="Members" />
     <PageHeader title="Members" description="People in this organization, their roles, and pending invitations." />
 
-    <Card v-if="page.flash.invitationLink" title="Invitation link">
-        <p class="text-sm">We've emailed this link. It's shown only once and works for 72 hours.</p>
-        <p class="mt-2 rounded-md bg-muted p-3 font-mono text-sm break-all select-all">
-            {{ page.flash.invitationLink }}
-        </p>
-    </Card>
+    <Dialog
+        v-model:open="linkOpen"
+        title="Invitation link"
+        :description="
+            link?.emailed
+                ? 'We\'ve emailed this link. It\'s shown only once.'
+                : 'A new link: the previous one no longer works. It\'s shown only once.'
+        "
+    >
+        <div v-if="link" class="flex flex-col gap-3">
+            <p class="rounded-md bg-muted p-3 font-mono text-sm break-all select-all">{{ link.url }}</p>
+            <p class="text-sm text-muted-foreground">
+                It works once, until {{ new Date(link.expires_at).toLocaleString() }}, for the invited email address.
+            </p>
+            <div class="flex justify-end">
+                <Button @click="copyLink">{{ copied ? 'Copied' : 'Copy link' }}</Button>
+            </div>
+        </div>
+    </Dialog>
 
     <p v-if="page.props.errors?.member" class="text-sm text-destructive">
         {{ page.props.errors.member }}
@@ -119,6 +167,13 @@ function revoke(invitation: Invitation) {
                 <TextField label="Email" name="email" type="email" :error="errors.email" required />
             </div>
             <SelectField label="Role" name="role" :options="invitableRoles" model-value="member" :error="errors.role" />
+            <SelectField
+                label="Expires in"
+                name="expires_in_days"
+                :options="lifetimes"
+                model-value="7"
+                :error="errors.expires_in_days"
+            />
             <Button type="submit" :disabled="processing">Invite</Button>
         </Form>
     </Card>
@@ -131,10 +186,12 @@ function revoke(invitation: Invitation) {
                 <td class="px-4 py-2 text-muted-foreground">
                     {{ new Date(invitation.expires_at).toLocaleString() }}
                 </td>
-                <td class="px-4 py-2 text-right">
-                    <Button v-if="isOwner || invitation.role === 'member'" variant="ghost" @click="revoke(invitation)"
-                        >Revoke</Button
-                    >
+                <td class="px-4 py-2 text-right whitespace-nowrap">
+                    <template v-if="canManageInvitation(invitation)">
+                        <Button variant="ghost" size="sm" @click="renew(invitation, 'email')">Resend email</Button>
+                        <Button variant="ghost" size="sm" @click="renew(invitation, 'link')">Copy link</Button>
+                        <Button variant="ghost" size="sm" @click="revoke(invitation)">Revoke</Button>
+                    </template>
                 </td>
             </tr>
         </DataTable>

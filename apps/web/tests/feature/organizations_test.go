@@ -12,6 +12,7 @@ import (
 	"go.laravel.com/mailtest"
 
 	"app/database/factories"
+	"app/handlers/invitations"
 	"app/mails"
 	"app/models"
 	"app/tests"
@@ -118,7 +119,7 @@ func invite(t *testing.T, client *laraveltest.Client, inviter *models.User, emai
 	t.Helper()
 	res := client.ActingAs(inviter).Post("/orgs/acme/invitations", form("email", email, "role", role)).
 		AssertRedirect("/orgs/acme/members")
-	link := res.Flash[string]("invitationLink")
+	link := res.Flash[invitations.Link]("invitationLink").URL
 	if !strings.Contains(link, "/invitations/") {
 		t.Fatalf("invitation link = %q", link)
 	}
@@ -209,7 +210,7 @@ func TestExpiredRevokedAndUnknownInvitationsLookTheSame(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.ActingAs(&owner).Delete(fmt.Sprintf("/orgs/acme/invitations/%d", id)).AssertRedirect("/orgs/acme/members")
-	client.Travel(73 * time.Hour)
+	client.Travel(7*24*time.Hour + time.Hour)
 
 	for _, link := range []string{expired, revoked, "/invitations/not-a-real-token"} {
 		client.NewBrowser().Get(link).AssertNotFound().AssertInertia("invitations/Invalid")

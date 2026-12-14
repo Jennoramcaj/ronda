@@ -70,7 +70,7 @@ func newWorld(t *testing.T, client *laraveltest.Client) world {
 	if w.key, err = actions.CreateKey(client.Context(), &shop, "Default"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := actions.Invite(client.Context(), &acme, &owner, "invited@example.com", models.Member); err != nil {
+	if _, _, err := actions.Invite(client.Context(), &acme, &owner, "invited@example.com", models.Member, actions.DefaultInvitationDays); err != nil {
 		t.Fatal(err)
 	}
 	invitations, err := actions.PendingInvitations(client.Context(), acme.ID)
@@ -160,6 +160,7 @@ func routes(w world) []route {
 		admins("DELETE", victim, nil),
 		admins("POST", "/orgs/acme/invitations", form("email", "new@example.com", "role", "member")),
 		owners("POST", "/orgs/acme/invitations", form("email", "new@example.com", "role", "admin")),
+		admins("POST", invitation+"/token", form("delivery", "link")),
 		admins("DELETE", invitation, nil),
 
 		everyone("GET", "/orgs/acme/projects", nil),
@@ -269,6 +270,7 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/members/%d", w.victim.ID)},
 		{method: "PUT", path: fmt.Sprintf("/orgs/beta/members/%d", w.victim.ID), form: form("role", "owner")},
 		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/invitations/%d", w.invitationID)},
+		{method: "POST", path: fmt.Sprintf("/orgs/beta/invitations/%d/token", w.invitationID), form: form("delivery", "link")},
 		{method: "GET", path: fmt.Sprintf("/orgs/beta/projects/api/issues/%d", w.issue.IssueID)},
 		{method: "GET", path: fmt.Sprintf("/orgs/beta/projects/api/issues/%d/events/%s", w.issue.IssueID, w.issue.EventID)},
 		{method: "PUT", path: "/orgs/beta/projects/api/issues", form: form("ids[]", fmt.Sprint(w.issue.IssueID), "status", "ignored")},

@@ -18,8 +18,11 @@ import (
 	"app/models"
 )
 
-// InvitationLifetime is how long an invitation link works.
-const InvitationLifetime = 72 * time.Hour
+// InvitationDays are the lifetimes an invitation may get, in days, and
+// DefaultInvitationDays the one it gets when none is chosen.
+var InvitationDays = []int64{1, 3, 7, 14}
+
+const DefaultInvitationDays = 7
 
 var (
 	ErrAlreadyMember  = errors.New("already a member of this organization")
@@ -29,11 +32,13 @@ var (
 	ErrInvalidInvitation = errors.New("invalid invitation")
 )
 
-// Invite creates an invitation and queues its email. It returns the token,
-// which only the hash in the database matches: callers show it once.
-func Invite(ctx context.Context, org *models.Organization, inviter *models.User, email string, role models.Role) (string, error) {
-	token := rand.Text() + rand.Text() // 2 × 26 base32 characters, 260 bits
-	return token, db.Transaction(ctx, func(ctx context.Context) error {
+// Invite creates an invitation that works for days and queues its email.
+// It returns the token, which only the hash in the database matches:
+// callers show it once.
+func Invite(ctx context.Context, org *models.Organization, inviter *models.User, email string, role models.Role, days int64) (string, models.Invitation, error) {
+	token := newToken()
+	var invitation models.Invitation
+	err := db.Transaction(ctx, func(ctx context.Context) error {
 		member, err := db.SelectOne[bool](ctx, `select exists(select 1 from organization_user ou join users u on u.id = ou.user_id
 			where ou.organization_id = ? and u.email = ?)`, org.ID, email)
 		if err != nil {
@@ -50,27 +55,60 @@ func Invite(ctx context.Context, org *models.Organization, inviter *models.User,
 			return ErrAlreadyInvited
 		}
 
-		invitation := models.Invitation{
+		invitation = models.Invitation{
 			OrganizationID: org.ID,
 			Email:          email,
 			Role:           role,
 			TokenHash:      tokenHash(token),
 			InvitedBy:      &inviter.ID,
-			ExpiresAt:      date.Now(ctx).Add(InvitationLifetime),
+			ExpiresAt:      date.Now(ctx).Add(time.Duration(days) * 24 * time.Hour),
 		}
 		if err := model.Create(ctx, &invitation); err != nil {
 			return err
 		}
-		return mail.To(mail.Addr(email)).Queue(ctx, mails.Invitation{
-			Organization: org.Name,
-			Role:         string(role),
-			InvitedBy:    inviter.Name,
-			Token:        token,
-		})
+		return queueInvitation(ctx, org, &invitation, inviter, token)
+	})
+	return token, invitation, err
+}
+
+// RenewInvitationToken gives a pending invitation a new token, which voids
+// the link of the old one: only hashes are stored, so the old link can't be
+// shown or sent again. The expiry stays. With send, the new link is emailed
+// to the invited address. It returns the token, to show once.
+func RenewInvitationToken(ctx context.Context, org *models.Organization, invitation *models.Invitation, sender *models.User, send bool) (string, error) {
+	token := newToken()
+	return token, db.Transaction(ctx, func(ctx context.Context) error {
+		renewed, err := pendingInvitations(ctx, org.ID).WhereEq("id", invitation.ID).
+			Update(ctx, db.Values{"token_hash": tokenHash(token), "updated_at": date.Now(ctx)})
+		if err != nil {
+			return err
+		}
+		if renewed == 0 {
+			return ErrInvalidInvitation
+		}
+		if !send {
+			return nil
+		}
+		return queueInvitation(ctx, org, invitation, sender, token)
 	})
 }
 
-// PendingInvitations lists the organization's invitations nobody used or revoked yet.
+func queueInvitation(ctx context.Context, org *models.Organization, invitation *models.Invitation, sender *models.User, token string) error {
+	return mail.To(mail.Addr(invitation.Email)).Queue(ctx, mails.Invitation{
+		Organization: org.Name,
+		Role:         string(invitation.Role),
+		InvitedBy:    sender.Name,
+		Email:        invitation.Email,
+		ExpiresAt:    invitation.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
+		Token:        token,
+	})
+}
+
+func newToken() string {
+	return rand.Text() + rand.Text() // 2 × 26 base32 characters, 260 bits
+}
+
+// PendingInvitations lists the organization's invitations nobody used or revoked yet, unexpired.
 func PendingInvitations(ctx context.Context, organizationID int64) ([]models.Invitation, error) {
 	return pendingInvitations(ctx, organizationID).OrderBy("created_at").Get(ctx)
 }

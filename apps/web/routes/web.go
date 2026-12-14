@@ -21,6 +21,7 @@ import (
 	"app/handlers/home"
 	"app/handlers/invitationlinks"
 	"app/handlers/invitations"
+	"app/handlers/invitationtokens"
 	"app/handlers/issueassignees"
 	"app/handlers/issueevents"
 	"app/handlers/issuemerges"
@@ -116,6 +117,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Delete("/members/{user}", members.Destroy).Middleware(middleware.RequirePassword{})
 		org.Post("/invitations", invitations.Store)
 		org.Delete("/invitations/{invitation}", invitations.Destroy)
+		org.Post("/invitations/{invitation}/token", invitationtokens.Store)
 
 		org.Get("/traces/{trace}", traces.Show).Name("traces.show")
 

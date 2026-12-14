@@ -4,5 +4,6 @@
 <h1>Join {{.Organization}}</h1>
 <p>{{.InvitedBy}} invited you to join {{.Organization}} on Ronda as {{.Role}}.</p>
 {{template "mail::button" (dict "Label" "Accept the invitation" "URL" (route "invitations.show" "token" .Token))}}
-<p>The link works once and expires in 72 hours. If you weren't expecting this invitation, ignore this email.</p>
+<p>The invitation is for {{.Email}}: sign in, or create your account, with this address. The link works once, until {{.ExpiresAt}}.</p>
+<p>If you weren't expecting this invitation, ignore this email.</p>
 {{end}}

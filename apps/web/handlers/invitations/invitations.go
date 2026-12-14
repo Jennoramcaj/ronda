@@ -3,8 +3,10 @@ package invitations
 
 import (
 	"errors"
+	"time"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/date"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/urls"
@@ -18,15 +20,45 @@ import (
 )
 
 type InvitationForm struct {
-	Email string      `json:"email" transform:"lowercase"`
-	Role  models.Role `json:"role"`
+	Email         string      `json:"email" transform:"lowercase"`
+	Role          models.Role `json:"role"`
+	ExpiresInDays int64       `json:"expires_in_days"`
 }
 
 func (f *InvitationForm) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Email, rule.Required, rule.Email, rule.Max(255)),
 		rule.Field(&f.Role, rule.Required, rule.In(models.Roles...)),
+		rule.Field(&f.ExpiresInDays, rule.In(append([]int64{0}, actions.InvitationDays...)...)),
 	)
+}
+
+// Link is the flash that shows an invitation link once, with its expiry.
+type Link struct {
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Emailed   bool      `json:"emailed"`
+}
+
+// FlashLink shows the link of a token once, on the members page.
+func FlashLink(r *web.Request, token string, expiresAt time.Time, emailed bool) error {
+	link, err := urls.Route(r, "invitations.show", "token", token)
+	if err != nil {
+		return err
+	}
+	inertia.Flash(r, "invitationLink", Link{URL: link, ExpiresAt: expiresAt, Emailed: emailed})
+	return nil
+}
+
+// FindPending is the organization's invitation of the route that can still be
+// accepted.
+func FindPending(r *web.Request, org *models.Organization) (models.Invitation, error) {
+	return model.Query[models.Invitation]().
+		WhereEq("organization_id", org.ID).
+		WhereNull("accepted_at").
+		WhereNull("revoked_at").
+		Where("expires_at", ">", date.Now(r)).
+		FromRoute(r, "invitation")
 }
 
 // Store invites someone, emails them the link and shows it once to the inviter.
@@ -39,7 +71,11 @@ func Store(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageMember(org, form.Role)); err != nil {
 		return web.Fail(err)
 	}
-	token, err := actions.Invite(r, org, models.CurrentUser(r), form.Email, form.Role)
+	days := form.ExpiresInDays
+	if days == 0 {
+		days = actions.DefaultInvitationDays
+	}
+	token, invitation, err := actions.Invite(r, org, models.CurrentUser(r), form.Email, form.Role, days)
 	switch {
 	case errors.Is(err, actions.ErrAlreadyMember):
 		return web.Invalid("email", "This person is already a member.")
@@ -48,11 +84,9 @@ func Store(r *web.Request) *web.Response {
 	case err != nil:
 		return web.Fail(err)
 	}
-	link, err := urls.Route(r, "invitations.show", "token", token)
-	if err != nil {
+	if err := FlashLink(r, token, invitation.ExpiresAt, true); err != nil {
 		return web.Fail(err)
 	}
-	inertia.Flash(r, "invitationLink", link)
 	return web.RedirectRoute("members.index", "organization", org)
 }
 
