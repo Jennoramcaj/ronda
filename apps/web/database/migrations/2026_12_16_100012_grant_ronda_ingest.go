@@ -14,17 +14,21 @@ import (
 // uses. The SELECT columns are those Postgres asks for in the WHERE, ON
 // CONFLICT, DO UPDATE and RETURNING clauses of ingest's statements.
 //
-// The role is NOLOGIN: password and LOGIN are set by hand at deploy. Roles
-// are cluster-wide, so it may already exist (for example in test databases).
+// The role is NOLOGIN: password and LOGIN are set by hand at deploy. In
+// production deploy/db-setup.sql creates it, since ronda can't create roles;
+// here it is created only when missing (a database of development or tests,
+// migrated as a superuser).
 // After the first deploy a migration that adds a column ingest uses adds its
 // grant too.
 func grantRondaIngest(ctx context.Context) error {
 	_, err := db.Exec(ctx, `
 		do $$
 		begin
-			create role ronda_ingest nologin;
+			if not exists (select from pg_roles where rolname = 'ronda_ingest') then
+				create role ronda_ingest nologin;
+			end if;
 		exception when duplicate_object then
-			null;
+			null; -- created meanwhile by a concurrent migration
 		end
 		$$;
 	`)

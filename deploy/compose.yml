@@ -19,7 +19,9 @@ x-web-environment: &web-environment
   SERVER_HOST: 0.0.0.0
   SERVER_PORT: "8080"
   SERVER_SHUTDOWN_TIMEOUT: ${SERVER_SHUTDOWN_TIMEOUT:-25}
-  RONDA_TRUSTED_PROXIES: ${RONDA_TRUSTED_PROXIES:-}
+  # The gateway `tailscale serve` reaches web through; required, since without it every user looks
+  # like the gateway to the rate limits (docs/security-review.md, deploy 1).
+  RONDA_TRUSTED_PROXIES: ${RONDA_WEB_TRUSTED_PROXIES:?set RONDA_WEB_TRUSTED_PROXIES (docs/deploy.md)}
   LOG_CHANNEL: stdout
   LOG_FORMAT: json
   LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -54,7 +56,9 @@ services:
       - SERVICE_FQDN_INGEST_8090
       - RONDA_DATABASE_URL=${RONDA_DATABASE_URL:?}
       - RONDA_INGEST_ADDR=0.0.0.0:8090
-      - RONDA_TRUSTED_PROXIES=${RONDA_TRUSTED_PROXIES:-}
+      # Coolify's proxy in front of ingest; required, since without it every browser shares one IP
+      # limit (docs/security-review.md, deploy 1).
+      - RONDA_TRUSTED_PROXIES=${RONDA_INGEST_TRUSTED_PROXIES:?set RONDA_INGEST_TRUSTED_PROXIES (docs/deploy.md)}
       - RONDA_LOG_FORMAT=json
       - RONDA_MAX_SPAN_GROUPS=${RONDA_MAX_SPAN_GROUPS:-20000}
     expose: ["8090"]

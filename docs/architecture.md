@@ -1159,8 +1159,11 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` fissata pe
 - `worker`: nessuna porta.
 - La risorsa Compose usa "Connect To Predefined Network" per raggiungere la risorsa database; il database
   non pubblica porte.
-- Proxy fidati: `RONDA_TRUSTED_PROXIES`, letto da ingest e da `web` (lo stesso nome, perché è la stessa
-  rete).
+- Proxy fidati: `RONDA_TRUSTED_PROXIES` nei binari, valorizzata nella Compose da due variabili
+  obbligatorie, una per servizio, ognuna con il solo suo proxy: `RONDA_INGEST_TRUSTED_PROXIES` (la rete
+  del proxy di Coolify) e `RONDA_WEB_TRUSTED_PROXIES` (il gateway da cui arriva `tailscale serve`, un
+  /32). Vuote, ogni browser condividerebbe un solo limite per IP in ingest, e ogni utente un solo
+  limite di login in `web`.
 
 ### Rilascio, migrazioni e backup
 

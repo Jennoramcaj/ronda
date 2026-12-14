@@ -4,7 +4,7 @@
 #   docker build -f deploy/Dockerfile --build-arg VERSION=$(git rev-parse --short HEAD) -t ronda .
 
 # --- Dashboard assets --------------------------------------------------------------------------
-FROM node:22.24.0-bookworm-slim AS assets
+FROM node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS assets
 WORKDIR /src/apps/web
 COPY apps/web/package.json apps/web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -12,7 +12,7 @@ COPY apps/web/ ./
 RUN npm run build
 
 # --- Go binaries -------------------------------------------------------------------------------
-FROM golang:1.27.5-bookworm AS build
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
 WORKDIR /src
 ENV CGO_ENABLED=0 GOFLAGS=-trimpath
 COPY go.work go.work.sum ./

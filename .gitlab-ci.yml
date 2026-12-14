@@ -14,8 +14,8 @@
 stages: [test, build, deploy]
 
 variables:
-  GO_IMAGE: golang:1.27.5-bookworm
-  NODE_IMAGE: node:22.24.0-bookworm-slim
+  GO_IMAGE: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+  NODE_IMAGE: node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
   TIMESCALE_IMAGE: timescale/timescaledb-ha:pg17.12-ts2.32.3-r638.1@sha256:92e315f96bfcaa0cf2a9d59040c92529fb7960d457a6485b6e9df7b45a72de14
   GOPATH: $CI_PROJECT_DIR/.go
   GOFLAGS: -mod=readonly
@@ -66,7 +66,7 @@ govulncheck:
   image: $GO_IMAGE
   cache: *go-cache
   script:
-    - go install golang.org/x/vuln/cmd/govulncheck@latest
+    - go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
     - for m in apps/web apps/ingest pkg/telemetry; do (cd $m && $GOPATH/bin/govulncheck ./...) || exit 1; done
 
 npm-audit:
@@ -78,9 +78,9 @@ npm-audit:
 
 build-image:
   stage: build
-  image: docker:27
+  image: docker:27.5.1@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
   services:
-    - docker:27-dind
+    - docker:27.5.1@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
   variables:
     DOCKER_TLS_CERTDIR: /certs
   script:
@@ -97,10 +97,12 @@ build-image:
 
 deploy:
   stage: deploy
-  image: curlimages/curl:8.24.0
-  # Coolify pulls RONDA_IMAGE (latest, which this pipeline just pushed) and restarts the services.
+  image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+  # Coolify pulls RONDA_IMAGE (latest, which the last pipeline on main pushed) and restarts the
+  # services: run it from the last pipeline of main (docs/deploy.md). The token goes only over
+  # https, redirects included (docs/security-review.md, deploy 2).
   script:
-    - curl --fail --silent --show-error --max-time 60 -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+    - curl --fail --silent --show-error --max-time 60 --proto '=https' --proto-redir '=https' -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: manual

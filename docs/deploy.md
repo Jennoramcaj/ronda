@@ -25,7 +25,7 @@ Il database è una risorsa separata di Coolify.
   `read_registry`. Sul server, come l'utente che esegue Docker per Coolify:
 
   ```sh
-  docker login registry.gitlab.com -u <nome-del-token> -p <token>
+  docker login registry.gitlab.com -u <nome-del-token> --password-stdin   # incolla il token, poi Ctrl-D
   ```
 
   **Verifica** che Coolify usi queste credenziali per scaricare l'immagine (altrimenti aggiungile in
@@ -78,15 +78,19 @@ Il database è una risorsa separata di Coolify.
    Le connessioni servono a `web`, `worker` (i loro pool) e `ingest` (al massimo 4).
 4. **Avvia** la risorsa e annota il nome del container (l'UUID della risorsa): è anche l'hostname con cui
    la Compose la raggiunge.
-5. **Setup, una volta.** Copia `deploy/db-setup.sql` sul server e, con una password nuova per l'owner:
+5. **Setup, una volta.** Copia `deploy/db-setup.sql` sul server e, con una password nuova per l'owner
+   (letta senza eco, così non resta nella history della shell):
 
    ```sh
    DB=<container-del-database>
-   docker exec -i $DB psql -U postgres -d ronda -v ronda_password='<password-di-ronda>' -f - < db-setup.sql
+   read -rs RONDA_PASSWORD   # la password di ronda, poi Invio
+   docker exec -i $DB psql -U postgres -d ronda -v ronda_password="$RONDA_PASSWORD" -f - < db-setup.sql
+   unset RONDA_PASSWORD
    ```
 
-   Crea le estensioni `timescaledb` e `timescaledb_toolkit` (percentili degli aggregati, dalla fase 2) e
-   il ruolo `ronda` (owner del database, `LOGIN` e `CREATEROLE`, non superuser). Si può rieseguire.
+   Crea le estensioni `timescaledb` e `timescaledb_toolkit`, il ruolo `ronda` (owner del database,
+   `LOGIN`, né superuser né `CREATEROLE`) e il ruolo `ronda_ingest` (`NOLOGIN` fino al primo avvio).
+   Si può rieseguire.
 6. **Test di persistenza, subito:**
 
    ```sh
@@ -122,28 +126,38 @@ Il database è una risorsa separata di Coolify.
 
    - `DATABASE_URL` con `ronda` e `RONDA_DATABASE_URL` con `ronda_ingest`, entrambi verso
      `<container-del-database>:5432/ronda`;
-   - `APP_URL` come al passo 4; `RONDA_INGEST_URL=https://ingest.example.com`.
+   - `APP_URL` come al passo 4; `RONDA_INGEST_URL=https://ingest.example.com`;
+   - `RONDA_INGEST_TRUSTED_PROXIES` e `RONDA_WEB_TRUSTED_PROXIES`, obbligatorie: al primo avvio metti
+     provvisoriamente le sottoreti del passo 5, poi restringile.
 4. **Dominio di ingest**: nel servizio `ingest` imposta il dominio `https://ingest.example.com`
    (`SERVICE_FQDN_INGEST_8090` indica a Coolify la porta 8090). `web` e `worker` restano senza dominio.
-5. **Proxy fidati**: dopo il primo avvio leggi le sottoreti reali e restringi
-   `RONDA_TRUSTED_PROXIES` (CIDR separati da virgole):
+5. **Proxy fidati**, uno per servizio, ognuno solo il suo proxy (senza, ogni browser condivide un solo
+   limite per IP in ingest e ogni utente un solo limite di login in web):
 
    ```sh
-   docker network inspect coolify -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'            # il proxy davanti a ingest
-   docker network inspect <rete-della-risorsa> -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'  # il gateway che tailscale serve attraversa
+   docker network inspect coolify -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'              # RONDA_INGEST_TRUSTED_PROXIES: il proxy di Coolify
+   docker network inspect <rete-della-risorsa> -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' # RONDA_WEB_TRUSTED_PROXIES: il gateway, come /32
    ```
+
+   Il gateway è l'unico indirizzo da cui `tailscale serve` raggiunge `web`: fidandosi solo di lui, gli
+   altri container sulla rete di Coolify non possono fingersi un altro client.
 
 6. Il primo avvio di `ingest` aspetta il passo 5 (password di `ronda_ingest`): finché non riesce a
    collegarsi resta `unhealthy` e riprova da solo.
 
 ## 4. Dashboard sulla tailnet
 
-`web` ascolta solo su `127.0.0.1:${RONDA_WEB_PORT}` dell'host. Sull'host:
+`web` ascolta solo su `127.0.0.1:${RONDA_WEB_PORT}` dell'host (default 8080). Controlla prima che la
+porta sia libera (il proxy di Coolify ne usa alcune), poi, sull'host, con la stessa porta:
 
 ```sh
+sudo ss -ltnp | grep ':8080 '                              # nessuna riga prima del primo avvio
 sudo tailscale serve --bg --https=443 http://127.0.0.1:8080
 tailscale serve status
 ```
+
+Chi raggiunge la dashboard lo decidono le ACL della tailnet: limita l'accesso all'host sulla porta 443
+ai dispositivi che servono.
 
 L'indirizzo è `https://<nome-host>.<tailnet>.ts.net`: mettilo in `APP_URL` (senza `/` finale) e
 riavvia `web` e `worker`. Il server in produzione risponde solo a quell'host. Verifica, da un dispositivo
@@ -154,16 +168,18 @@ curl -s https://<nome-host>.<tailnet>.ts.net/healthz        # {"status":"ok","ve
 curl -s -o /dev/null -w '%{http_code}\n' http://<ip-pubblico-del-server>:8080/healthz   # nessuna risposta
 ```
 
-`tailscale serve` passa `X-Forwarded-For` e `X-Forwarded-Proto`: con `RONDA_TRUSTED_PROXIES` giusto la
+`tailscale serve` passa `X-Forwarded-For` e `X-Forwarded-Proto`: con `RONDA_WEB_TRUSTED_PROXIES` giusto la
 dashboard vede HTTPS (cookie `Secure`, HSTS) e l'IP del dispositivo per i rate limit.
 
 ## 5. Primo avvio
 
 1. Quando `web` e `worker` sono `healthy`, le migrazioni sono state eseguite (una volta sola, anche se
-   partono insieme) e il ruolo `ronda_ingest` esiste. Dagli login e password:
+   partono insieme) e `ronda_ingest` ha i suoi permessi. Dagli login e password, in una sessione
+   interattiva (`\password` chiede la password senza eco e non la scrive nei log):
 
    ```sh
-   docker exec $DB psql -U postgres -d ronda -c "alter role ronda_ingest login password '<password-di-ronda_ingest>'"
+   docker exec $DB psql -U postgres -d ronda -c "alter role ronda_ingest login"
+   docker exec -it $DB psql -U postgres -d ronda -c '\password ronda_ingest'
    ```
 
    La stessa password va in `RONDA_DATABASE_URL`. Riavvia `ingest` e attendi `healthy`.
@@ -207,8 +223,9 @@ Intervallo 60 secondi. Note:
   interroga); per questo serve anche il monitor della dashboard, che interroga il database a ogni
   controllo.
 - I contatori di `/metrics` ripartono da zero quando ingest si riavvia: un evento perso prima di un
-  riavvio resta nei log (`dropping batch after retries`). `/metrics` è pubblico e contiene solo i tre
-  contatori.
+  riavvio resta nei log (`dropping batch after retries`, o `dropping rows the database refused` per
+  le righe che il database rifiuta). `/metrics` è pubblico e contiene solo cinque contatori (righe
+  scritte e perse): dicono il volume di traffico, nient'altro.
 - Il worker non ha porte: il suo stato è l'healthcheck del container (heartbeat dei tick più vecchio di
   2 minuti → `unhealthy`), visibile in Coolify.
 
@@ -232,18 +249,23 @@ comandi qui sotto. `deploy/restore-test.sh` prova la stessa procedura in locale.
 
 ### Configurare i backup
 
-1. In Coolify, **Settings → S3 Storages → Add**: endpoint, bucket, regione, access key e secret di un
-   bucket dedicato. Premi **Validate Connection**.
-2. Nella risorsa database, scheda **Backups → Add**:
+1. Prepara un bucket dedicato: un dump contiene hash delle password, email, sessioni, canali di alert
+   e tutta la telemetria. Il bucket è privato (**Block Public Access**), cifrato lato server, con il
+   versioning (o object lock), e la access key vale solo per quel bucket, con lettura e scrittura ma
+   senza cancellazione: una chiave rubata non svuota i backup. `APP_KEY` non sta nel bucket: conservala
+   altrove (un password manager), perché senza di lei i segreti cifrati di un backup sono illeggibili.
+2. In Coolify, **Settings → S3 Storages → Add**: endpoint, bucket, regione, access key e secret del
+   bucket. Premi **Validate Connection**.
+3. Nella risorsa database, scheda **Backups → Add**:
    - **Frequency**: `0 3 * * *` (ogni notte alle 3);
    - **Databases to backup**: `ronda` (un database specifico, non "All": Coolify usa allora
      `pg_dump --format=custom`, che si ripristina con `pg_restore`);
    - **Save to S3** attivo, con lo storage del punto 1;
    - **Number of backups to keep**: 14 in locale e 30 su S3 (i dati più vecchi di 30 giorni la
      retention di TimescaleDB li ha già cancellati).
-3. Premi **Backup Now** e controlla nella lista che il backup sia `success` e abbia una dimensione
+4. Premi **Backup Now** e controlla nella lista che il backup sia `success` e abbia una dimensione
    plausibile.
-4. **Prova subito il ripristino del primo backup** (sotto, in un database `ronda_restored`) e controlla
+5. **Prova subito il ripristino del primo backup** (sotto, in un database `ronda_restored`) e controlla
    che i `GRANT` di `ronda_ingest` ci siano (passo 6 del ripristino). Se mancano, Coolify esegue
    `pg_dump` con `--no-acl --no-owner`: in quel caso fermati, perché un ripristino perderebbe i
    permessi di `ronda_ingest` e la proprietà delle tabelle di `ronda`, e il backup va fatto in altro
@@ -254,10 +276,12 @@ comandi qui sotto. `deploy/restore-test.sh` prova la stessa procedura in locale.
 Si ripristina sempre in un database nuovo (`ronda_restored`), si controlla, e solo dopo si scambiano i
 nomi: il database in uso resta intatto finché il ripristino non è verificato.
 
-1. **Scarica il backup.** Dalla scheda Backups copia il percorso del file su S3, poi sul server:
+1. **Scarica il backup** in una cartella leggibile solo da te. Dalla scheda Backups copia il percorso
+   del file su S3, poi sul server:
 
    ```sh
-   aws s3 cp s3://<bucket>/<percorso>/pg-dump-ronda-<data>.dmp /tmp/ronda.dmp \
+   umask 077; RESTORE=$(mktemp -d)
+   aws s3 cp s3://<bucket>/<percorso>/pg-dump-ronda-<data>.dmp $RESTORE/ronda.dmp \
      --endpoint-url <endpoint>
    ```
 
@@ -268,7 +292,8 @@ nomi: il database in uso resta intatto finché il ripristino non è verificato.
 
    ```sh
    DB=<container-del-database>
-   docker cp /tmp/ronda.dmp $DB:/tmp/ronda.dmp
+   docker cp $RESTORE/ronda.dmp $DB:/tmp/ronda.dmp
+   docker exec -u root $DB chmod 600 /tmp/ronda.dmp
    ```
 
 3. **Crea il database di destinazione e prepara TimescaleDB** (come superuser):
@@ -290,7 +315,10 @@ nomi: il database in uso resta intatto finché il ripristino non è verificato.
    ```
 
    Gli avvisi di `pg_dump`/`pg_restore` sui vincoli circolari di `continuous_agg` sono normali per
-   TimescaleDB.
+   TimescaleDB. Il ripristino va fatto come superuser: TimescaleDB non lascia ricreare i chunk al ruolo
+   `ronda` (provato: `permission denied for schema _timescaledb_internal`). Le funzioni e gli indici del
+   dump girano quindi come superuser: dopo una sospetta compromissione della dashboard, ripristina un
+   backup di prima.
 
 5. **Chiudi il ripristino e ridai i permessi sul database**, che un dump del solo contenuto non porta:
 
@@ -313,9 +341,10 @@ nomi: il database in uso resta intatto finché il ripristino non è verificato.
    SQL
    ```
 
-   Devono esserci `events` (compressione attiva) e `client_outcomes`, tre policy (compressione e
-   retention di `events`, retention di `client_outcomes`) con un `next_start`, alcune decine di
-   permessi per colonna di `ronda_ingest`, tutte le tabelle di `ronda`, e conteggi plausibili.
+   Devono esserci 8 hypertable (tutte con la compressione tranne `client_outcomes`), 60 job (per ogni
+   hypertable compressione e retention, per ognuno dei 15 aggregati refresh, compressione e retention,
+   più la retention di `client_outcomes`) con un `next_start`, circa 220 permessi per colonna di
+   `ronda_ingest`, tutte le tabelle di proprietà di `ronda`, e conteggi plausibili.
 
 7. **Metti in uso il database ripristinato.** Ferma la risorsa Compose di Ronda (Stop), poi:
 
@@ -328,7 +357,12 @@ nomi: il database in uso resta intatto finché il ripristino non è verificato.
    ```
 
    Riavvia la risorsa Compose (Start): `web` e `worker` eseguono le migrazioni mancanti, se il backup
-   era di una versione precedente. Quando tutto funziona, cancella `ronda_broken`.
+   era di una versione precedente. Quando tutto funziona, cancella `ronda_broken` e il dump, nel
+   container e sull'host:
+
+   ```sh
+   docker exec $DB rm /tmp/ronda.dmp; rm -r $RESTORE
+   ```
 
 Gli eventi ricevuti tra il backup e il ripristino sono persi; gli SDK non li rimandano.
 
@@ -348,9 +382,13 @@ sul database ripristinato per verificare che scriva.
 ## 9. Aggiornamento e rollback
 
 **Aggiornamento.** Ogni push su `main` fa girare la pipeline: test, immagine con tag = sha del commit e
-`latest`. Il job **deploy** è manuale: avvialo da GitLab quando vuoi rilasciare. Chiama il webhook di
-Coolify, che scarica `RONDA_IMAGE` (`latest`) e ricrea i servizi; `web` e `worker` eseguono le
-migrazioni nuove all'avvio. **Verifica** al primo rilascio che Coolify scarichi davvero l'immagine nuova
+`latest`. Il job **deploy** è manuale: avvialo da GitLab quando vuoi rilasciare, **dall'ultima pipeline
+di `main`**. Chiama il webhook di Coolify, che scarica `RONDA_IMAGE` (`latest`, cioè l'ultima immagine di
+`main`, qualunque pipeline lo avvii) e ricrea i servizi; `web` e `worker` eseguono le migrazioni nuove
+all'avvio. Anche un **Redeploy** fatto da Coolify per altri motivi scarica l'ultima `latest`: per
+fissare una versione, metti in `RONDA_IMAGE` il suo tag sha. `COOLIFY_WEBHOOK` è un URL `https` (il job
+rifiuta `http`, che manderebbe il token in chiaro), e l'API di Coolify, se è raggiungibile da internet
+per i runner condivisi di GitLab, va protetta: meglio un runner nella tailnet e Coolify non esposto. **Verifica** al primo rilascio che Coolify scarichi davvero l'immagine nuova
 con lo stesso tag `latest` (altrimenti metti in `RONDA_IMAGE` il tag sha a ogni rilascio).
 
 Prima di un rilascio con migrazioni, controlla che il backup notturno sia recente o premi **Backup
@@ -464,9 +502,10 @@ Non provabile in locale; da controllare al primo deploy, in quest'ordine:
    e la Compose non ottiene altri domini.
 6. La pubblicazione `127.0.0.1:${RONDA_WEB_PORT}:8080` resta su loopback (Coolify non la riscrive) e
    `tailscale serve` la raggiunge.
-7. Le sottoreti per `RONDA_TRUSTED_PROXIES` (passo 3.5): con la dashboard su HTTPS la risposta ha
-   l'header `Strict-Transport-Security`, e il rate limit di ingest vede l'IP del client e non quello
-   del proxy.
+7. I proxy fidati (passo 3.5): con la dashboard su HTTPS la risposta ha l'header
+   `Strict-Transport-Security`, e il rate limit di ingest vede l'IP del client e non quello del proxy.
+7b. Coolify non dà a ogni servizio tutte le variabili della risorsa: `ingest` deve avere solo le sue,
+   senza `APP_KEY` né `DATABASE_URL` (`docker inspect <container-di-ingest> --format '{{.Config.Env}}'`).
 8. Gli healthcheck dei binari compaiono in Coolify e i servizi diventano `healthy`.
 9. I backup programmati conservano proprietari e `GRANT` (passo 8.4): la prova di ripristino del primo
    backup deve passare.
