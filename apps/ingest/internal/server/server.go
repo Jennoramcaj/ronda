@@ -672,9 +672,14 @@ func move(d time.Duration, txs []*event.Transaction, spans []event.Span) {
 // nell'ingestion"): the envelope's sent_at is the SDK's clock when it sent
 // it, so received - sent_at is how far that clock is off, and every
 // timestamp of the envelope moves by it before the rules on old and future
-// rows. Relay corrects from 55 minutes; Ronda from minDrift.
+// rows. Like Relay, from 55 minutes: below, the difference is network
+// delay, retries and envelopes kept offline. SDKs write sent_at when they
+// send, also an envelope kept on disk (sentry-javascript's offline
+// transport rewrites it, sentry-cocoa and sentry-java set it before the
+// request), so a late envelope has a right sent_at and old timestamps: the
+// rules on old rows take it, not this correction.
 const (
-	minDrift = time.Minute
+	minDrift = 55 * time.Minute
 	// maxDrift: sent_at comes from the SDK. A larger "drift" is a hostile or
 	// broken header, and is ignored rather than trusted.
 	maxDrift = 30 * 24 * time.Hour
