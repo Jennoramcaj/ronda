@@ -1686,7 +1686,7 @@ public | issues_id_seq | USAGE
 public | monitors_id_seq | USAGE
 == extensions
 plpgsql | 1.0
-timescaledb | 2.32.2
+timescaledb | 2.32.3
 timescaledb_toolkit | 1.30.0
 == instance_settings
 1 | 7 | 30 | 30 | 30 | 30 | 30 | 395 | 395 |  | 

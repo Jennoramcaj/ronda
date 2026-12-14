@@ -1136,7 +1136,7 @@ La guida passo per passo è [`docs/deploy.md`](deploy.md); qui le decisioni.
 
 ### Database
 
-Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` a tag fissato.
+Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` fissata per tag e digest.
 
 - `PGDATA` in una sottocartella del volume che Coolify monta (`/var/lib/postgresql/data/pgdata`): il
   percorso predefinito dell'immagine (`/home/postgres/pgdata/data`) non è quello del volume, e i dati

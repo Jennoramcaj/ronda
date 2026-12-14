@@ -36,8 +36,9 @@ Il database è una risorsa separata di Coolify.
 ## 2. Risorsa database
 
 1. **New Resource → Databases → PostgreSQL.** Nella configurazione:
-   - **Image**: `timescale/timescaledb-ha:pg17.12-ts2.32.2-r634.1` (tag fissato: cambialo solo con un
-     aggiornamento pianificato, dopo un backup);
+   - **Image**: `timescale/timescaledb-ha:pg17.12-ts2.32.3-r638.1@sha256:92e315f96bfcaa0cf2a9d59040c92529fb7960d457a6485b6e9df7b45a72de14` (tag e digest fissati: cambiali solo con un
+     aggiornamento pianificato, dopo un backup; se Coolify non accetta la forma con `@sha256:`, metti il
+     solo tag e confronta il digest con `docker image inspect --format '{{index .RepoDigests 0}}'`);
    - **Username** `postgres` (superuser), **Password** lunga e casuale, **Initial Database** `ronda`;
    - nessuna porta pubblicata, **Make it publicly available** spento.
 2. **Volume e utente.** Coolify monta il volume su `/var/lib/postgresql/data`. L'immagine invece tiene i
@@ -55,8 +56,8 @@ Il database è una risorsa separata di Coolify.
    impostato), pubblicata nel registry del progetto:
 
    ```sh
-   docker build -f deploy/db.Dockerfile -t registry.gitlab.com/<group>/ronda/db:pg17.12-ts2.32.2 deploy
-   docker push registry.gitlab.com/<group>/ronda/db:pg17.12-ts2.32.2
+   docker build -f deploy/db.Dockerfile -t registry.gitlab.com/<group>/ronda/db:pg17.12-ts2.32.3 deploy
+   docker push registry.gitlab.com/<group>/ronda/db:pg17.12-ts2.32.3
    ```
 
    e mettila come **Image** della risorsa, senza le opzioni sopra.

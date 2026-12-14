@@ -4,7 +4,7 @@
 #   docker build -f deploy/Dockerfile --build-arg VERSION=$(git rev-parse --short HEAD) -t ronda .
 
 # --- Dashboard assets --------------------------------------------------------------------------
-FROM node:22.23.5-bookworm-slim AS assets
+FROM node:22.24.0-bookworm-slim AS assets
 WORKDIR /src/apps/web
 COPY apps/web/package.json apps/web/package-lock.json ./
 RUN npm ci --no-audit --no-fund

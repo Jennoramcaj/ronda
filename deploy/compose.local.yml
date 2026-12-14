@@ -31,7 +31,7 @@ services:
     <<: *local
 
   db:
-    image: timescale/timescaledb-ha:pg17.12-ts2.32.2-r634.1
+    image: timescale/timescaledb-ha:pg17.12-ts2.32.3-r638.1@sha256:92e315f96bfcaa0cf2a9d59040c92529fb7960d457a6485b6e9df7b45a72de14
     # The image runs as postgres (uid 1000), but a fresh volume on /var/lib/postgresql/data, a path
     # the image doesn't have, belongs to root: started as root, the entrypoint creates PGDATA for
     # postgres and runs the server as postgres. On Coolify: Custom Docker Options `--user root`.
@@ -51,7 +51,7 @@ services:
     restart: unless-stopped
 
   mailpit:
-    image: axllent/mailpit:v1.34.1
+    image: axllent/mailpit:v1.35.1
     ports: ["127.0.0.1:18025:8025"]
     restart: unless-stopped
 

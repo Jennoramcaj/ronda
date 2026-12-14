@@ -15,8 +15,8 @@ stages: [test, build, deploy]
 
 variables:
   GO_IMAGE: golang:1.27.5-bookworm
-  NODE_IMAGE: node:22.23.5-bookworm-slim
-  TIMESCALE_IMAGE: timescale/timescaledb-ha:pg17.12-ts2.32.2-r634.1
+  NODE_IMAGE: node:22.24.0-bookworm-slim
+  TIMESCALE_IMAGE: timescale/timescaledb-ha:pg17.12-ts2.32.3-r638.1@sha256:92e315f96bfcaa0cf2a9d59040c92529fb7960d457a6485b6e9df7b45a72de14
   GOPATH: $CI_PROJECT_DIR/.go
   GOFLAGS: -mod=readonly
 
@@ -97,7 +97,7 @@ build-image:
 
 deploy:
   stage: deploy
-  image: curlimages/curl:8.11.1
+  image: curlimages/curl:8.24.0
   # Coolify pulls RONDA_IMAGE (latest, which this pipeline just pushed) and restarts the services.
   script:
     - curl --fail --silent --show-error --max-time 60 -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
