@@ -4,16 +4,19 @@ Error tracking e performance monitoring self-hosted che riceve i dati dagli SDK 
 (sentry-laravel, sentry-javascript), con viste pensate per Laravel in stile
 Nightwatch: issue con assegnazione, alert via mail e webhook (anche per progetto) e notifiche personali,
 richieste e query, N+1, HTTP in uscita, cache, trace dal browser al server,
-job, comandi, scheduler, log, release health. Progetto personale, repository privato, senza licenza.
+job, comandi, scheduler, log, release health; un server MCP per Claude Code e Codex. Progetto
+personale, repository privato, senza licenza.
 
-Tre processi da una sola immagine:
+Quattro processi da una sola immagine:
 - `ingest`, Go puro, pubblico, riceve gli envelope degli SDK;
 - `web`, la dashboard Laravel Go + Inertia + Vue, solo sulla tailnet;
-- `worker`, alert, stati dei monitor e manutenzione.
+- `worker`, alert, stati dei monitor e manutenzione;
+- `mcp`, pubblico, il server MCP con le chiavi API personali (solo `POST /mcp` e `/healthz`).
 
 Il database è PostgreSQL con TimescaleDB, come risorsa separata di Coolify.
 
-**Stato:** fasi 0–4 complete su `main`, pronto per il primo deploy; dopo, i gate in `docs/gates.md`.
+**Stato:** fasi 0–4 (fino alla 4E, il server MCP) complete su `main`, pronto per il primo deploy; dopo,
+i gate in `docs/gates.md`.
 
 ## Documenti
 
@@ -24,6 +27,7 @@ Il database è PostgreSQL con TimescaleDB, come risorsa separata di Coolify.
 | [`docs/operations.md`](docs/operations.md) | aggiornamenti, rollback, backup, retention, problemi, comandi |
 | [`docs/gates.md`](docs/gates.md) | cosa verificare dopo il primo deploy, in ordine |
 | [`docs/gate-fase-2.md`](docs/gate-fase-2.md) | il confronto con Nightwatch |
+| [`docs/mcp.md`](docs/mcp.md) | chiavi API, Claude Code e Codex, strumenti del server MCP |
 | [`docs/security-review.md`](docs/security-review.md) | la review di sicurezza indipendente prima del deploy |
 | [`apps/ingest/README.md`](apps/ingest/README.md) | configurazione, endpoint e permessi di ingest |
 | [`fixtures/README.md`](fixtures/README.md) | come si catturano le fixture degli SDK |
@@ -47,6 +51,9 @@ laravel dev
 
 # Ingest su http://127.0.0.1:8090, dalla radice (una volta: alter role ronda_ingest login password 'ronda_ingest';)
 RONDA_DATABASE_URL=postgres://ronda_ingest:ronda_ingest@127.0.0.1:5433/ronda go run ./apps/ingest/cmd/ingest
+
+# Server MCP su http://127.0.0.1:8095/mcp, da apps/web; la chiave da Settings → API keys (docs/mcp.md)
+go run . ronda:mcp
 
 # Progetto e DSN da console, da apps/web (--owner per un'organizzazione nuova)
 go run . ronda:project:create --org=Acme --owner=tu@example.com --project=Shop --platform=laravel

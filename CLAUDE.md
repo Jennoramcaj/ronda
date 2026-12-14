@@ -27,11 +27,18 @@ altri progetti; un progetto oltre un quarto del buffer aggiunge solo sotto i tre
 (`alert_channels.project_id`, con una regola legata al canale, "new issue" sempre attivo) e come mail
 personali (`alert_deliveries.user_id`, solo a membri, preferenze in `notification_settings`). **Periodo:**
 `from`/`to` scelti trascinando sui grafici (`telemetry.CustomRange`, arrotondato come i preset).
+**Server MCP** (4E, `docs/mcp.md`): quarto servizio pubblico, `ronda-web ronda:mcp`, una seconda
+applicazione Laravel Go (`bootstrap.MCPOptions`) con solo `POST /mcp` e `GET /healthz` dietro `mcp.Only`;
+SDK `github.com/modelcontextprotocol/go-sdk` stateless, nessun OAuth. Chiavi API personali (`api_keys`,
+solo sha256, scadenza obbligatoria, permessi = chiave ∩ utente attuale a ogni richiesta), registro in
+`api_key_calls` (30 giorni, tick `api.prune`). Strumenti in `apps/web/mcp`, scritture con le stesse azioni
+della UI (`actions.Actor` porta "via API key" e la nota nella cronologia).
 
 La 4C ha chiuso la preparazione: documento di architettura riscritto come stato attuale con il registro
 delle decisioni, catena di migrazioni riscritta (schema identico, `docs/notes/migrations-4c.md`) e da qui
 solo additiva, dipendenze aggiornate, review di sicurezza indipendente (`docs/security-review.md`),
-prova generale del deploy. La 4D ha aggiunto, prima del deploy, Laravel Go 0.3.0, le funzioni sopra
+prova generale del deploy. La 4E ha aggiunto il server MCP con la sua review (`docs/security-review.md`,
+4E). La 4D ha aggiunto, prima del deploy, Laravel Go 0.3.0, le funzioni sopra
 sulle persone e sul periodo e la loro review (`docs/security-review.md`, 4D); nessun supporto dedicato a
 React Native (resta l'etichetta della piattaforma). Non anticipare lavoro nuovo senza un prompt di fase.
 
@@ -79,6 +86,10 @@ cd apps/web && go run . ronda:alerts:run
 # Unire issue da console (stessa azione della UI: restano nella più vecchia)
 cd apps/web && go run . ronda:issues:merge --project=<id> --issues=<id>,<id>
 
+# Server MCP (http://127.0.0.1:8095/mcp; la chiave da Settings → API keys, i comandi per i client nel
+# dialog). Claude Code: claude mcp add --transport http ronda http://127.0.0.1:8095/mcp --header "Authorization: Bearer <chiave>"
+cd apps/web && go run . ronda:mcp
+
 # Progetto e chiave DSN da console (stesso codice della UI; --owner serve per un'organizzazione nuova)
 cd apps/web && go run . ronda:project:create --org=Acme --owner=tu@example.com --project=Shop --platform=laravel [--origins=https://app.example.com]
 
@@ -106,7 +117,7 @@ go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseEvent -fuzztime 30s
 (cd apps/ingest && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
 
 # Immagine e prova di produzione in locale (dashboard http://localhost:18080, ingest 127.0.0.1:18090,
-# Mailpit http://127.0.0.1:18025). La guida di deploy su Coolify è docs/deploy.md.
+# MCP http://127.0.0.1:18095/mcp, Mailpit http://127.0.0.1:18025). La guida di deploy su Coolify è docs/deploy.md.
 docker build -f deploy/Dockerfile --build-arg VERSION=$(git rev-parse --short HEAD) -t ronda:local .
 cp deploy/local.env.example deploy/local.env   # una volta, poi APP_KEY
 docker compose -p ronda-local -f deploy/compose.yml -f deploy/compose.local.yml --env-file deploy/local.env up -d --build
@@ -194,6 +205,14 @@ go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chi
   per configurazione e ultimo check-in. Le attività di monitor e issue diventano consegne separate.
 - I test della dashboard girano in una transazione (`RefreshDatabase`): la concorrenza tra worker si
   prova negli integration test di ingest, con processi `ronda:alerts:run` veri.
+- **Server MCP** (`apps/web/mcp`): ogni strumento si registra con `addTool` (permesso di scrittura,
+  registro della chiamata, errori senza dettagli); i progetti si risolvono solo tra le organizzazioni della
+  chiave (`call.project`), le issue sempre attraverso il progetto (`call.issue`). Ogni testo che viene da un
+  SDK (o una nota scritta via API) esce con `sdkText`/`sdkBlock`, mai concatenato a mano; nomi di utenti e
+  progetti con `plain`. Le scritture passano dalle azioni della UI con `actions.Actor` e i loro limiti
+  (`actions.CountIssueChange`). L'app di `mcp` non ha le route della dashboard: niente `urls.Route` nel
+  percorso di una richiesta MCP (le mail le manda il worker). Nuove route di `mcp` solo in `routes.MCP` e in
+  `mcp.Only`, con un test in `mcp_endpoint_test.go`.
 - Le richieste HTTP verso URL scelti dagli utenti passano solo da `services.From(ctx).Webhooks`
   (`support/webhook`): IP risolto controllato alla connessione, niente redirect, niente proxy. Gli errori
   e `last_error` non contengono mai l'URL di un webhook (`actions.MaskURL`).

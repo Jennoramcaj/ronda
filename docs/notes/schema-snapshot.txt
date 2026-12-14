@@ -13,6 +13,14 @@ ALTER SEQUENCE public.alert_rules_id_seq OWNED BY public.alert_rules.id;
 
 ALTER SEQUENCE public.alert_rules_id_seq OWNER TO postgres;
 
+ALTER SEQUENCE public.api_key_calls_id_seq OWNED BY public.api_key_calls.id;
+
+ALTER SEQUENCE public.api_key_calls_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.api_keys_id_seq OWNED BY public.api_keys.id;
+
+ALTER SEQUENCE public.api_keys_id_seq OWNER TO postgres;
+
 ALTER SEQUENCE public.email_changes_id_seq OWNED BY public.email_changes.id;
 
 ALTER SEQUENCE public.email_changes_id_seq OWNER TO postgres;
@@ -113,6 +121,37 @@ ALTER TABLE ONLY public.alert_rules
     ADD CONSTRAINT alert_rules_project_id_foreign FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.alert_rules ALTER COLUMN id SET DEFAULT nextval('public.alert_rules_id_seq'::regclass);
+
+ALTER TABLE ONLY public.api_key_calls
+    ADD CONSTRAINT api_key_calls_api_key_id_fkey FOREIGN KEY (api_key_id) REFERENCES public.api_keys(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.api_key_calls
+    ADD CONSTRAINT api_key_calls_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.api_key_calls
+    ADD CONSTRAINT api_key_calls_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.api_key_calls ALTER COLUMN id SET DEFAULT nextval('public.api_key_calls_id_seq'::regclass);
+
+ALTER TABLE ONLY public.api_key_organizations
+    ADD CONSTRAINT api_key_organizations_api_key_id_fkey FOREIGN KEY (api_key_id) REFERENCES public.api_keys(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.api_key_organizations
+    ADD CONSTRAINT api_key_organizations_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.api_key_organizations
+    ADD CONSTRAINT api_key_organizations_pkey PRIMARY KEY (api_key_id, organization_id);
+
+ALTER TABLE ONLY public.api_keys
+    ADD CONSTRAINT api_keys_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.api_keys
+    ADD CONSTRAINT api_keys_token_hash_key UNIQUE (token_hash);
+
+ALTER TABLE ONLY public.api_keys
+    ADD CONSTRAINT api_keys_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.api_keys ALTER COLUMN id SET DEFAULT nextval('public.api_keys_id_seq'::regclass);
 
 ALTER TABLE ONLY public.cache
     ADD CONSTRAINT cache_pkey PRIMARY KEY (key);
@@ -312,6 +351,12 @@ ALTER TABLE public.alert_rule_channel OWNER TO postgres;
 
 ALTER TABLE public.alert_rules OWNER TO postgres;
 
+ALTER TABLE public.api_key_calls OWNER TO postgres;
+
+ALTER TABLE public.api_key_organizations OWNER TO postgres;
+
+ALTER TABLE public.api_keys OWNER TO postgres;
+
 ALTER TABLE public.cache OWNER TO postgres;
 
 ALTER TABLE public.cache_locks OWNER TO postgres;
@@ -390,6 +435,14 @@ CREATE INDEX alert_deliveries_user_id_index ON public.alert_deliveries USING btr
 
 CREATE INDEX alert_rules_project_id_index ON public.alert_rules USING btree (project_id);
 
+CREATE INDEX api_key_calls_api_key_id_ts_index ON public.api_key_calls USING btree (api_key_id, ts DESC);
+
+CREATE INDEX api_key_calls_ts_index ON public.api_key_calls USING btree (ts);
+
+CREATE INDEX api_key_organizations_organization_id_index ON public.api_key_organizations USING btree (organization_id);
+
+CREATE INDEX api_keys_user_id_index ON public.api_keys USING btree (user_id);
+
 CREATE INDEX cache_expiration_index ON public.cache USING btree (expiration);
 
 CREATE INDEX cache_locks_expiration_index ON public.cache_locks USING btree (expiration);
@@ -463,6 +516,20 @@ CREATE SEQUENCE public.alert_deliveries_id_seq
     CACHE 1;
 
 CREATE SEQUENCE public.alert_rules_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.api_key_calls_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.api_keys_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -613,6 +680,38 @@ CREATE TABLE public.alert_rules (
     triggers text[] DEFAULT '{}'::text[] NOT NULL,
     environments text[] DEFAULT '{}'::text[] NOT NULL,
     channel_id bigint
+);
+
+CREATE TABLE public.api_key_calls (
+    id bigint NOT NULL,
+    api_key_id bigint NOT NULL,
+    ts timestamp with time zone NOT NULL,
+    tool character varying(64) NOT NULL,
+    project_id bigint,
+    outcome character varying(16) NOT NULL,
+    duration_ms integer NOT NULL,
+    CONSTRAINT api_key_calls_outcome_check CHECK (((outcome)::text = ANY ((ARRAY['ok'::character varying, 'error'::character varying, 'denied'::character varying, 'limited'::character varying])::text[])))
+);
+
+CREATE TABLE public.api_key_organizations (
+    api_key_id bigint NOT NULL,
+    organization_id bigint NOT NULL
+);
+
+CREATE TABLE public.api_keys (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    name character varying(100) NOT NULL,
+    token_hash character(64) NOT NULL,
+    permission character varying(16) NOT NULL,
+    all_organizations boolean NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    last_used_at timestamp with time zone,
+    last_used_ip character varying(45),
+    revoked_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT api_keys_permission_check CHECK (((permission)::text = ANY ((ARRAY['read'::character varying, 'read_write'::character varying])::text[])))
 );
 
 CREATE TABLE public.cache (
