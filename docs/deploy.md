@@ -538,7 +538,7 @@ avvio:
   log al giorno sono ~5,4 GB per il giorno corrente e ~1,3 GB per ognuno dei 29 successivi.
 
 **Prova generale (4C)** su `compose.local.yml`, da un database vuoto, seguendo questa guida: setup del
-database, test di persistenza (restart e ricreazione del container), 16 migrazioni al primo avvio, primo
+database, test di persistenza (restart e ricreazione del container), 16 migrazioni al primo avvio (21 dalla 4D, che sullo stesso database ha eseguito le sue 5 come un aggiornamento), primo
 utente, 2FA, organizzazione, un progetto per piattaforma, le sandbox Laravel (MySQL e Postgres, job,
 comandi, scheduler, log) e Vue (statica, in streaming, distribuita), dati in ogni scheda, una trace tra
 due progetti, alert via mail (issue nuove, monitor `failed` e `missed`) e via webhook firmato,
