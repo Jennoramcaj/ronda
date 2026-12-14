@@ -29,7 +29,6 @@ type Project struct {
 	Platform              Platform   `json:"platform"`
 	ErrorsPerMinute       int64      `json:"errors_per_minute" db:",default"`
 	TransactionsPerMinute int64      `json:"transactions_per_minute" db:",default"`
-	EventsPerMinute       int64      `json:"-" db:",default"` // errors_per_minute for the phase 1 image, until a release drops it
 	AllowedOrigins        TextArray  `json:"allowed_origins" db:",default"`
 	NPlusOneThreshold     int64      `json:"n_plus_one_threshold" db:",default"`
 	DeletionRequestedAt   *time.Time `json:"-"`

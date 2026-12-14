@@ -41,7 +41,6 @@ func createOrganizationsAndProjectsTables(ctx context.Context) error {
 		table.String("name")
 		table.String("slug")
 		table.Enum("platform", "laravel", "javascript", "react-native", "other")
-		table.Integer("events_per_minute").Default(1000)
 		table.Timestamps()
 		table.Unique("organization_id", "slug")
 	})
@@ -72,7 +71,7 @@ func createOrganizationsAndProjectsTables(ctx context.Context) error {
 	}
 
 	_, err = db.Exec(ctx, `
-		grant select (id, events_per_minute, allowed_origins) on projects to ronda_ingest;
+		grant select (id, allowed_origins) on projects to ronda_ingest;
 		grant select (project_id, public_key, revoked_at) on project_keys to ronda_ingest;
 	`)
 	return err

@@ -13,7 +13,7 @@ RONDA_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/ronda go tes
 
 # benchmark: transaction a ritmo costante (event_id, trace_id, span id e timestamp nuovi a ogni invio),
 # lanciato dentro la rete Docker per non misurare il port forwarding; il progetto deve avere un
-# events_per_minute alto e ingest un RONDA_IP_PER_MINUTE alto
+# transactions_per_minute alto e ingest un RONDA_IP_PER_MINUTE alto
 go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 800 -spans 30 -duration 120s
 # log: envelope con un item di 100 log (body ~200 byte, 5 attributi); il progetto deve avere un
 # logs_per_minute alto
@@ -118,7 +118,6 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 |---|---|
 | `SELECT projects.(id, errors_per_minute, transactions_per_minute, allowed_origins)` | Cache delle chiavi: progetto, rate limit per categoria e origini CORS |
 | `SELECT projects.logs_per_minute` | Cache delle chiavi: rate limit della categoria `log_item` (3A) |
-| `SELECT projects.events_per_minute` | Non lo legge più: serve all'immagine della fase 1 in caso di rollback, si toglie con la colonna |
 | `SELECT project_keys.(project_id, public_key, revoked_at)` | Cache delle chiavi attive (`revoked_at is null`) |
 | `INSERT events` | Scrittura degli eventi dalla tabella di staging |
 | `SELECT events.(project_id, event_id, ts)` | Chiave di `ON CONFLICT DO NOTHING`, `RETURNING` delle righe inserite davvero e ricerca delle copie di un evento salvato alla ricezione |

@@ -51,9 +51,7 @@ func UpdateProjectSettings(ctx context.Context, project *models.Project, setting
 		"allowed_origins":         models.TextArray(slices.Compact(origins)),
 		"errors_per_minute":       settings.ErrorsPerMinute,
 		"transactions_per_minute": settings.TransactionsPerMinute,
-		// Still read by the phase 1 image after a rollback (docs/architecture.md, "Trace e correzioni").
-		"events_per_minute":    settings.ErrorsPerMinute,
-		"n_plus_one_threshold": settings.NPlusOneThreshold,
+		"n_plus_one_threshold":    settings.NPlusOneThreshold,
 	})
 }
 

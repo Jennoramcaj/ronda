@@ -647,7 +647,7 @@ dell'organizzazione o dell'account). `/` porta all'ultima organizzazione e all'u
 ### Trace e correzioni (2C)
 
 - **Rate limit per categoria.** Con le transaction, un server Laravel manda un envelope per richiesta e
-  da un solo IP: i limiti della fase 1 (600 richieste al minuto per IP, `events_per_minute` 1.000 per
+  da un solo IP: i limiti della fase 1 (600 richieste al minuto per IP, 1.000 eventi al minuto per
   chiave) lo fermerebbero.
   - Limiti per progetto, in token bucket separati: `errors_per_minute` (default 1.000), un gettone per
     item `event`; `transactions_per_minute` (default 60.000), un gettone per item `transaction` e uno
@@ -660,10 +660,8 @@ dell'organizzazione o dell'account). `/` porta all'ultima organizzazione e all'u
     `transaction` per ogni transaction o segmento e `span` per i loro span.
   - Il limite per IP (`RONDA_IP_PER_MINUTE`) vale solo per le richieste con header `Origin`, cioè dei
     browser: un server manda da un IP solo tutto il suo traffico.
-  - `events_per_minute` diventa `errors_per_minute`. Le migrazioni sono solo additive tra due release, quindi
-    la "rinomina" è una colonna nuova con i valori copiati; la vecchia resta, scritta insieme alla nuova
-    dalle impostazioni, perché l'immagine della fase 1 la legge ancora in caso di rollback, e si toglie
-    in una release successiva.
+  - Il limite unico della fase 1, `events_per_minute`, è diventato `errors_per_minute`; la colonna
+    vecchia, tenuta per un rollback alla fase 1, è sparita nella 4A, prima del primo deploy.
 - **Metodo nella chiave degli span:** per i segmenti `http.server` `segment_name` è `METODO nome`, come
   la route nella chiave delle transaction (anche in `query_repeats`). Gli aggregati degli span si
   ricreano: GET e POST dello stesso path non si sommano più.
