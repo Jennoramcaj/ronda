@@ -1,6 +1,7 @@
 package feature_test
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"app/actions"
 	"app/models"
+	"app/telemetry"
 	"app/tests"
 )
 
@@ -32,6 +34,8 @@ type world struct {
 	rule         models.AlertRule
 	trace        storedTrace
 	queryGroup   string
+	monitor      int64 // shop's
+	betaMonitor  int64
 }
 
 func newWorld(t *testing.T, client *laraveltest.Client) world {
@@ -53,6 +57,10 @@ func newWorld(t *testing.T, client *laraveltest.Client) world {
 	storeEvent(t, client, w.betaProject.ID, "php/unhandled", client.Now(), "production")
 	w.trace = storeTrace(t, client, shop.ID, "n-plus-one", client.Now(), "production", "1")
 	storeTrace(t, client, w.betaProject.ID, "queries", client.Now(), "production", "1")
+	storeAttempt(t, client, shop.ID, "queue-job-failed-transaction-queue.process-retry0", client.Now(), "", nil)
+	storeFixtureLogs(t, client, shop.ID, "unhandled-exception-log", client.Now())
+	w.monitor = newMonitor(t, client, shop.ID, monitorSpec{slug: "sandbox:heartbeat", scheduleType: "crontab", value: "* * * * *", created: client.Now()})
+	w.betaMonitor = newMonitor(t, client, w.betaProject.ID, monitorSpec{slug: "beta:task", created: client.Now()})
 	for _, r := range w.trace.Tx.Repeats {
 		if r.Count == 12 {
 			w.queryGroup = fmt.Sprint(r.GroupHash)
@@ -114,6 +122,7 @@ func routes(w world) []route {
 	mailChannel := fmt.Sprintf("/orgs/acme/alerts/channels/%d", w.mailChannel.ID)
 	hookChannel := fmt.Sprintf("/orgs/acme/alerts/channels/%d", w.hookChannel.ID)
 	rule := fmt.Sprintf("/orgs/acme/projects/shop/alerts/%d", w.rule.ID)
+	monitor := fmt.Sprintf("/orgs/acme/projects/shop/scheduler/%d", w.monitor)
 	ruleForm := form("name", "R", "triggers[]", "new", "channel_ids[]", fmt.Sprint(w.mailChannel.ID))
 	everyone := func(method, path string, f url.Values) route {
 		return route{method, path, f, toLogin, notFound, ok, ok, ok}
@@ -169,6 +178,15 @@ func routes(w world) []route {
 		everyone("GET", "/orgs/acme/projects/shop/outgoing-http", nil),
 		everyone("GET", "/orgs/acme/projects/shop/cache", nil),
 		everyone("GET", "/orgs/acme/traces/"+w.trace.TraceID, nil),
+		everyone("GET", "/orgs/acme/projects/shop/jobs?query=Flaky", nil),
+		everyone("GET", `/orgs/acme/projects/shop/jobs/job?name=App\Jobs\FlakyDigest&queue=default`, nil),
+		everyone("GET", "/orgs/acme/projects/shop/commands", nil),
+		everyone("GET", "/orgs/acme/projects/shop/commands/command?name=sandbox:digest", nil),
+		everyone("GET", "/orgs/acme/projects/shop/scheduler", nil),
+		everyone("GET", monitor, nil),
+		admins("PUT", monitor, form("muted", "1")),
+		admins("DELETE", monitor, nil),
+		everyone("GET", "/orgs/acme/projects/shop/logs?level=error,warn&query=50%25_off&attribute=a&value=b&period=24h", nil),
 
 		everyone("GET", "/orgs/acme/alerts", nil),
 		admins("POST", "/orgs/acme/alerts/channels", form("name", "Team", "type", "email", "roles[]", "owner")),
@@ -239,6 +257,12 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 		{method: "GET", path: "/orgs/beta/projects/shop/users"},
 		{method: "GET", path: "/orgs/beta/projects/api/queries/" + w.queryGroup},
 		{method: "GET", path: "/orgs/beta/traces/" + w.trace.TraceID},
+		{method: "GET", path: fmt.Sprintf("/orgs/beta/projects/api/scheduler/%d", w.monitor)},
+		{method: "PUT", path: fmt.Sprintf("/orgs/beta/projects/api/scheduler/%d", w.monitor), form: form("muted", "1")},
+		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/projects/api/scheduler/%d", w.monitor)},
+		{method: "GET", path: "/orgs/beta/projects/shop/jobs"},
+		{method: "GET", path: "/orgs/beta/projects/shop/logs"},
+		{method: "GET", path: "/orgs/beta/projects/shop/scheduler"},
 	} {
 		if got := outcome(send(as, r)); got != notFound {
 			t.Errorf("%s %s: got %s, want 404", r.method, r.path, got)
@@ -249,6 +273,49 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 	client.AssertDatabaseHas("alert_channels", map[string]any{"id": w.hookChannel.ID, "name": "Hook"})
 	client.AssertDatabaseHas("alert_rules", map[string]any{"id": w.rule.ID})
 	client.AssertDatabaseCount("alert_deliveries", 0)
+	client.AssertDatabaseHas("monitors", map[string]any{"id": w.monitor, "muted": false})
+}
+
+// TestAnotherProjectsMonitorsJobsAndLogs: within its own organization, a
+// project's pages don't reach another project's monitor (404), jobs or logs
+// (no data), whatever ids the query string names.
+func TestAnotherProjectsMonitorsJobsAndLogs(t *testing.T) {
+	client := tests.New(t)
+	w := newWorld(t, client)
+	beta := models.Organization{ID: w.betaProject.OrganizationID}
+	owner := member(t, client, &beta, models.Owner)
+	// The outsider's beta gets a second project, so both projects share an organization.
+	other := project(t, client, &beta, "Other")
+	storeAttempt(t, client, other.ID, "queue-job-failed-transaction-queue.process-retry0", client.Now(), "", nil)
+	logs := storeFixtureLogs(t, client, other.ID, "unhandled-exception-log", client.Now())
+	as := confirmed(client, &owner).WithoutRedirects()
+
+	if got := outcome(as.Get(fmt.Sprintf("/orgs/beta/projects/api/scheduler/%d", w.betaMonitor))); got != ok {
+		t.Fatalf("beta's own monitor: %s", got)
+	}
+	for _, method := range []string{"GET", "PUT", "DELETE"} {
+		r := route{method: method, path: fmt.Sprintf("/orgs/beta/projects/other/scheduler/%d", w.betaMonitor), form: form("muted", "1")}
+		if got := outcome(send(as, r)); got != notFound {
+			t.Errorf("%s another project's monitor: %s, want 404", method, got)
+		}
+	}
+	client.AssertDatabaseHas("monitors", map[string]any{"id": w.betaMonitor, "muted": false})
+
+	job := as.Get("/orgs/beta/projects/api/jobs/job?name=App%5CJobs%5CFlakyDigest&queue=default").AssertOK()
+	if got := job.Prop[telemetry.JobRow]("stats"); got.Attempts != 0 {
+		t.Errorf("another project's job: %+v", got)
+	}
+	if got := job.Prop[[]telemetry.RecentJob]("recent"); len(got) != 0 {
+		t.Errorf("another project's attempts: %+v", got)
+	}
+	trace := hex.EncodeToString(logs[0].TraceID[:])
+	page := as.Get("/orgs/beta/projects/api/logs?trace=" + trace).AssertOK()
+	if got := page.Prop[[]telemetry.LogRow]("logs"); len(got) != 0 {
+		t.Errorf("another project's logs by trace: %+v", got)
+	}
+	if got := as.Get("/orgs/beta/projects/other/logs?trace=" + trace).AssertOK().Prop[[]telemetry.LogRow]("logs"); len(got) != len(logs) {
+		t.Errorf("the project's own logs by trace: %d, want %d", len(got), len(logs))
+	}
 }
 
 func send(c *laraveltest.Client, r route) *webtest.Response {

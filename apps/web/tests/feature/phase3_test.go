@@ -7,12 +7,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/mailtest"
 
 	"app/actions"
 	"app/models"
@@ -413,4 +415,70 @@ func countLevel(logs []event.Log, level string) int {
 		}
 	}
 	return n
+}
+
+// A log search that runs out of time is the logs page with a message, not
+// an error page.
+func TestLogSearchTimeoutIsAMessage(t *testing.T) {
+	client := tests.New(t)
+	org := organization(t, client, "Acme")
+	user := member(t, client, &org, models.Member)
+	p := project(t, client, &org, "Shop")
+	if _, err := db.Exec(client.Context(), `insert into logs (id, ts, project_id, level, body, attributes)
+		select gen_random_uuid(), ?::timestamptz - i * interval '1 millisecond', ?, 'info', 'filler', '{}' from generate_series(1, 200000) i`,
+		client.Now(), p.ID); err != nil {
+		t.Fatal(err)
+	}
+	defer func(d time.Duration) { telemetry.LogSearchTimeout = d }(telemetry.LogSearchTimeout)
+	telemetry.LogSearchTimeout = time.Millisecond
+
+	page := client.ActingAs(&user).Get("/orgs/acme/projects/shop/logs?query=absent").AssertOK()
+	if !page.Prop[bool]("timedOut") || len(page.Prop[[]telemetry.LogRow]("logs")) != 0 {
+		t.Errorf("timedOut %v, logs %d", page.Prop[bool]("timedOut"), len(page.Prop[[]telemetry.LogRow]("logs")))
+	}
+}
+
+func TestMuteAndDeleteAMonitor(t *testing.T) {
+	client := tests.New(t)
+	org := organization(t, client, "Acme")
+	admin := member(t, client, &org, models.Admin)
+	p := project(t, client, &org, "Shop")
+	id := newMonitor(t, client, p.ID, monitorSpec{slug: "sandbox:heartbeat", scheduleType: "crontab", value: "* * * * *", created: client.Now()})
+	path := "/orgs/acme/projects/shop/scheduler/" + strconv.FormatInt(id, 10)
+	as := confirmed(client, &admin)
+
+	as.Put(path, form("muted", "1"))
+	client.AssertDatabaseHas("monitors", map[string]any{"id": id, "muted": true})
+	page := as.Get(path).AssertOK()
+	if m := page.Prop[map[string]any]("monitor"); m["schedule"] != "every minute" || m["muted"] != true {
+		t.Errorf("monitor: %v", m)
+	}
+	as.Put(path, form("muted", "0"))
+	client.AssertDatabaseHas("monitors", map[string]any{"id": id, "muted": false})
+
+	as.Delete(path)
+	client.AssertDatabaseCount("monitors", 0)
+}
+
+// The rule form saves the monitor triggers and refuses unknown ones.
+func TestAlertRuleWithMonitorTriggers(t *testing.T) {
+	client := tests.New(t)
+	org := organization(t, client, "Acme")
+	admin := member(t, client, &org, models.Admin)
+	project(t, client, &org, "Shop")
+	as := confirmed(client, &admin)
+	mailtest.New(client)
+	ch, err := actions.CreateDefaultChannel(client.Context(), &org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel := strconv.FormatInt(ch.ID, 10)
+
+	as.Post("/orgs/acme/projects/shop/alerts", form("name", "Tasks", "triggers[]", "monitor_missed", "triggers[]", "monitor_recovered", "channel_ids[]", channel))
+	rule, err := db.SelectOne[string](client.Context(), `select array_to_string(triggers, ',') from alert_rules where name = 'Tasks'`)
+	if err != nil || rule != "monitor_missed,monitor_recovered" {
+		t.Errorf("triggers: %q %v", rule, err)
+	}
+	as.Post("/orgs/acme/projects/shop/alerts", form("name", "Bad", "triggers[]", "monitor_exploded", "channel_ids[]", channel)).AssertInvalid("triggers.0")
+	client.AssertDatabaseMissing("alert_rules", map[string]any{"name": "Bad"})
 }

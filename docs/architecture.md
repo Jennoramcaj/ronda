@@ -858,6 +858,74 @@ Sul branch `fase-3`. Dati e calcolo degli stati, nessuna vista: le viste sono la
     default di 1 ora, paginazione per `(ts, id)` senza contare i risultati e un `statement_timeout` sulle
     query di ricerca, con un messaggio che chiede di restringere l'intervallo.
 
+
+### Viste della 3B
+
+Sul branch `fase-3`. Le query sono in `apps/web/telemetry` (`jobs.go`, `logs.go`, `monitors.go`, il `Kind`
+di `requests.go`), le frasi e i run attesi dei monitor in `actions/schedule.go`.
+
+- **Schede del progetto:** Dashboard, Issues, Requests, Jobs, Commands, Scheduler, Queries, N+1, Outgoing
+  HTTP, Cache, Logs, Users; come nella 2B, solo quelle con dati (`job_stats_1h`, `transaction_stats_1h`
+  con op dei comandi, `monitors`, `log_counts_1m`).
+- **Job.**
+  - L'elenco legge `job_stats` (per classe e coda): job (primi tentativi), tentativi, % di tentativi
+    falliti, p50/p95 della durata, attesa media in coda dei primi tentativi. Ordinamenti da whitelist.
+  - Il dettaglio ha i grafici (throughput, fallimenti, durata, attesa in coda) e gli **ultimi 50 job**
+    dalle righe grezze, raggruppati per `message_id`. Le righe si leggono solo nell'**ultimo giorno** del
+    periodo: un chunk si comprime quando è interamente più vecchio di un giorno, quindi la ricerca per
+    `message_id` usa sempre il suo indice e non decomprime. Un tentativo precedente a quella finestra
+    appare come `not reported`.
+  - Esito di un tentativo: `ok`, `failed` (status presente e diverso da `ok`), `released` (`ok` seguito
+    da un altro tentativo, anche non riportato), `not reported` (un `retry_count` mancante tra quelli
+    noti, o prima del primo: timeout o crash del worker). Esito del job: quello dell'ultimo tentativo noto.
+  - Gli errori di un job sono le issue con un evento nella trace di uno dei suoi tentativi.
+- **Comandi:** le stesse query e le stesse pagine delle richieste, per un `telemetry.Kind` diverso:
+  op `console.command` e `console.command.scheduled`, errori = run falliti (status diverso da `ok`),
+  niente metodo né classi di status, e nel dettaglio gli ultimi run al posto dei più lenti.
+- **Scheduler.**
+  - L'elenco legge `monitors` (metadati, non telemetria) con la frase dello schedule generata dal
+    backend ("every minute", "daily at 03:00 Europe/Rome"; un crontab che non sa dire resta com'è, con
+    il fuso), stato, ultimo check-in, prossima esecuzione attesa e la durata dell'ultimo run (cercato
+    nell'ultima settimana, per indice `(project_id, monitor_id, ts desc)`).
+  - Il dettaglio mostra gli ultimi 100 run: i check-in degli ultimi 30 giorni (al massimo 300, i più
+    recenti) accoppiati per `check_in_id`. Durata = `duration` dell'SDK, altrimenti la differenza tra i
+    `ts` dei due check-in, che sono il `sent_at` dell'envelope e hanno quindi la risoluzione del secondo
+    (0 si mostra "< 1 s"). Un run senza chiusura è `running` fino a `max_runtime`, poi `timeout`.
+  - I run mancati: le esecuzioni attese dallo schedule (fino a una settimana, nel fuso del monitor) a cui
+    nessun run abbinato corrisponde, con un run che parte da un minuto prima a `checkin_margin` dopo;
+    ogni run vale per una sola esecuzione, così un task lanciato due volte non nasconde un run mancato.
+  - **Mute** e **delete** per admin e owner (`ManageProjects`). Mute toglie gli alert, lo stato continua a
+    cambiare. Delete cancella il monitor e la sua outbox; i check-in restano fino alla retention (`web`
+    non scrive la telemetria) e il prossimo check-in dell'SDK ricrea il monitor con un id nuovo. La
+    configurazione arriva dall'SDK ed è in sola lettura.
+- **Log.**
+  - Ricerca con livelli (più valori), environment, testo (`ILIKE` con `%`, `_` e `\` neutralizzati),
+    `trace_id` e un attributo `chiave = valore`: `attributes @> ?::jsonb`, con il documento costruito da
+    `json.Marshal`, come testo e, quando il valore si legge come numero o booleano, anche come tale
+    (ingest tiene il tipo dell'attributo).
+  - Periodi 1 h (default), 6 h, 24 h, 7 giorni. Pagine da 50, keyset su `(ts, id)`, **senza conteggi**.
+    "Load older" chiede la pagina successiva e la accoda (prop `Merge` di Inertia); l'indirizzo resta
+    sulla prima pagina. "Live" ricarica la prima pagina ogni 5 s, solo senza ricerca testuale.
+  - La ricerca gira in una transazione `READ ONLY` con `SET LOCAL statement_timeout = 5s`; se scade
+    (`57014`) la pagina dice "Search took too long, narrow the period or the filters", non è un errore.
+    La transazione finisce sempre con un rollback: non ha scritto nulla, e dentro una transazione
+    esterna (i test) il rollback del savepoint toglie anche le impostazioni, che un release lascerebbe.
+  - L'istogramma per livello legge `log_counts_1m` e segue solo environment e livelli: testo, trace e
+    attributo vorrebbero le righe grezze.
+- **Log di una trace:** per `trace_id` nei progetti dell'organizzazione, da un minuto prima dell'inizio
+  della trace a cinque dopo la fine, al massimo 500. La pagina della trace ha una scheda "Logs" e un
+  marcatore sugli span con log (per `span_id`); `?span=` apre uno span, ed è il link di un log al suo span.
+  Il dettaglio di un evento mostra "Logs in this trace" (± 1 ora, al massimo 100) se ce ne sono.
+- **Regole di alert:** il form ha i trigger dei monitor; il backend li valida con la whitelist di
+  `models.Triggers`.
+- **Misure (3B)**, Mac a 12 core, TimescaleDB di sviluppo in Docker, un progetto con 15 milioni di log
+  sulle ultime 24 ore (625.000 nell'ultima ora), 500.000 tentativi di job, 100.000 run di comandi e 50
+  monitor da un run al minuto; mediana di 5 richieste della pagina intera (`curl`, rendering compreso):
+  - log, 1 ora: senza testo 17 ms, un livello 16 ms, un attributo 68 ms, un termine assente 181 ms;
+  - log, 24 ore: senza testo 15 ms; un termine assente arriva al `statement_timeout` (5,06 s) e la
+    pagina lo dice;
+  - job 105 ms, un job 271 ms; comandi 75 ms, un comando 46 ms; scheduler 13 ms, un monitor 12 ms.
+
 ## Funzionalità per fasi
 
 Cinque fasi, ognuna rilasciabile da sola. Alla fine della fase 1 il progetto sostituisce già

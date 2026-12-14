@@ -48,7 +48,7 @@ var jobSorts = map[string]string{
 // JobSorts are the orders of the job list.
 var JobSorts = keys(jobSorts)
 
-const jobMeasures = `jobs, attempts, failed_attempts, failed_attempts / nullif(attempts, 0) as failure_rate,
+const jobMeasures = `jobs, attempts, failed_attempts, coalesce(failed_attempts / nullif(attempts, 0), 0) as failure_rate,
 	` + percentiles + `, latency_sum / nullif(latency_count, 0) as latency`
 
 const jobTotals = `coalesce(sum(jobs), 0) as jobs, coalesce(sum(attempts), 0) as attempts,
