@@ -128,7 +128,13 @@ const legend = computed(() =>
         <Button
             :variant="polling ? 'primary' : 'secondary'"
             :disabled="!canLive"
-            :title="canLive ? 'Show the newest logs every 5 seconds' : 'Live is off during a text search'"
+            :title="
+                canLive
+                    ? 'Show the newest logs every 5 seconds'
+                    : range.custom
+                      ? 'Live is off on a range chosen on the chart'
+                      : 'Live is off during a text search'
+            "
             @click="polling ? stop() : start()"
         >
             <Radio class="size-4" :class="{ 'animate-pulse': polling }" /> Live

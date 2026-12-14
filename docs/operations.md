@@ -30,6 +30,11 @@ stessa release del codice che smette di usarle. È questo che rende possibile il
    perdendo i dati ricevuti dopo.
 4. Per tornare avanti: `RONDA_IMAGE=…:latest` (o lo sha nuovo) e Redeploy.
 
+Tornando a un'immagine di prima della 4D (assegnazioni, webhook di progetto, mail personali), il codice
+vecchio ignora le colonne nuove: le attività degli utenti ancora nell'outbox non corrispondono a nessun
+trigger delle sue regole e si scartano, le mail personali ancora in coda falliscono ("the channel was
+deleted"), e i webhook di progetto compaiono tra i canali dell'organizzazione finché si torna avanti.
+
 ## Aggiornare il database
 
 L'immagine `timescale/timescaledb-ha` è fissata per tag e digest. Per un aggiornamento di TimescaleDB
@@ -106,6 +111,8 @@ per timestamp troppo vecchi (`too_old`: l'orologio dell'host o una coda offline 
 | Eventi persi (`ronda_ingest_events_dropped_total` > 0) | log di ingest, `dropping batch after retries` | il database è stato irraggiungibile più a lungo dei retry: guarda i log del database in quell'intervallo |
 | `dropping rows the database refused` nei log di ingest | il progetto e l'errore nella stessa riga | il database ha rifiutato le righe di un envelope (un valore fuori misura, un progetto appena cancellato): si perde solo quell'envelope. Ripetuto per lo stesso progetto, guarda cosa manda il suo SDK |
 | Un utente non riesce a fare login: "Too many login attempts" | — | 20 login falliti in un'ora per quella email, da qualunque indirizzo: aspetta l'ora, o cerca chi prova la sua password |
+| Un utente non riceve le mail di assegnazione o di cambio di stato | le consegne con `user_id` (`select status, last_error from alert_deliveries where user_id = <id> order by id desc limit 5`) | le sue preferenze (Account → Notifications), il silenziamento dell'organizzazione, o non è più membro: `last_error` lo dice. Chi fa l'azione non riceve mai la propria |
+| Un webhook di progetto non riceve nulla | Impostazioni del progetto → Notifications, ultime consegne | come per i canali: `last_error`, "Send test notification"; gli eventi scelti decidono cosa riceve, "new issue" sempre |
 | Grafici vuoti o fermi, liste piene | job degli aggregati (sotto) | un refresh che fallisce: il messaggio è in `job_errors` |
 | Nessun alert | Alerts dell'organizzazione e regola del progetto; consegne `failed` | `last_error` della consegna dice perché (URL rifiutato, SMTP, 4xx del webhook); "Send test notification" prova il canale |
 | Monitor sempre `unknown` | worker | senza worker gli stati non si calcolano |

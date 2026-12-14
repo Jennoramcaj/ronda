@@ -21,11 +21,19 @@ vecchi di 24 ore (`store.LateAfter`) si salvano alla ricezione, le righe delle a
 scartano (`too_old`), anche span per span: nessuna riga finisce in un chunk compresso. **Batch:** le
 righe che il database rifiuta (SQLSTATE 22, 23, 54) costano solo il loro envelope, non il batch degli
 altri progetti; un progetto oltre un quarto del buffer aggiunge solo sotto i tre quarti.
+**Persone:** inviti con scadenza scelta e link rigenerabile; assegnazione anche di gruppo
+(`issues.assigned_by`); assegnazioni e cambi di stato manuali scrivono `issue_activity` (con `actor_id` e
+`data`) nella transazione dell'azione, e il tick dell'outbox li manda ai webhook di progetto
+(`alert_channels.project_id`, con una regola legata al canale, "new issue" sempre attivo) e come mail
+personali (`alert_deliveries.user_id`, solo a membri, preferenze in `notification_settings`). **Periodo:**
+`from`/`to` scelti trascinando sui grafici (`telemetry.CustomRange`, arrotondato come i preset).
 
 La 4C ha chiuso la preparazione: documento di architettura riscritto come stato attuale con il registro
 delle decisioni, catena di migrazioni riscritta (schema identico, `docs/notes/migrations-4c.md`) e da qui
 solo additiva, dipendenze aggiornate, review di sicurezza indipendente (`docs/security-review.md`),
-prova generale del deploy. Non anticipare lavoro nuovo senza un prompt di fase.
+prova generale del deploy. La 4D ha aggiunto, prima del deploy, Laravel Go 0.3.0, le funzioni sopra
+sulle persone e sul periodo e la loro review (`docs/security-review.md`, 4D); nessun supporto dedicato a
+React Native (resta l'etichetta della piattaforma). Non anticipare lavoro nuovo senza un prompt di fase.
 
 ## Layout
 
