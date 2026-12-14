@@ -88,9 +88,10 @@ func IssueSeries(ctx context.Context, projectID int64, fingerprints []string, r 
 	return series, nil
 }
 
-// AffectedUsers counts the distinct users of an issue's events in a range: a
-// user is its id, or its email, or its IP address.
+// AffectedUsers counts the distinct users of an issue's events in a range, at
+// most its last MaxRawRange: a user is its id, or its email, or its IP address.
 func AffectedUsers(ctx context.Context, projectID int64, fingerprints []string, r Range) (int64, error) {
+	r = r.raw()
 	return db.SelectOne[int64](ctx, `
 		select count(distinct coalesce("user"->>'id', "user"->>'email', "user"->>'ip_address'))
 		from events where project_id = ? and fingerprint in (?) and ts >= ? and ts < ?`,

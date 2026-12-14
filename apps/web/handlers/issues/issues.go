@@ -3,6 +3,7 @@ package issues
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
+	"go.laravel.com/rate"
 	"go.laravel.com/web"
 
 	"app/actions"
@@ -157,4 +159,23 @@ func EventID(s string) string {
 func canMerge(r *web.Request) bool {
 	_, role := middleware.CurrentOrganization(r)
 	return role.AtLeast(models.Admin)
+}
+
+// changeLimit bounds how often a user changes the status or the assignee of
+// issues: each change may email people and post to webhooks
+// (docs/security-review.md, 4D).
+var changeLimit = rate.PerMinute(30)
+
+// Throttle counts a change of issues by the user: past the limit it is the
+// response to give, back to the page with a message; nil otherwise.
+func Throttle(r *web.Request) *web.Response {
+	_, err := rate.Attempt(r, fmt.Sprintf("issue-changes:%d", models.CurrentUser(r).ID), changeLimit)
+	if _, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+		inertia.Flash(r, "status", "Too many changes to issues: try again in a minute.")
+		return web.Back()
+	}
+	if err != nil {
+		return web.Fail(err)
+	}
+	return nil
 }

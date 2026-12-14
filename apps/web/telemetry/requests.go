@@ -133,7 +133,7 @@ type SlowTransaction struct {
 // RouteTransactions are 20 transactions of a route in the range: the
 // slowest requests, the latest runs of a command.
 func RouteTransactions(ctx context.Context, k Kind, projectID int64, environment, user string, r Range, route Route) ([]SlowTransaction, error) {
-	filter, args := r.within("ts", projectID, environment)
+	filter, args := r.raw().within("ts", projectID, environment)
 	if user != "" {
 		filter += ` and "user"->>'id' = ?`
 		args = append(args, user)
@@ -163,7 +163,7 @@ type RouteIssue struct {
 // range, from events.transaction: the route's name, every method, since an
 // event doesn't always carry one.
 func RouteIssues(ctx context.Context, projectID int64, environment string, r Range, route Route) ([]RouteIssue, error) {
-	filter, args := r.within("ts", projectID, environment)
+	filter, args := r.raw().within("ts", projectID, environment)
 	return db.Select[RouteIssue](ctx, `
 		select i.id as issue_id, i.title, i.level, e.events, e.last_seen
 		from (

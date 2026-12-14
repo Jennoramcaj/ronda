@@ -75,6 +75,9 @@ ALTER TABLE ONLY public.alert_channels
 ALTER TABLE ONLY public.alert_channels
     ADD CONSTRAINT alert_channels_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.alert_channels
+    ADD CONSTRAINT alert_channels_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
 ALTER TABLE ONLY public.alert_channels ALTER COLUMN id SET DEFAULT nextval('public.alert_channels_id_seq'::regclass);
 
 ALTER TABLE ONLY public.alert_deliveries
@@ -86,6 +89,9 @@ ALTER TABLE ONLY public.alert_deliveries
 ALTER TABLE ONLY public.alert_deliveries
     ADD CONSTRAINT alert_deliveries_project_id_foreign FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
+ALTER TABLE ONLY public.alert_deliveries
+    ADD CONSTRAINT alert_deliveries_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
 ALTER TABLE ONLY public.alert_deliveries ALTER COLUMN id SET DEFAULT nextval('public.alert_deliveries_id_seq'::regclass);
 
 ALTER TABLE ONLY public.alert_rule_channel
@@ -96,6 +102,9 @@ ALTER TABLE ONLY public.alert_rule_channel
 
 ALTER TABLE ONLY public.alert_rule_channel
     ADD CONSTRAINT alert_rule_channel_pkey PRIMARY KEY (alert_rule_id, alert_channel_id);
+
+ALTER TABLE ONLY public.alert_rules
+    ADD CONSTRAINT alert_rules_channel_id_fkey FOREIGN KEY (channel_id) REFERENCES public.alert_channels(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.alert_rules
     ADD CONSTRAINT alert_rules_pkey PRIMARY KEY (id);
@@ -151,6 +160,9 @@ ALTER TABLE ONLY public.invitations
 ALTER TABLE ONLY public.invitations ALTER COLUMN id SET DEFAULT nextval('public.invitations_id_seq'::regclass);
 
 ALTER TABLE ONLY public.issue_activity
+    ADD CONSTRAINT issue_activity_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.issue_activity
     ADD CONSTRAINT issue_activity_issue_id_foreign FOREIGN KEY (issue_id) REFERENCES public.issues(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.issue_activity
@@ -183,6 +195,9 @@ ALTER TABLE ONLY public.issue_history
     ADD CONSTRAINT issue_history_user_id_foreign FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.issue_history ALTER COLUMN id SET DEFAULT nextval('public.issue_history_id_seq'::regclass);
+
+ALTER TABLE ONLY public.issues
+    ADD CONSTRAINT issues_assigned_by_foreign FOREIGN KEY (assigned_by) REFERENCES public.users(id) ON DELETE SET NULL;
 
 ALTER TABLE ONLY public.issues
     ADD CONSTRAINT issues_assignee_id_foreign FOREIGN KEY (assignee_id) REFERENCES public.users(id) ON DELETE SET NULL;
@@ -229,6 +244,12 @@ ALTER TABLE ONLY public.monitors
     ADD CONSTRAINT monitors_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.monitors ALTER COLUMN id SET DEFAULT nextval('public.monitors_id_seq'::regclass);
+
+ALTER TABLE ONLY public.notification_settings
+    ADD CONSTRAINT notification_settings_pkey PRIMARY KEY (user_id);
+
+ALTER TABLE ONLY public.notification_settings
+    ADD CONSTRAINT notification_settings_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.organization_user
     ADD CONSTRAINT organization_user_organization_id_foreign FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
@@ -333,6 +354,8 @@ ALTER TABLE public.monitor_activity OWNER TO postgres;
 
 ALTER TABLE public.monitors OWNER TO postgres;
 
+ALTER TABLE public.notification_settings OWNER TO postgres;
+
 ALTER TABLE public.organization_user OWNER TO postgres;
 
 ALTER TABLE public.organizations OWNER TO postgres;
@@ -357,9 +380,13 @@ ALTER TABLE public.users OWNER TO postgres;
 
 CREATE INDEX alert_channels_organization_id_index ON public.alert_channels USING btree (organization_id);
 
+CREATE INDEX alert_channels_project_id_index ON public.alert_channels USING btree (project_id) WHERE (project_id IS NOT NULL);
+
 CREATE INDEX alert_deliveries_channel_id_created_at_index ON public.alert_deliveries USING btree (channel_id, created_at);
 
 CREATE INDEX alert_deliveries_status_next_attempt_at_index ON public.alert_deliveries USING btree (status, next_attempt_at);
+
+CREATE INDEX alert_deliveries_user_id_index ON public.alert_deliveries USING btree (user_id, created_at) WHERE (user_id IS NOT NULL);
 
 CREATE INDEX alert_rules_project_id_index ON public.alert_rules USING btree (project_id);
 
@@ -549,6 +576,7 @@ CREATE TABLE public.alert_channels (
     config text NOT NULL,
     created_at timestamp with time zone,
     updated_at timestamp with time zone,
+    project_id bigint,
     CONSTRAINT alert_channels_type_check CHECK (((type)::text = ANY ((ARRAY['email'::character varying, 'webhook'::character varying])::text[])))
 );
 
@@ -565,6 +593,8 @@ CREATE TABLE public.alert_deliveries (
     sent_at timestamp with time zone,
     created_at timestamp with time zone,
     updated_at timestamp with time zone,
+    user_id bigint,
+    CONSTRAINT alert_deliveries_channel_or_user CHECK (((channel_id IS NULL) OR (user_id IS NULL))),
     CONSTRAINT alert_deliveries_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'sent'::character varying, 'failed'::character varying])::text[])))
 );
 
@@ -581,7 +611,8 @@ CREATE TABLE public.alert_rules (
     created_at timestamp with time zone,
     updated_at timestamp with time zone,
     triggers text[] DEFAULT '{}'::text[] NOT NULL,
-    environments text[] DEFAULT '{}'::text[] NOT NULL
+    environments text[] DEFAULT '{}'::text[] NOT NULL,
+    channel_id bigint
 );
 
 CREATE TABLE public.cache (
@@ -701,7 +732,10 @@ CREATE TABLE public.issue_activity (
     kind character varying(255) NOT NULL,
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     environments text[] DEFAULT '{}'::text[] NOT NULL,
-    CONSTRAINT issue_activity_kind_check CHECK (((kind)::text = ANY ((ARRAY['new'::character varying, 'regressed'::character varying])::text[])))
+    actor_id bigint,
+    data jsonb,
+    CONSTRAINT issue_activity_data_of_users CHECK ((((kind)::text = ANY ((ARRAY['new'::character varying, 'regressed'::character varying])::text[])) OR (data IS NOT NULL))),
+    CONSTRAINT issue_activity_kind_check CHECK (((kind)::text = ANY ((ARRAY['new'::character varying, 'regressed'::character varying, 'assigned'::character varying, 'resolved'::character varying, 'ignored'::character varying, 'reopened'::character varying])::text[])))
 );
 
 CREATE TABLE public.issue_aliases (
@@ -751,6 +785,7 @@ CREATE TABLE public.issues (
     updated_at timestamp with time zone,
     resolved_at timestamp with time zone,
     regressed_at timestamp with time zone,
+    assigned_by bigint,
     CONSTRAINT issues_status_check CHECK (((status)::text = ANY ((ARRAY['unresolved'::character varying, 'resolved'::character varying, 'ignored'::character varying])::text[])))
 );
 
@@ -832,6 +867,13 @@ CREATE TABLE public.monitors (
     evaluated_at timestamp with time zone,
     muted boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE public.notification_settings (
+    user_id bigint NOT NULL,
+    assigned boolean DEFAULT true NOT NULL,
+    status_changed boolean DEFAULT true NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -990,6 +1032,8 @@ CREATE TABLE public.users (
     two_factor_recovery_codes jsonb,
     last_login_at timestamp with time zone
 );
+
+CREATE UNIQUE INDEX alert_rules_channel_id_unique ON public.alert_rules USING btree (channel_id) WHERE (channel_id IS NOT NULL);
 
 CREATE UNIQUE INDEX check_ins_project_id_check_in_id_status_ts_unique ON public.check_ins USING btree (project_id, check_in_id, status, ts);
 

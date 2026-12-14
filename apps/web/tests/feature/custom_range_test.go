@@ -77,7 +77,7 @@ func TestTheIssuePageStaysInTheSelectedRange(t *testing.T) {
 	url := fmt.Sprintf("/orgs/acme/projects/shop/issues/%d", old.IssueID)
 	as := client.ActingAs(&user)
 
-	page := as.Get(url + "?chart=30d&" + rangeQuery(now.Add(-4*24*time.Hour), now.Add(-2*24*time.Hour))).AssertOK().
+	page := as.Get(url+"?chart=30d&"+rangeQuery(now.Add(-4*24*time.Hour), now.Add(-2*24*time.Hour))).AssertOK().
 		AssertProp("event.event_id", old.EventID).
 		AssertProp("neighbors.latest", old.EventID).AssertProp("neighbors.first", old.EventID).
 		AssertProp("chartPeriod", "30d")

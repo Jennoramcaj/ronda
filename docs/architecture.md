@@ -709,7 +709,8 @@ Ogni nuova tabella di telemetria va aggiunta a questo job.
 - **Rate limit** (contano solo i fallimenti): login per email+IP (5 al minuto) e per email su qualunque
   IP (20 l'ora), sfida 2FA per utente+IP (5 al minuto) e per utente su qualunque IP (20 l'ora), reset
   della password e accettazione degli inviti per IP; cambi email 3 l'ora per utente; notifiche di prova
-  5 al minuto per utente; reinvii e rigenerazioni dei link d'invito 10 l'ora per utente. Il limite per utente su qualunque IP impedisce di provare tutti i codici TOTP
+  5 al minuto per utente; inviti 20 l'ora e reinvii e rigenerazioni dei link d'invito 10 l'ora per utente;
+  cambi di stato e di assegnatario delle issue 30 al minuto per utente (ognuno può mandare mail e messaggi). Il limite per utente su qualunque IP impedisce di provare tutti i codici TOTP
   da molti indirizzi; il prezzo è che chi conosce un'email può bloccarne i login per un'ora.
 - **Cambio email:** richiede la password confermata. Un link di verifica va al nuovo indirizzo (token di
   32 byte salvato come sha256 in `email_changes`, scadenza 60 minuti, uso singolo, si apre da loggati come
@@ -756,6 +757,9 @@ quando ci sono; `period` resta, ed è il preset a cui torna "Reset".
   Arrotondare al giorno un intervallo di 20 giorni lo allarga di meno di un giorno, e i totali restano
   una tabella senza parametri; unire orari ai capi e giornalieri in mezzo avrebbe chiesto i limiti dentro
   il nome della sorgente di ogni query. Le query ricevono i limiti come parametri, mai interpolati.
+- Le letture delle righe grezze (transaction e issue di una route, filtro per utente, utenti colpiti di una
+  issue) coprono al più gli ultimi 30 giorni dell'intervallo, il limite che avevano con i preset; i totali
+  restano dagli aggregati sull'intervallo intero.
 - Trascinare su un grafico temporale seleziona un intervallo orizzontale (il `brush` di ECharts in
   modalità `lineX`, sempre attivo): al rilascio la pagina si ricarica con `from`/`to`, con gli altri
   filtri. Il `brush` lascia il grafico com'è mentre si seleziona; `dataZoom` lo zoomerebbe sul client con
@@ -793,7 +797,8 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
   che non è un membro torna a "tutti"). Chi esce dall'organizzazione perde le sue assegnazioni, e le
   issue che aveva assegnato perdono `assigned_by`.
 - **Attività degli utenti nell'outbox:** un'assegnazione e un cambio di stato manuale scrivono, nella
-  stessa transazione dell'azione, una riga di `issue_activity` per issue che cambia davvero: `assigned`
+  stessa transazione dell'azione, una riga di `issue_activity` per issue che cambia davvero (sempre con
+  `data`, che `ronda_ingest` non può scrivere: un vincolo lascia a ingest solo `new` e `regressed`): `assigned`
   (con `actor_id` e in `data` l'assegnatario precedente e il nuovo) o `resolved`, `ignored`, `reopened`
   (con `actor_id` e lo stato precedente). Un'azione che non cambia nulla non scrive niente; una che
   fallisce non lascia attività. Le consegna lo stesso tick `alerts.outbox` (vedi [Alert](#alert)).

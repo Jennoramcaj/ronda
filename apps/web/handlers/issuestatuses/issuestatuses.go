@@ -11,6 +11,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/handlers/issues"
 	"app/handlers/projects"
 	"app/middleware"
 	"app/models"
@@ -42,6 +43,9 @@ func Update(r *web.Request) *web.Response {
 	form, err := r.Validate[Change]()
 	if err != nil {
 		return web.Fail(err)
+	}
+	if res := issues.Throttle(r); res != nil {
+		return res
 	}
 	err = actions.SetIssueStatus(r, &project, form.IDs, form.Status, models.CurrentUser(r).ID)
 	if errors.Is(err, actions.ErrIssueNotInProject) {

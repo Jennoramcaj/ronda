@@ -131,7 +131,8 @@ func (r Range) requests(projectID int64, user string) source {
 		from transactions
 		where project_id = ? and ts >= ? and ts < ? and ` + isRequest + ` and "user"->>'id' = ?
 		group by 1, 2, 3, 4, 5, 6) u`
-	return source{totals: sub, series: sub, args: []any{projectID, r.Start, r.End, user}}
+	raw := r.raw()
+	return source{totals: sub, series: sub, args: []any{projectID, raw.Start, raw.End, user}}
 }
 
 // within filters a table by project, range and environment: on column ts for

@@ -122,9 +122,11 @@ const releaseUrl = (name: string) =>
 const tiles = computed(() => [
     { label: 'Events', value: props.issue.times_seen.toLocaleString('en') },
     {
-        label: props.range.custom
-            ? 'Users, selected range'
-            : `Users, ${props.chartPeriod === '24h' ? 'last 24 hours' : 'last 30 days'}`,
+        label: !props.range.custom
+            ? `Users, ${props.chartPeriod === '24h' ? 'last 24 hours' : 'last 30 days'}`
+            : new Date(props.range.end).getTime() - new Date(props.range.start).getTime() > 30 * 86400000
+              ? 'Users, last 30 days of the range'
+              : 'Users, selected range',
         value: props.affectedUsers === undefined ? '…' : props.affectedUsers.toLocaleString('en'),
     },
     {

@@ -3,12 +3,14 @@ package invitations
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
+	"go.laravel.com/rate"
 	"go.laravel.com/urls"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
@@ -18,6 +20,8 @@ import (
 	"app/middleware"
 	"app/models"
 )
+
+var inviteLimit = rate.PerHour(20)
 
 type InvitationForm struct {
 	Email         string      `json:"email" transform:"lowercase"`
@@ -69,6 +73,15 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if err := auth.Authorize(r, models.ManageMember(org, form.Role)); err != nil {
+		return web.Fail(err)
+	}
+	// Each invitation emails an address the inviter chooses: revoking and
+	// inviting again mustn't get around the limit of the resends
+	// (docs/security-review.md, 4D).
+	if _, err := rate.Attempt(r, fmt.Sprintf("invitations:%d", models.CurrentUser(r).ID), inviteLimit); err != nil {
+		if _, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+			return web.Invalid("email", "Too many invitations: try again later.")
+		}
 		return web.Fail(err)
 	}
 	days := form.ExpiresInDays

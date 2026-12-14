@@ -67,3 +67,22 @@ func TestCustomRange(t *testing.T) {
 		}
 	}
 }
+
+func TestRawReadsCoverAtMostThirtyDays(t *testing.T) {
+	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	long, ok := CustomRange("24h", now.Add(-80*24*time.Hour).Format(time.RFC3339), now.Format(time.RFC3339), now,
+		RangeLimits{Oldest: 395 * 24 * time.Hour, Minutes: 30 * 24 * time.Hour})
+	if !ok {
+		t.Fatal("80 days refused")
+	}
+	if raw := long.raw(); !raw.End.Equal(long.End) || raw.End.Sub(raw.Start) != MaxRawRange {
+		t.Errorf("raw = %v – %v", raw.Start, raw.End)
+	}
+	short := NewRange("24h", now)
+	if short.raw() != short {
+		t.Error("a short range changed")
+	}
+	if src := long.requests(1, "42"); src.args[1] != long.raw().Start {
+		t.Errorf("a user's requests start at %v", src.args[1])
+	}
+}

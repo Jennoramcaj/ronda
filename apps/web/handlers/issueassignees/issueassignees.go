@@ -54,6 +54,9 @@ func Update(r *web.Request) *web.Response {
 	if len(ids) == 0 {
 		return web.Invalid("ids", "Choose the issues to assign.")
 	}
+	if res := issues.Throttle(r); res != nil {
+		return res
+	}
 	err = actions.AssignIssues(r, org, &project, ids, form.AssigneeID, models.CurrentUser(r).ID)
 	switch {
 	case errors.Is(err, actions.ErrNotMember):

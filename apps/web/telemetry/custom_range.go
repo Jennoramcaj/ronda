@@ -79,6 +79,20 @@ func CustomRange(period, from, to string, now time.Time, lim RangeLimits) (Range
 	return r, true
 }
 
+// MaxRawRange is the longest stretch the reads of raw rows cover (a route's
+// transactions and issues, a user's requests, an issue's users): the 30 days
+// of the longest preset. A longer range reads its last 30 days there, its
+// totals still from the aggregates (docs/security-review.md, 4D).
+const MaxRawRange = 30 * 24 * time.Hour
+
+// raw is the range the reads of raw rows cover: at most its last MaxRawRange.
+func (r Range) raw() Range {
+	if r.End.Sub(r.Start) > MaxRawRange {
+		r.Start = r.End.Add(-MaxRawRange)
+	}
+	return r
+}
+
 func earliest(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a

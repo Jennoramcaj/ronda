@@ -176,3 +176,42 @@ Codice: Dockerfile, Compose, `db-setup.sql`, CI, guida.
 | fuzzing di `ParseEvent` e `ParseTransaction` | 15 s ciascuno, dopo le correzioni del parser, senza crash |
 
 Tutti i test di `app/...` e `ronda/...` passano dopo le correzioni.
+
+## 4D: le parti nuove prima del deploy
+
+Inviti con scadenza e link rigenerabile, assegnazione di gruppo, attività degli utenti nell'outbox,
+webhook di progetto, mail personali, periodo personalizzato. Un subagent con un contesto nuovo ha letto
+in sola lettura `git diff v0.1.0..HEAD -- apps/web` con le regole di `CLAUDE.md` e le sezioni "Sicurezza"
+e "Alert", e un elenco di cose da cercare: destinatari delle mail, isolamento dei canali di progetto, rate
+limit dei reinvii, `from`/`to` e i filtri nuovi mai interpolati, neutralizzazione dei messaggi nuovi,
+autorizzazione delle route nuove. Nessuna segnalazione alta o media. Le correzioni sono nel commit di
+questa sezione, ognuna con un test che fallisce sul codice di prima.
+
+| # | Gravità | Segnalazione | Esito |
+|---|---|---|---|
+| L1 | Bassa | Cambi di stato e assegnazioni senza limite: un member può assegnare e togliere in ciclo 100 issue a qualcuno, e ogni tick diventa una mail personale e un messaggio per webhook di progetto; `issue_activity` cresce con le richieste. | **C**. 30 cambi al minuto per utente, tra stato e assegnatario (`issues.Throttle`). Test: `TestIssueChangesAreLimitedPerUser`. |
+| L2 | Bassa | Il limite dei reinvii si aggira revocando e invitando di nuovo lo stesso indirizzo: mail d'invito illimitate. | **C**. Anche gli inviti hanno un limite: 20 l'ora per utente. Test: `TestInvitationsAreLimitedPerUser`. |
+| L3 | Bassa | Un intervallo personalizzato allarga le letture delle righe grezze senza timeout (transaction e issue di una route, filtro per utente, utenti colpiti di una issue) dai 30 giorni del preset più lungo fino alla retention. | **C**. Quelle letture coprono al più gli ultimi 30 giorni dell'intervallo (`Range.raw`, `MaxRawRange`); i totali restano dagli aggregati sull'intervallo intero, e la scheda degli utenti colpiti lo dice. Test: `TestRawReadsCoverAtMostThirtyDays`. |
+| I1 | Info | Con il controllo su `kind` allargato, un ingest compromesso potrebbe scrivere attività `resolved` e far partire mail e messaggi. | **C**. Migrazione additiva `issue_activity_data_of_users`: le attività degli utenti hanno sempre `data`, che `ronda_ingest` non può scrivere. Test: `TestOnlyUsersActivityCarriesData`. |
+| I2 | Info | Nella mail personale, i conteggi ("And N more", il titolo) vengono dall'outbox anche se all'invio la preferenza toglie qualche riga. | **A**. Solo i numeri possono essere vecchi, mai il contenuto, e solo se la preferenza cambia nei secondi tra outbox e invio. |
+| I3 | Info | I destinatari di un cambio di stato sono assegnatario e `assigned_by` al momento dell'outbox, non dell'azione. Nessun limite al numero di webhook di un progetto. | **A**. Sono controllati due volte come membri; i webhook li crea solo chi gestisce gli alert, come i canali di organizzazione. |
+
+Controllato senza esito:
+- **Destinatari:** mai l'attore; solo membri attuali, non silenziati, con la preferenza, su progetti non in
+  cancellazione, all'outbox e all'invio. Un utente cancellato porta via consegne e preferenze.
+- **Canali di progetto:** raggiungibili solo attraverso il loro progetto; esclusi da canali, segreti,
+  prove e regole dell'organizzazione e dal join dell'outbox per gli altri progetti. "New issue" sempre
+  rimesso; URL e segreto mai nelle props dopo la creazione.
+- **Inviti:** ruolo controllato prima di ogni effetto, token sostituito solo su un invito in attesa.
+- **SQL:** `from`/`to` letti con `time.Parse` e legati come parametri; condizioni a testo fisso;
+  assegnatario da whitelist dei membri.
+- **Messaggi:** nomi e titoli passano da `slackEscape`, `discordEscape` e `flat`, o restano dentro
+  stringhe JSON e `html/template`; l'oggetto delle mail ha solo il progetto e il cambiamento.
+- **Route e frontend:** ogni route nuova ha la sua ability ed è nella matrice degli accessi; niente
+  `v-html`, il tooltip dei grafici escapa tutto.
+
+| Strumento (4D) | Esito |
+|---|---|
+| `govulncheck` v1.11.0 (tre moduli) | nessuna vulnerabilità |
+| `npm audit` | 0 vulnerabilità |
+| Trivy su `ronda:local` | binari puliti; gli stessi 4 avvisi Debian dell'immagine distroless di base (`ca-certificates`, `tzdata`) |
