@@ -965,6 +965,62 @@ fase (`fase-2`, `fase-3`) sono stati riuniti in `main` all'inizio della 4A.
 - Retention e compressione configurabili dalla UI.
 - 4C: pubblicazione: README, documentazione, template Coolify.
 
+
+## Debito tecnico delle fasi 1–3
+
+L'elenco chiuso dalla 3B, con la decisione della 4A per ogni voce.
+
+1. **`projects.events_per_minute`**, tenuta per il rollback all'immagine della fase 1. **Risolto in 4A:**
+   senza produzione non c'è un rollback da proteggere; la colonna, il suo `GRANT` e ogni lettura o
+   scrittura spariscono, correggendo le migrazioni esistenti.
+2. **`span_groups` non scade.** **Risolto in 4A:** un tick settimanale del worker cancella i gruppi che non
+   compaiono più negli aggregati degli span né negli `spans` grezzi.
+3. **Righe in ritardo fuori dagli aggregati:** il refresh al minuto copriva 3 ore, ingest accetta righe
+   fino a 24 ore. **Risolto in 4A:** `start_offset` degli aggregati al minuto a 25 ore (orari e
+   giornalieri di conseguenza); il refresh ricalcola solo gli intervalli invalidati.
+4. **Nessuna correzione dell'orologio con `sent_at`.** **Risolto in 4A:** la correzione di Sentry (vedi
+   [Elaborazione nell'ingestion](#elaborazione-nellingestion)), prima delle regole delle 24 ore e della
+   retention.
+5. **Deduplica a 24 ore** degli eventi salvati alla ricezione. **Limite accettato** (vedi Limiti noti).
+6. **Dati scartati visibili solo via SQL.** **Risolto in 4A:** la fonte (`sdk` o `server`) in
+   `client_outcomes` e la pagina "Usage" del progetto.
+7. **Vista utenti e filtro utente sulle righe grezze.** **Limite accettato** (vedi Limiti noti).
+8. **Ricerca testuale nei log senza indice trigram.** **Limite accettato** (vedi Limiti noti); la
+   concorrenza delle ricerche, che era il rischio per il pool, è **risolta in 4A**: al massimo 2 ricerche
+   testuali per utente e 4 per istanza.
+9. **Tentativi di un job prima della finestra di un giorno** mostrati come "not reported". **Risolto in
+   4A** (vedi [Viste della 3B](#viste-della-3b)): "not reported" resta solo per un buco dentro i
+   tentativi letti.
+10. **Il rate limiter azzerava tutti i bucket** sotto un'ondata di chiavi diverse, un modo per aggirare i
+    limiti. **Risolto in 4A:** eviction dei bucket usati meno di recente, con lo stesso tetto di memoria.
+11. **Durata dei check-in al secondo.** **Limite accettato** (vedi Limiti noti).
+12. **Test legati all'età delle fixture:** l'harness rilassava le regole delle 24 ore e della retention.
+    **Risolto in 4A:** le fixture si spostano in blocco al caricamento, così che il loro istante più
+    recente sia "adesso"; le regole di produzione restano attive in tutti i test.
+13. **Retention configurabile dalla UI.** Nella **4B**.
+14. **Check-in orfani di un monitor cancellato.** **Risolto in 4A:** cancellare un monitor mette in coda
+    un job che cancella i suoi `check_ins`.
+15. **Ricerche nei log concorrenti** (punto aperto della review 3B). **Risolto in 4A:** vedi la voce 8.
+
+### Limiti noti
+
+- **Retry di un evento oltre 24 ore.** Un evento salvato alla ricezione (più vecchio di 24 ore, senza
+  timestamp o nel futuro) ha un `ts` nuovo a ogni retry; ingest ne cerca le copie solo nelle ultime 24
+  ore, per non leggere chunk compressi. Un retry arrivato più di 24 ore dopo la prima copia si salva di
+  nuovo e conta due volte nella issue. Gli SDK ritentano in secondi o minuti; un'app mobile che svuota
+  la sua cache dopo più di un giorno è l'unico caso, e un doppio conteggio vale meno di un ingest lento.
+- **Vista utenti sulle righe grezze.** Gli aggregati non hanno l'utente: la vista utenti e il filtro per
+  utente leggono le `transactions` del periodo. Va bene fino a qualche milione di richieste al giorno per
+  progetto; oltre serve un aggregato con l'utente, che costa una dimensione ad alta cardinalità in ogni
+  aggregato delle transaction.
+- **Ricerca testuale nei log senza indice.** Un `ILIKE` legge circa un milione di righe al secondo: un
+  termine raro su 24 ore arriva al `statement_timeout` di 5 s e la pagina chiede di restringere. Un
+  indice trigram su un body scritto a 45.000 righe al secondo costa più di quanto serva finché la ricerca
+  è rara; il timeout, la sola lettura e il limite di ricerche concorrenti proteggono il resto.
+- **Durata dei check-in al secondo.** sentry-laravel 4.31 non manda `duration`: la durata è la differenza
+  tra i `sent_at` dei due check-in, che hanno la risoluzione del secondo. Una durata sotto il secondo si
+  mostra "< 1 s".
+
 ## Sicurezza
 
 L'ingestion è un endpoint pubblico e la chiave DSN non è un segreto: finisce nei bundle JavaScript e
