@@ -198,6 +198,7 @@ type Settings struct {
 	AllowedOrigins        []*string `json:"allowed_origins"`
 	ErrorsPerMinute       int64     `json:"errors_per_minute"`
 	TransactionsPerMinute int64     `json:"transactions_per_minute"`
+	LogsPerMinute         int64     `json:"logs_per_minute"`
 	NPlusOneThreshold     int64     `json:"n_plus_one_threshold"`
 }
 
@@ -207,6 +208,7 @@ func (f *Settings) Rules() validation.Rules {
 		rule.Field(&f.AllowedOrigins, rule.Max(50), rule.Each(rule.Max(255))),
 		rule.Field(&f.ErrorsPerMinute, rule.Required, rule.Between(1, 1_000_000)),
 		rule.Field(&f.TransactionsPerMinute, rule.Required, rule.Between(1, 10_000_000)),
+		rule.Field(&f.LogsPerMinute, rule.Required, rule.Between(1, 10_000_000)),
 		rule.Field(&f.NPlusOneThreshold, rule.Required, rule.Between(2, 100)),
 	)
 }
@@ -243,6 +245,7 @@ func Update(r *web.Request) *web.Response {
 			AllowedOrigins:        origins,
 			ErrorsPerMinute:       form.ErrorsPerMinute,
 			TransactionsPerMinute: form.TransactionsPerMinute,
+			LogsPerMinute:         form.LogsPerMinute,
 			NPlusOneThreshold:     form.NPlusOneThreshold,
 		})
 	})

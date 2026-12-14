@@ -185,17 +185,30 @@ dashboard vede HTTPS (cookie `Secure`, HSTS) e l'IP del dispositivo per i rate l
    La stessa password va in `RONDA_DATABASE_URL`. Riavvia `ingest` e attendi `healthy`.
 2. **Registra subito il primo utente** da `https://<nome-host>.<tailnet>.ts.net/register`: la
    registrazione è aperta finché non esiste un utente, e il primo diventa admin dell'istanza.
-3. Attiva la 2FA dalle impostazioni, crea l'organizzazione e controlla che in **Alerts** ci sia il canale
-   "Owners and admins". Invia una **Send test notification**: deve arrivare la mail.
+3. Dopo la registrazione la dashboard chiede la prima **organizzazione**: creala.
+4. Attiva la **2FA** dal menu dell'account (Two-factor authentication → Set up): chiede la password,
+   poi il codice dell'app; conserva i codici di recupero.
+5. In **Alert channels** c'è il canale "Owners and admins": premi **Send test notification**, deve
+   arrivare la mail.
 
 ## 6. Smoke test
 
 1. Crea un progetto (Laravel) dalla dashboard e copia il DSN, `https://<chiave>@ingest.example.com/<id>`.
    Ingest ricarica le chiavi ogni 30 secondi: aspetta mezzo minuto prima di inviare.
-2. Dalla tua macchina, con la sandbox del repository:
+2. Dalla tua macchina, con la sandbox del repository (Docker; l'app Laravel con MySQL e Postgres, job,
+   comandi, scheduler e log):
 
    ```sh
    SANDBOX_DSN=https://<chiave>@ingest.example.com/<id> tools/sandbox/capture-laravel.sh
+   ```
+
+   Per un frontend, un progetto JavaScript con l'origine `http://127.0.0.1:4173` tra quelle consentite e
+   la sandbox Vue (Playwright; `SANDBOX_LARAVEL_DSN` manda la parte Laravel al progetto Laravel, per una
+   trace distribuita tra i due progetti):
+
+   ```sh
+   cd tools/sandbox && SANDBOX_DSN=https://<chiave-js>@ingest.example.com/<id-js> \
+     SANDBOX_LARAVEL_DSN=https://<chiave>@ingest.example.com/<id> node capture-vue.mjs
    ```
 
 3. Controlla: le issue nella pagina del progetto; la mail di alert (entro 20 secondi, il riepilogo delle
@@ -368,14 +381,25 @@ Gli eventi ricevuti tra il backup e il ripristino sono persi; gli SDK non li rim
 
 ### Prova in locale
 
+La stessa configurazione, su questa macchina, con l'immagine costruita qui (`deploy/compose.local.yml`:
+database come la risorsa di Coolify, Mailpit, dashboard su http://localhost:18080, ingest su
+127.0.0.1:18090; i webhook possono raggiungere un ricevitore locale in http, che la produzione rifiuta).
+Da un database vuoto, gli stessi passi delle sezioni 2 e 5:
+
 ```sh
-cp deploy/local.env.example deploy/local.env   # una volta, poi imposta APP_KEY
-docker compose -p ronda-local -f deploy/compose.yml -f deploy/compose.local.yml \
-  --env-file deploy/local.env up -d --build
+C="docker compose -p ronda-local -f deploy/compose.yml -f deploy/compose.local.yml --env-file deploy/local.env"
+cp deploy/local.env.example deploy/local.env
+$C build                                                    # l'immagine ronda:local
+sed -i '' "s|^APP_KEY=$|APP_KEY=$(docker run --rm ronda:local ronda-web key:generate --show)|" deploy/local.env   # GNU sed: -i senza ''
+$C up -d --wait db mailpit
+$C exec -T db psql -U postgres -d ronda -v ronda_password=local-ronda-password -f - < deploy/db-setup.sql
+$C up -d                                                    # web e worker migrano
+$C exec -T db psql -U postgres -d ronda -c "alter role ronda_ingest login password 'local-ingest-password'"
+$C restart ingest
 deploy/restore-test.sh
 ```
 
-Lo script fa `pg_dump -Fc` del database locale, lo ripristina in `ronda_restored` con i passi 3-5,
+Le password sono quelle di `deploy/local.env.example`, solo locali. Lo script fa `pg_dump -Fc` del database locale, lo ripristina in `ronda_restored` con i passi 3-5,
 confronta conteggi, hypertable, chunk compressi, policy e permessi di `ronda_ingest`, e avvia un ingest
 sul database ripristinato per verificare che scriva.
 
@@ -423,6 +447,13 @@ avvio:
    `Transactions per minute` (default 60.000, sopra il picco di richieste al minuto dell'app) e
    `Logs per minute` (default 120.000). Gli item oltre il limite si scartano e si vedono nella pagina
    **Usage** del progetto, con un avviso. `RONDA_IP_PER_MINUTE` vale solo per le richieste dei browser.
+   `RONDA_MAX_SPAN_GROUPS` (default 20.000) limita i gruppi di span per progetto: una chiave DSN finita in
+   mani sbagliate non può far crescere `span_groups` senza fine. Oltre il tetto gli span nuovi finiscono
+   in "(group limit reached)" e si contano come `span_group_limit` (pagina Usage):
+
+   ```sh
+   docker exec $DB psql -U postgres -d ronda -Atc "select project_id, count(*) from span_groups group by 1 order by 2 desc limit 5"
+   ```
 3. **SDK.**
    - Laravel: `SENTRY_TRACES_SAMPLE_RATE` (per esempio `1.0`, o meno con traffico alto: i conteggi si
      estrapolano); `SENTRY_TRACE_MISSING_ROUTES_ENABLED=true` per avere le 404 senza route tra le
@@ -437,14 +468,6 @@ avvio:
 5. **Orologi.** Ingest corregge l'orologio di un host con il `sent_at` dell'envelope (oltre 55 minuti
    di differenza, come Relay, fino a 30 giorni). Oltre le 24 ore dopo la correzione, gli eventi prendono l'orario di
    ricezione e il resto si scarta come `too_old`, visibile nella pagina Usage.
-
-`RONDA_MAX_SPAN_GROUPS` (default 20.000) limita i gruppi di span per progetto: una chiave DSN finita in
-mani sbagliate non può far crescere `span_groups` senza fine. Oltre il tetto gli span nuovi finiscono in
-"(group limit reached)" e si contano come `span_group_limit` (pagina Usage):
-
-```sh
-docker exec $DB psql -U postgres -d ronda -Atc "select project_id, count(*) from span_groups group by 1 order by 2 desc limit 5"
-```
 
 6. **Retention e spazio**, nell'area admin (`/admin`, menu dell'account; solo per l'admin
    dell'istanza, il primo account registrato). **Retention** imposta i giorni per tipo di dato, per tutta
@@ -467,19 +490,25 @@ docker exec $DB psql -U postgres -d ronda -Atc "select project_id, count(*) from
 - Un log occupa circa 570 byte con gli indici il primo giorno, 135 dopo la compressione: 10 milioni di
   log al giorno sono ~5,4 GB per il giorno corrente e ~1,3 GB per ognuno dei 29 successivi.
 
-**Prova in locale (4A)** su `compose.local.yml`, da un database vuoto: `db-setup.sql`, 26 migrazioni al
-primo colpo, 23 ore di dati di tutte le fasi mandati a ingest nel primo minuto, con il loro orario (un
-backfill), `restore-test.sh` verde senza refresh manuali degli aggregati. Gli aggregati al minuto
-assorbono un backfill a lotti di 3 ore per run: 23 ore arrivate prima del primo refresh sono complete
-dopo 13 run (13 minuti); prima, `restore-test.sh` può vedere conteggi orari diversi tra originale e
-copia, perché la copia ricalcola il watermark.
+**Prova generale (4C)** su `compose.local.yml`, da un database vuoto, seguendo questa guida: setup del
+database, test di persistenza (restart e ricreazione del container), 16 migrazioni al primo avvio, primo
+utente, 2FA, organizzazione, un progetto per piattaforma, le sandbox Laravel (MySQL e Postgres, job,
+comandi, scheduler, log) e Vue (statica, in streaming, distribuita), dati in ogni scheda, una trace tra
+due progetti, alert via mail (issue nuove, monitor `failed` e `missed`) e via webhook firmato,
+`restore-test.sh` verde con 6,4 milioni di span, rideploy della stessa immagine senza migrazioni né
+dati persi, rollback a un'immagine precedente con lo stesso schema (sessioni comprese). Gli aggregati al
+minuto assorbono un backfill a lotti di 3 ore per run: 23 ore arrivate prima del primo refresh sono
+complete dopo 13 run (13 minuti); prima, `restore-test.sh` può vedere conteggi orari diversi tra
+originale e copia, perché la copia ricalcola il watermark.
 
 ## 10. Migrazione da GlitchTip
 
 Ronda riceve gli stessi SDK Sentry: per ogni app basta cambiare il DSN.
 
 1. In Ronda crea un progetto per l'app, con la piattaforma giusta; per un frontend aggiungi le
-   **origini consentite** (es. `https://app.example.com`) nelle impostazioni del progetto.
+   **origini consentite** (es. `https://app.example.com`) nelle impostazioni del progetto. Senza, ingest
+   salva i dati ma non manda gli header CORS: il browser non legge le risposte e l'SDK conta tutto come
+   perso (`network_error` nella pagina Usage).
 2. Nell'app sostituisci il DSN di GlitchTip con quello di Ronda:
    - Laravel: `SENTRY_LARAVEL_DSN` nel `.env`, poi `php artisan config:cache`;
    - JavaScript/Vue: la variabile del DSN del build (es. `VITE_SENTRY_DSN`), poi un nuovo build;

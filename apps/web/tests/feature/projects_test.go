@@ -42,7 +42,7 @@ func TestProjectSettingsValidateOrigins(t *testing.T) {
 	user := member(t, client, &org, models.Member)
 	project(t, client, &org, "Web")
 	settings := func(origins ...string) map[string][]string {
-		f := form("name", "Web", "errors_per_minute", "500", "transactions_per_minute", "90000", "n_plus_one_threshold", "8")
+		f := form("name", "Web", "errors_per_minute", "500", "transactions_per_minute", "90000", "logs_per_minute", "70000", "n_plus_one_threshold", "8")
 		f["allowed_origins[]"] = origins
 		return f
 	}
@@ -61,7 +61,8 @@ func TestProjectSettingsValidateOrigins(t *testing.T) {
 	if origins != "http://127.0.0.1:4173,https://app.example.com" {
 		t.Errorf("allowed_origins = %q", origins)
 	}
-	client.AssertDatabaseHas("projects", db.Values{"slug": "web", "errors_per_minute": 500, "transactions_per_minute": 90000, "n_plus_one_threshold": 8})
+	client.AssertDatabaseHas("projects", db.Values{"slug": "web", "errors_per_minute": 500, "transactions_per_minute": 90000,
+		"logs_per_minute": 70000, "n_plus_one_threshold": 8})
 
 	bad := settings()
 	bad["n_plus_one_threshold"] = []string{"1"}

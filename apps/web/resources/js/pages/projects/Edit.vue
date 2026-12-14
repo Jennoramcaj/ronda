@@ -27,6 +27,7 @@ const props = defineProps<{
         allowed_origins: string[];
         errors_per_minute: number;
         transactions_per_minute: number;
+        logs_per_minute: number;
         n_plus_one_threshold: number;
     };
     keys: Key[];
@@ -83,6 +84,15 @@ function destroy() {
                 required
             />
             <TextField
+                label="Logs per minute"
+                name="logs_per_minute"
+                type="number"
+                :default-value="project.logs_per_minute"
+                hint="The same for structured logs, counted one by one."
+                :error="errors.logs_per_minute"
+                required
+            />
+            <TextField
                 label="N+1 threshold"
                 name="n_plus_one_threshold"
                 type="number"
@@ -95,7 +105,8 @@ function destroy() {
                 <legend class="text-sm font-medium">Allowed origins</legend>
                 <p class="text-sm text-muted-foreground">
                     Browsers may send events only from these origins, like https://app.example.com. Leave empty for
-                    server SDKs.
+                    server SDKs: without them a browser can't read ingest's answers, and its SDK counts what it sent as
+                    lost.
                 </p>
                 <input
                     v-for="(_, i) in origins"

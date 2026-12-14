@@ -40,6 +40,7 @@ type ProjectSettings struct {
 	AllowedOrigins        []string
 	ErrorsPerMinute       int64
 	TransactionsPerMinute int64
+	LogsPerMinute         int64
 	NPlusOneThreshold     int64
 }
 
@@ -51,6 +52,7 @@ func UpdateProjectSettings(ctx context.Context, project *models.Project, setting
 		"allowed_origins":         models.TextArray(slices.Compact(origins)),
 		"errors_per_minute":       settings.ErrorsPerMinute,
 		"transactions_per_minute": settings.TransactionsPerMinute,
+		"logs_per_minute":         settings.LogsPerMinute,
 		"n_plus_one_threshold":    settings.NPlusOneThreshold,
 	})
 }

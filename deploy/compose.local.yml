@@ -24,11 +24,19 @@ services:
     <<: *local
     ports: ["127.0.0.1:18090:8090"]
 
+  # Local only: alert webhooks may reach a receiver on this machine (host.docker.internal, plain
+  # http), which production refuses.
   web:
     <<: *local
+    environment:
+      RONDA_WEBHOOK_ALLOW_PRIVATE: "true"
+      RONDA_WEBHOOK_ALLOW_HTTP: "true"
 
   worker:
     <<: *local
+    environment:
+      RONDA_WEBHOOK_ALLOW_PRIVATE: "true"
+      RONDA_WEBHOOK_ALLOW_HTTP: "true"
 
   db:
     image: timescale/timescaledb-ha:pg17.12-ts2.32.3-r638.1@sha256:92e315f96bfcaa0cf2a9d59040c92529fb7960d457a6485b6e9df7b45a72de14

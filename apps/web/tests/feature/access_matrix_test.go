@@ -133,7 +133,7 @@ func routes(w world) []route {
 	owners := func(method, path string, f url.Values) route {
 		return route{method, path, f, toLogin, notFound, forbidden, forbidden, ok}
 	}
-	settings := form("name", "Shop", "errors_per_minute", "100", "transactions_per_minute", "1000", "n_plus_one_threshold", "5")
+	settings := form("name", "Shop", "errors_per_minute", "100", "transactions_per_minute", "1000", "logs_per_minute", "1000", "n_plus_one_threshold", "5")
 	retention := form("spans", "1", "events", "7", "transactions", "7", "logs", "7", "check_ins", "7", "minute", "7", "hour", "30", "day", "90")
 	return []route{
 		{"GET", "/", nil, toLogin, ok, ok, ok, ok},
@@ -264,7 +264,7 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 
 	for _, r := range []route{
 		{method: "GET", path: "/orgs/beta/projects/shop"},
-		{method: "PUT", path: "/orgs/beta/projects/shop", form: form("name", "Mine", "errors_per_minute", "1", "transactions_per_minute", "1", "n_plus_one_threshold", "5")},
+		{method: "PUT", path: "/orgs/beta/projects/shop", form: form("name", "Mine", "errors_per_minute", "1", "transactions_per_minute", "1", "logs_per_minute", "1", "n_plus_one_threshold", "5")},
 		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/projects/api/keys/%d", w.key.ID)},
 		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/members/%d", w.victim.ID)},
 		{method: "PUT", path: fmt.Sprintf("/orgs/beta/members/%d", w.victim.ID), form: form("role", "owner")},

@@ -80,6 +80,7 @@ func (p *CreateProject) Run(ctx context.Context, c *console.Console) error {
 			AllowedOrigins:        append(slices.Clone(project.AllowedOrigins), origins...),
 			ErrorsPerMinute:       project.ErrorsPerMinute,
 			TransactionsPerMinute: project.TransactionsPerMinute,
+			LogsPerMinute:         project.LogsPerMinute,
 			NPlusOneThreshold:     project.NPlusOneThreshold,
 		}
 		if err := actions.UpdateProjectSettings(ctx, &project, settings); err != nil {
