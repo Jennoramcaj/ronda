@@ -14,6 +14,10 @@ var UsagePeriods = map[string]struct{ Period, Bucket time.Duration }{
 	"30d": {30 * 24 * time.Hour, 24 * time.Hour},
 }
 
+// UsageRetention is how long client_outcomes keeps its rows, and so how far
+// back the usage page goes.
+const UsageRetention = 30 * 24 * time.Hour
+
 // UsageRange is a usage period ending now, starting at a bucket boundary.
 func UsageRange(period string, now time.Time) Range {
 	p, ok := UsagePeriods[period]

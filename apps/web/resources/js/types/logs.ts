@@ -23,6 +23,8 @@ export interface LogFilters {
     value: string;
     before_ts: string;
     before_id: string;
+    from: string;
+    to: string;
 }
 
 export interface LogBucket {

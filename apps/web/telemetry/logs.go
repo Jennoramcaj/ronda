@@ -49,6 +49,8 @@ type LogFilter struct {
 	Value       string `json:"value"`
 	BeforeTS    string `json:"before_ts"`
 	BeforeID    string `json:"before_id"`
+	From        string `json:"from"` // a custom range, RFC 3339 (CustomRange)
+	To          string `json:"to"`
 }
 
 // Normalize keeps the whitelisted values, and drops what is too long or not
@@ -69,6 +71,9 @@ func (f LogFilter) Normalize() LogFilter {
 	}
 	if len(f.Query) > 200 {
 		f.Query = ""
+	}
+	if len(f.From) > 40 || len(f.To) > 40 {
+		f.From, f.To = "", ""
 	}
 	if f.Trace = strings.ReplaceAll(strings.ToLower(f.Trace), "-", ""); !isHex(f.Trace, 32) {
 		f.Trace = ""

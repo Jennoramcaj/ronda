@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Head, Link, usePage } from '@inertiajs/vue3';
+import { Head, usePage } from '@inertiajs/vue3';
 import { TriangleAlert } from '@lucide/vue';
 import { computed } from 'vue';
 
@@ -8,6 +8,7 @@ import BackLink from '@/components/BackLink.vue';
 import ChartPanel from '@/components/ChartPanel.vue';
 import DataTable from '@/components/DataTable.vue';
 import PageHeader from '@/components/PageHeader.vue';
+import PeriodSelect from '@/components/PeriodSelect.vue';
 import { count, percent, type Range } from '@/types/performance';
 
 interface UsageDrop {
@@ -60,29 +61,14 @@ const warningText = (w: UsageDrop) =>
 const times = computed(() => props.usage.series.map((p) => p.t));
 const total = (pick: (p: { accepted: number; dropped: number }) => number) =>
     props.usage.series.reduce((s, p) => s + pick(p), 0);
-const periods = ['24h', '7d', '30d'];
+const periods = [{ value: '24h' }, { value: '7d' }, { value: '30d' }];
 </script>
 
 <template>
     <Head :title="`Usage · ${project.name}`" />
     <PageHeader title="Usage" description="What this project's SDKs sent: stored, and dropped by the SDKs or by Ronda.">
         <template #above><BackLink :href="`${base}/settings`" label="Settings" /></template>
-        <div role="group" aria-label="Period" class="flex h-9 items-center gap-0.5 rounded-md border bg-card p-0.5">
-            <Link
-                v-for="p in periods"
-                :key="p"
-                :href="`${base}/settings/usage?period=${p}`"
-                preserve-scroll
-                :aria-current="p === range.period ? 'true' : undefined"
-                class="flex h-full items-center rounded px-2.5 font-mono text-xs uppercase transition-colors"
-                :class="
-                    p === range.period
-                        ? 'bg-primary font-semibold text-primary-foreground'
-                        : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-                "
-                >{{ p }}</Link
-            >
-        </div>
+        <PeriodSelect :periods="periods" :range="range" />
     </PageHeader>
 
     <p

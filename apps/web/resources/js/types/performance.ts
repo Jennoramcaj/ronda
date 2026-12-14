@@ -8,6 +8,8 @@ export interface PerformanceFilters {
     sort: string;
     user: string;
     query: string;
+    from?: string;
+    to?: string;
 }
 
 export interface Range {
@@ -15,6 +17,8 @@ export interface Range {
     start: string;
     end: string;
     step: number;
+    /** Chosen by dragging on a chart (from and to), rather than a preset. */
+    custom?: boolean;
 }
 
 export interface Tabs {
@@ -249,14 +253,20 @@ export const periods = [
     { value: '30d', label: 'Last 30 days' },
 ];
 
-/** A path with the shared environment, period and user, plus extra query values. */
+/** A path with the shared environment, period (or custom range) and user, plus extra query values. */
 export function withFilters(
     path: string,
-    filters: Pick<PerformanceFilters, 'environment' | 'period'> & { user?: string },
+    filters: Pick<PerformanceFilters, 'environment' | 'period' | 'from' | 'to'> & { user?: string },
     extra: Record<string, string> = {},
 ): string {
     const query = new URLSearchParams();
-    const shared = { environment: filters.environment, period: filters.period, user: filters.user ?? '' };
+    const shared = {
+        environment: filters.environment,
+        period: filters.period,
+        user: filters.user ?? '',
+        from: filters.from ?? '',
+        to: filters.to ?? '',
+    };
     for (const [k, v] of Object.entries({ ...shared, ...extra })) {
         if (v) {
             query.set(k, v);

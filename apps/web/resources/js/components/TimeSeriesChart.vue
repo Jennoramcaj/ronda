@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import '@/lib/echarts';
 import type { EChartsCoreOption } from 'echarts/core';
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import VChart from 'vue-echarts';
 
+import { selectRange } from '@/composables/useRange';
 import { isDark } from '@/composables/useTheme';
 import { cssColor } from '@/lib/colors';
 import { count, duration } from '@/types/performance';
@@ -31,9 +32,40 @@ const props = withDefaults(
         total?: boolean;
         /** Panels show their own legend, with totals. */
         hideLegend?: boolean;
+        /** Dragging across the chart shows that range (from and to in the query string). */
+        selectable?: boolean;
     }>(),
-    { height: 'h-64' },
+    { height: 'h-64', selectable: true },
 );
+
+// Selecting by dragging: ECharts' brush, horizontal only and always on. It leaves the chart as it is
+// while selecting (dataZoom would zoom it in the browser, with the buckets of the old range); on
+// release the page reloads with the range, and the server picks the sources and buckets for it.
+const chart = ref<InstanceType<typeof VChart>>();
+const brushOn = ref(false);
+function enableBrush() {
+    if (props.selectable && !brushOn.value) {
+        chart.value?.dispatchAction({
+            type: 'takeGlobalCursor',
+            key: 'brush',
+            brushOption: { brushType: 'lineX', brushMode: 'single' },
+        });
+        brushOn.value = true;
+    }
+}
+function onBrushEnd(params: unknown) {
+    const range = (params as { areas?: { coordRange?: number[] }[] }).areas?.[0]?.coordRange;
+    if (!range || !props.times.length) {
+        return;
+    }
+    const first = Math.max(0, Math.min(...range));
+    const last = Math.min(props.times.length - 1, Math.max(...range));
+    chart.value?.dispatchAction({ type: 'brush', areas: [] });
+    const from = new Date(props.times[first]);
+    // The last bucket of a chart ends after now: the range ends now at the latest.
+    const to = new Date(Math.min(new Date(props.times[last]).getTime() + props.step * 1000, Date.now()));
+    selectRange(from, to);
+}
 const showLegend = computed(() => !props.hideLegend && props.series.length > 1);
 
 const format = (v: number) => (props.unit === 'ms' ? duration(v) : count(v));
@@ -107,6 +139,16 @@ const option = computed<EChartsCoreOption>(() => {
     return {
         animation: false,
         textStyle: { fontFamily: 'inherit' },
+        brush: props.selectable
+            ? {
+                  xAxisIndex: 0,
+                  brushType: 'lineX',
+                  brushMode: 'single',
+                  transformable: false,
+                  brushStyle: { color: cssColor('var(--primary)'), opacity: 0.15, borderWidth: 0 },
+                  outOfBrush: { colorAlpha: 1 },
+              }
+            : undefined,
         grid: { left: 4, right: 4, top: showLegend.value ? 32 : 8, bottom: 0, containLabel: true },
         legend: showLegend.value
             ? { top: 0, left: 0, icon: 'roundRect', itemWidth: 10, itemHeight: 10, textStyle: { color: text } }
@@ -169,13 +211,22 @@ const option = computed<EChartsCoreOption>(() => {
         }),
     };
 });
+// A new option resets the chart's cursor: take the brush again after it draws.
+watch(option, () => (brushOn.value = false));
 </script>
 
 <template>
     <!-- vue-echarts sizes the chart at 100% with unlayered CSS, which wins over Tailwind utilities: the wrapper sets the size. -->
-    <div class="w-full" :class="height">
+    <div
+        class="w-full"
+        :class="[height, { 'cursor-crosshair': selectable }]"
+        :title="selectable ? 'Drag across the chart to show that range' : undefined"
+    >
         <VChart
+            ref="chart"
             :option="option"
+            @finished="enableBrush"
+            @brush-end="onBrushEnd"
             :init-options="{ renderer: 'svg' }"
             autoresize
             class="h-full w-full"

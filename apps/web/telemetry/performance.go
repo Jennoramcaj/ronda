@@ -13,10 +13,15 @@ import (
 // its charts (docs/architecture.md, "Viste di performance"). It is the only
 // place that chooses which aggregates a query reads.
 type Range struct {
-	Period string    `json:"period"`
+	Period string    `json:"period"` // the preset, or the one "Reset" goes back to
 	Start  time.Time `json:"start"`
 	End    time.Time `json:"end"`
 	Step   int64     `json:"step"` // chart bucket, in seconds
+	// Custom is a range chosen with from and to rather than a preset.
+	Custom bool `json:"custom"`
+	// noMinutes is a range that starts before the per-minute aggregates keep
+	// data: it reads the hourly ones.
+	noMinutes bool
 }
 
 // Bucket is the duration of a chart bucket.
@@ -77,7 +82,7 @@ func (r Range) Buckets() int {
 // below.
 func (r Range) totals(family string) string {
 	switch span := r.End.Sub(r.Start); {
-	case span <= minuteLimit:
+	case span <= minuteLimit && !r.noMinutes:
 		return "aggregates." + family + "_1m"
 	case span <= hourLimit:
 		return "aggregates." + family + "_1h"
@@ -88,7 +93,7 @@ func (r Range) totals(family string) string {
 // series is the aggregate a chart reads: buckets shorter than an hour come
 // from the per-minute aggregates, the others from the hourly ones.
 func (r Range) series(family string) string {
-	if r.Bucket() < time.Hour || r.End.Sub(r.Start) <= minuteLimit {
+	if (r.Bucket() < time.Hour || r.End.Sub(r.Start) <= minuteLimit) && !r.noMinutes {
 		return "aggregates." + family + "_1m"
 	}
 	return "aggregates." + family + "_1h"
@@ -177,6 +182,8 @@ type PerformanceFilter struct {
 	Sort        string `json:"sort"`
 	User        string `json:"user"`  // a user's id: only the requests views read it
 	Query       string `json:"query"` // text searched in the names of a list
+	From        string `json:"from"`  // a custom range, RFC 3339 (CustomRange)
+	To          string `json:"to"`
 }
 
 func (f PerformanceFilter) Normalize() PerformanceFilter {
@@ -194,6 +201,9 @@ func (f PerformanceFilter) Normalize() PerformanceFilter {
 	}
 	if len(f.Query) > 200 {
 		f.Query = ""
+	}
+	if len(f.From) > 40 || len(f.To) > 40 {
+		f.From, f.To = "", ""
 	}
 	return f
 }

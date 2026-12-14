@@ -136,19 +136,19 @@ func TestIssueSeriesAndEvents(t *testing.T) {
 		t.Errorf("sparkline of the newest issue: %+v", s)
 	}
 
-	month, err := telemetry.IssueSeries(ctx, p.ID, []string{a.Fingerprint}, "30d", now)
+	month, err := telemetry.IssueSeries(ctx, p.ID, []string{a.Fingerprint}, telemetry.IssueRange("30d", now))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(month) != 30 || sum(month) != 3 {
 		t.Errorf("30 days: %d buckets, %d events", len(month), sum(month))
 	}
-	users, err := telemetry.AffectedUsers(ctx, p.ID, []string{a.Fingerprint}, now.Add(-30*24*time.Hour))
+	users, err := telemetry.AffectedUsers(ctx, p.ID, []string{a.Fingerprint}, telemetry.IssueRange("30d", now))
 	if err != nil || users != 1 {
 		t.Errorf("affected users: %d, %v", users, err)
 	}
 
-	latest, err := telemetry.LatestEvent(ctx, p.ID, []string{a.Fingerprint})
+	latest, err := telemetry.LatestEvent(ctx, p.ID, []string{a.Fingerprint}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestIssueSeriesAndEvents(t *testing.T) {
 	if latest.EventID != newer {
 		t.Errorf("latest: %s, want %s", latest.EventID, newer)
 	}
-	n, err := telemetry.EventNeighbors(ctx, p.ID, []string{a.Fingerprint}, latest)
+	n, err := telemetry.EventNeighbors(ctx, p.ID, []string{a.Fingerprint}, latest, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

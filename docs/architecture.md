@@ -741,16 +741,21 @@ bucket (inizio – fine) e il valore di ogni serie. Environment e periodo (1h, 6
 
 **Periodo personalizzato.** `from` e `to` (ISO 8601, UTC) nella query string prendono il posto del preset
 quando ci sono; `period` resta, ed è il preset a cui torna "Reset".
-- Durata minima 5 minuti; `to` non oltre adesso; `from` non più vecchio della retention del dato che la
-  vista mostra (gli aggregati orari per le viste di performance, job, comandi e release; gli eventi per le
-  issue; i log per Logs; i 30 giorni di `client_outcomes` per Usage). Un valore non valido, o fuori da
-  questi limiti, fa tornare al preset senza errore, come ogni filtro fuori whitelist.
-- `Range` resta l'unico che sceglie le sorgenti, ora in base alla durata e all'età: fino a 6 ore gli
-  aggregati al minuto, se `from` è dentro la loro retention, con i limiti arrotondati al minuto; oltre, i
-  limiti si arrotondano all'ora e i totali leggono gli orari, più i giornalieri per i giorni interi di un
-  intervallo oltre le 24 ore (le ore ai due capi dagli orari). Il bucket dei grafici segue la durata come
-  per i preset (1 minuto fino a un'ora, poi 5 e 15 minuti, 1 ora fino a 7 giorni, 6 ore oltre), mai sotto
-  la sorgente scelta. Le query ricevono i limiti come parametri, mai interpolati.
+- Durata minima 5 minuti; `to` non oltre adesso (una selezione che arriva al bordo destro del grafico,
+  il cui ultimo bucket finisce dopo adesso, finisce adesso; oltre un'ora nel futuro non è valida); `from`
+  non più vecchio della retention del dato che la vista mostra (gli aggregati orari per le viste di
+  performance, job, comandi e release; gli eventi per le issue; i log e i conteggi al minuto per Logs; i
+  30 giorni di `client_outcomes` per Usage). Un valore non valido, o fuori da questi limiti, fa tornare al
+  preset senza errore, come ogni filtro fuori whitelist.
+- `Range` resta l'unico che sceglie le sorgenti, con la regola dei preset: i limiti si arrotondano verso
+  l'esterno al minuto fino a 6 ore (totali dagli aggregati al minuto), all'ora fino a un giorno (totali
+  dagli orari), al giorno oltre (totali dai giornalieri, grafici dagli orari), così i totali leggono
+  bucket interi. Un intervallo che comincia prima della retention degli aggregati al minuto legge gli
+  orari e si arrotonda almeno all'ora. Il bucket dei grafici segue la durata (1 minuto fino a un'ora, poi
+  5 e 15 minuti, 1 ora fino a 7 giorni, 6 ore fino a 30, un giorno oltre), mai sotto la sorgente scelta.
+  Arrotondare al giorno un intervallo di 20 giorni lo allarga di meno di un giorno, e i totali restano
+  una tabella senza parametri; unire orari ai capi e giornalieri in mezzo avrebbe chiesto i limiti dentro
+  il nome della sorgente di ogni query. Le query ricevono i limiti come parametri, mai interpolati.
 - Trascinare su un grafico temporale seleziona un intervallo orizzontale (il `brush` di ECharts in
   modalità `lineX`, sempre attivo): al rilascio la pagina si ricarica con `from`/`to`, con gli altri
   filtri. Il `brush` lascia il grafico com'è mentre si seleziona; `dataZoom` lo zoomerebbe sul client con
@@ -1433,5 +1438,5 @@ percorso critico (ingestion) è Go puro.
 | Attività degli utenti (assegnazione, stato) nell'outbox, nella transazione dell'azione | 4D |
 | Webhook di progetto con una regola legata al canale; "new issue" sempre attivo | 4D |
 | Mail personali come consegne a un utente, non come canale; preferenze per tipo | 4D |
-| Periodo personalizzato `from`/`to`, scelto trascinando (`brush`); `Range` sceglie per durata ed età | 4D |
+| Periodo personalizzato `from`/`to`, scelto trascinando (`brush`), arrotondato come i preset; `Range` sceglie per durata ed età | 4D |
 | Nessun supporto dedicato a React Native: via la sandbox Expo, resta l'etichetta | 4D |

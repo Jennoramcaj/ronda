@@ -7,6 +7,7 @@ import Button from '@/components/Button.vue';
 import ChartPanel from '@/components/ChartPanel.vue';
 import LogList from '@/components/LogList.vue';
 import PageHeader from '@/components/PageHeader.vue';
+import PeriodSelect from '@/components/PeriodSelect.vue';
 import SelectField from '@/components/SelectField.vue';
 import { Input } from '@/components/ui/input';
 import { count, type Range } from '@/types/performance';
@@ -42,6 +43,8 @@ function search(change: Partial<LogFilters> = {}) {
     const next: Record<string, string> = {
         environment: props.filters.environment,
         period: props.filters.period,
+        from: props.filters.from,
+        to: props.filters.to,
         level: props.filters.level,
         ...form,
         ...change,
@@ -77,8 +80,9 @@ function loadOlder() {
     });
 }
 
-// Live: the newest page every 5 seconds, only without a text search, which can read the whole period.
-const canLive = computed(() => !props.filters.query);
+// Live: the newest page every 5 seconds, only without a text search, which can read the whole period,
+// and only on a preset: a range chosen on the chart doesn't move.
+const canLive = computed(() => !props.filters.query && !props.range.custom);
 const { start, stop, polling } = usePoll(
     5000,
     { only: ['logs', 'older', 'histogram', 'timedOut'], reset: ['logs'] },
@@ -120,23 +124,7 @@ const legend = computed(() =>
             :options="environmentOptions"
             @update:model-value="search({ environment: $event ?? '' })"
         />
-        <div role="group" aria-label="Period" class="flex h-9 items-center gap-0.5 rounded-md border bg-card p-0.5">
-            <button
-                v-for="p in periods"
-                :key="p"
-                type="button"
-                :aria-pressed="p === filters.period"
-                class="h-full rounded px-2.5 font-mono text-xs uppercase transition-colors"
-                :class="
-                    p === filters.period
-                        ? 'bg-primary font-semibold text-primary-foreground'
-                        : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-                "
-                @click="search({ period: p })"
-            >
-                {{ p }}
-            </button>
-        </div>
+        <PeriodSelect :periods="periods.map((p) => ({ value: p }))" :range="range" />
         <Button
             :variant="polling ? 'primary' : 'secondary'"
             :disabled="!canLive"

@@ -1,10 +1,13 @@
 package projects
 
 import (
+	"time"
+
 	"go.laravel.com/date"
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/middleware"
 	"app/models"
 	"app/telemetry"
@@ -38,7 +41,16 @@ func LoadView(r *web.Request) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
+	lim, err := AggregateLimits(r)
+	if err != nil {
+		return View{}, err
+	}
 	rng := telemetry.NewRange(filter.Period, now)
+	if custom, ok := telemetry.CustomRange(filter.Period, filter.From, filter.To, now, lim); ok {
+		rng = custom
+	} else {
+		filter.From, filter.To = "", ""
+	}
 	return View{Project: project, Filter: filter, Range: rng, Props: inertia.Props{
 		"project":      project,
 		"filters":      filter,
@@ -46,3 +58,13 @@ func LoadView(r *web.Request) (View, error) {
 		"environments": environments,
 	}}, nil
 }
+
+// AggregateLimits bound the custom ranges of the views that read the
+// aggregates: the hourly ones' retention, and the per-minute ones'.
+func AggregateLimits(r *web.Request) (telemetry.RangeLimits, error) {
+	ret, err := actions.CurrentRetention(r)
+	return telemetry.RangeLimits{Oldest: Days(ret.Hour), Minutes: Days(ret.Minute)}, err
+}
+
+// Days is a retention in days as a duration.
+func Days(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }

@@ -8,6 +8,7 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/handlers/projects"
 	"app/middleware"
 	"app/models"
@@ -32,6 +33,18 @@ func Index(r *web.Request) *web.Response {
 	filter = filter.Normalize()
 	now := date.Now(r)
 	rng := telemetry.NewRange(filter.Period, now)
+	ret, err := actions.CurrentRetention(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	// The histogram reads the per-minute log counts: a range goes back as far
+	// as both they and the logs do.
+	lim := telemetry.RangeLimits{Oldest: projects.Days(min(ret.Logs, ret.Minute)), Minutes: projects.Days(ret.Minute)}
+	if custom, ok := telemetry.CustomRange(filter.Period, filter.From, filter.To, now, lim); ok {
+		rng = custom
+	} else {
+		filter.From, filter.To = "", ""
+	}
 	environments, err := telemetry.LogEnvironments(r, project.ID, now)
 	if err != nil {
 		return web.Fail(err)

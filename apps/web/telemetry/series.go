@@ -57,15 +57,20 @@ var ChartPeriods = map[string]struct {
 	"30d": {24 * time.Hour, 30},
 }
 
-// IssueSeries counts an issue's events per bucket over a chart period, from
-// the issue_counts aggregates.
-func IssueSeries(ctx context.Context, projectID int64, fingerprints []string, period string, now time.Time) ([]Point, error) {
+// IssueRange is the range of an issue's chart period ending now: 24 hourly
+// or 30 daily buckets, the last one partial. An unknown period is 24h.
+func IssueRange(period string, now time.Time) Range {
 	p, ok := ChartPeriods[period]
 	if !ok {
 		period, p = "24h", ChartPeriods["24h"]
 	}
 	start := now.UTC().Truncate(p.Step).Add(-time.Duration(p.Count-1) * p.Step)
-	r := SeriesRange(period, start, now, p.Step)
+	return SeriesRange(period, start, now, p.Step)
+}
+
+// IssueSeries counts an issue's events per bucket over a range, from the
+// issue_counts aggregates.
+func IssueSeries(ctx context.Context, projectID int64, fingerprints []string, r Range) ([]Point, error) {
 	filter, args := r.within("bucket", projectID, "")
 	bucket, bargs := r.bucketOf("bucket")
 	rows, err := db.Select[Point](ctx, `
@@ -76,19 +81,20 @@ func IssueSeries(ctx context.Context, projectID int64, fingerprints []string, pe
 	if err != nil {
 		return nil, err
 	}
-	series := buckets(start, p.Step, p.Count)
-	for _, r := range rows {
-		add(series, start, p.Step, r.T, r.N)
+	series := buckets(r.Start, r.Bucket(), r.Buckets())
+	for _, p := range rows {
+		add(series, r.Start, r.Bucket(), p.T, p.N)
 	}
 	return series, nil
 }
 
-// AffectedUsers counts the distinct users of an issue's events since a time:
-// a user is its id, or its email, or its IP address.
-func AffectedUsers(ctx context.Context, projectID int64, fingerprints []string, since time.Time) (int64, error) {
+// AffectedUsers counts the distinct users of an issue's events in a range: a
+// user is its id, or its email, or its IP address.
+func AffectedUsers(ctx context.Context, projectID int64, fingerprints []string, r Range) (int64, error) {
 	return db.SelectOne[int64](ctx, `
 		select count(distinct coalesce("user"->>'id', "user"->>'email', "user"->>'ip_address'))
-		from events where project_id = ? and fingerprint in (?) and ts >= ?`, projectID, db.In(fingerprints), since)
+		from events where project_id = ? and fingerprint in (?) and ts >= ? and ts < ?`,
+		projectID, db.In(fingerprints), r.Start, r.End)
 }
 
 func buckets(start time.Time, step time.Duration, n int) []Point {

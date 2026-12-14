@@ -21,7 +21,13 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	now := date.Now(r)
-	rng := telemetry.UsageRange(r.URL.Query().Get("period"), now)
+	q := r.URL.Query()
+	rng := telemetry.UsageRange(q.Get("period"), now)
+	// client_outcomes keeps 30 days; usage reads hours at least.
+	if custom, ok := telemetry.CustomRange(rng.Period, q.Get("from"), q.Get("to"), now,
+		telemetry.RangeLimits{Oldest: telemetry.UsageRetention}); ok {
+		rng = custom
+	}
 	usage, err := telemetry.ProjectUsage(r, project.ID, rng)
 	if err != nil {
 		return web.Fail(err)

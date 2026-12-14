@@ -10,12 +10,14 @@ import Card from '@/components/Card.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import LogList from '@/components/LogList.vue';
 import PayloadDetails from '@/components/PayloadDetails.vue';
+import PeriodSelect from '@/components/PeriodSelect.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
 import SelectField from '@/components/SelectField.vue';
 import StackTrace from '@/components/StackTrace.vue';
 import StatTiles from '@/components/StatTiles.vue';
 import { absolute, ago } from '@/lib/time';
 import type { LogRow } from '@/types/logs';
+import type { Range } from '@/types/performance';
 import {
     environmentLabel,
     type EventView,
@@ -27,7 +29,7 @@ import {
 } from '@/types/issues';
 
 // ECharts is large: it loads with the deferred chart, after the page.
-const IssueChart = defineAsyncComponent(() => import('@/components/IssueChart.vue'));
+const TimeSeriesChart = defineAsyncComponent(() => import('@/components/TimeSeriesChart.vue'));
 
 const props = defineProps<{
     project: { name: string; slug: string };
@@ -41,6 +43,7 @@ const props = defineProps<{
     history: HistoryEntry[];
     merged: { fingerprint_parts: string[]; title: string; merged_at: string }[];
     chartPeriod: '24h' | '30d';
+    range: Range;
     chart?: Point[];
     affectedUsers?: number;
 }>();
@@ -67,13 +70,26 @@ function assign() {
     );
 }
 
-function showChart(period: '24h' | '30d') {
-    router.reload({ only: ['chart', 'affectedUsers', 'chartPeriod'], data: { chart: period } });
-}
+// The events of a range chosen on the chart: navigating between them keeps the range.
+const rangeQuery = computed(() => {
+    const q = new URL(page.url, 'http://localhost').searchParams;
+    const kept = new URLSearchParams();
+    for (const key of ['chart', 'from', 'to']) {
+        const v = q.get(key);
+        if (v) kept.set(key, v);
+    }
+    const s = kept.toString();
+    return s ? `?${s}` : '';
+});
 
 function eventUrl(id: string) {
-    return `${issueUrl.value}/events/${id}`;
+    return `${issueUrl.value}/events/${id}${rangeQuery.value}`;
 }
+
+const chartPeriods = [
+    { value: '24h', label: 'Last 24 hours' },
+    { value: '30d', label: 'Last 30 days' },
+];
 const navigation = computed(() => {
     const n = props.neighbors;
     const current = props.event?.event_id;
@@ -106,7 +122,9 @@ const releaseUrl = (name: string) =>
 const tiles = computed(() => [
     { label: 'Events', value: props.issue.times_seen.toLocaleString('en') },
     {
-        label: `Users, ${props.chartPeriod === '24h' ? 'last 24 hours' : 'last 30 days'}`,
+        label: props.range.custom
+            ? 'Users, selected range'
+            : `Users, ${props.chartPeriod === '24h' ? 'last 24 hours' : 'last 30 days'}`,
         value: props.affectedUsers === undefined ? '…' : props.affectedUsers.toLocaleString('en'),
     },
     {
@@ -201,26 +219,18 @@ const timeline = computed(() => {
 
     <Card title="Events over time" flush>
         <template #actions>
-            <div class="inline-flex rounded-md border p-0.5" role="group" aria-label="Period">
-                <button
-                    v-for="p in ['24h', '30d'] as const"
-                    :key="p"
-                    type="button"
-                    class="cursor-pointer rounded px-2.5 py-1 text-xs font-medium"
-                    :class="
-                        chartPeriod === p
-                            ? 'bg-secondary text-foreground'
-                            : 'text-muted-foreground hover:text-foreground'
-                    "
-                    :aria-pressed="chartPeriod === p"
-                    @click="showChart(p)"
-                >
-                    {{ p === '24h' ? '24 hours' : '30 days' }}
-                </button>
-            </div>
+            <PeriodSelect :periods="chartPeriods" :range="range" param="chart" />
         </template>
         <div class="px-3 pb-3">
-            <IssueChart v-if="chart" :points="chart" :daily="chartPeriod === '30d'" />
+            <TimeSeriesChart
+                v-if="chart"
+                :times="chart.map((p) => p.t)"
+                :series="[{ name: 'Events', values: chart.map((p) => p.n), color: 'var(--data-info)' }]"
+                unit="count"
+                :step="range.step"
+                label="Events over time"
+                height="h-56"
+            />
             <div v-else class="h-56 animate-pulse rounded bg-muted" />
         </div>
     </Card>

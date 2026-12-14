@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -47,9 +46,28 @@ func Render(r *web.Request, eventID string) *web.Response {
 	}
 	fingerprints := telemetry.IssueFingerprints(issue.Fingerprint, merged[issue.ID])
 
+	now := date.Now(r)
+	q := r.URL.Query()
+	chart := q.Get("chart")
+	if _, ok := telemetry.ChartPeriods[chart]; !ok {
+		chart = "24h"
+	}
+	rng := telemetry.IssueRange(chart, now)
+	ret, err := actions.CurrentRetention(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	// A selection on the chart: its events and users, and the navigation
+	// between events, stay inside it.
+	var within *telemetry.Range
+	lim := telemetry.RangeLimits{Oldest: projects.Days(min(ret.Events, ret.Hour)), Minutes: projects.Days(ret.Minute)}
+	if custom, ok := telemetry.CustomRange(chart, q.Get("from"), q.Get("to"), now, lim); ok {
+		rng, within = custom, &custom
+	}
+
 	var event telemetry.Event
 	if eventID == "" {
-		event, err = telemetry.LatestEvent(r, project.ID, fingerprints)
+		event, err = telemetry.LatestEvent(r, project.ID, fingerprints, within)
 	} else {
 		event, err = telemetry.FindEvent(r, project.ID, fingerprints, eventID)
 	}
@@ -61,7 +79,7 @@ func Render(r *web.Request, eventID string) *web.Response {
 	switch {
 	case err == nil:
 		props["event"] = telemetry.NewEventView(event, issue.FingerprintParts.V)
-		neighbors, err := telemetry.EventNeighbors(r, project.ID, fingerprints, event)
+		neighbors, err := telemetry.EventNeighbors(r, project.ID, fingerprints, event, within)
 		if err != nil {
 			return web.Fail(err)
 		}
@@ -102,21 +120,16 @@ func Render(r *web.Request, eventID string) *web.Response {
 		return web.Fail(err)
 	}
 
-	chart := r.URL.Query().Get("chart")
-	if _, ok := telemetry.ChartPeriods[chart]; !ok {
-		chart = "24h"
-	}
-	now := date.Now(r)
 	props["members"] = members
 	props["environments"] = environments
 	props["history"] = history
 	props["chartPeriod"] = chart
+	props["range"] = rng
 	props["chart"] = inertia.Defer(func(ctx context.Context) ([]telemetry.Point, error) {
-		return telemetry.IssueSeries(ctx, project.ID, fingerprints, chart, now)
+		return telemetry.IssueSeries(ctx, project.ID, fingerprints, rng)
 	})
 	props["affectedUsers"] = inertia.Defer(func(ctx context.Context) (int64, error) {
-		p := telemetry.ChartPeriods[chart]
-		return telemetry.AffectedUsers(ctx, project.ID, fingerprints, now.Add(-time.Duration(p.Count)*p.Step))
+		return telemetry.AffectedUsers(ctx, project.ID, fingerprints, rng)
 	})
 	return inertia.Render("issues/Show", props)
 }

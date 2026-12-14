@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"go.laravel.com/db"
@@ -26,9 +27,20 @@ const eventColumns = `event_id::text as event_id, ts, received_at, level, platfo
 
 // LatestEvent is an issue's most recent event, or db.IsNotFound. fingerprints
 // are the issue's: its own and the merged ones (IssueFingerprints).
-func LatestEvent(ctx context.Context, projectID int64, fingerprints []string) (Event, error) {
+func LatestEvent(ctx context.Context, projectID int64, fingerprints []string, in *Range) (Event, error) {
+	when, args := eventWindow(in)
 	return db.SelectOne[Event](ctx, `select `+eventColumns+` from events
-		where project_id = ? and fingerprint in (?) order by ts desc, event_id desc limit 1`, projectID, db.In(fingerprints))
+		where project_id = ? and fingerprint in (?)`+when+` order by ts desc, event_id desc limit 1`,
+		append([]any{projectID, db.In(fingerprints)}, args...)...)
+}
+
+// eventWindow limits the events of an issue to a range, or not at all when
+// in is nil: the condition is fixed text, the bounds its arguments.
+func eventWindow(in *Range) (string, []any) {
+	if in == nil {
+		return "", nil
+	}
+	return ` and ts >= ? and ts < ?`, []any{in.Start, in.End}
 }
 
 // FindEvent is the event with that id, only if it belongs to the issue:
@@ -47,22 +59,23 @@ type Neighbors struct {
 	Latest   string `json:"latest"`
 }
 
-func EventNeighbors(ctx context.Context, projectID int64, fingerprints []string, e Event) (Neighbors, error) {
+func EventNeighbors(ctx context.Context, projectID int64, fingerprints []string, e Event, within *Range) (Neighbors, error) {
 	in := db.In(fingerprints)
+	when, w := eventWindow(within)
 	return db.SelectOne[Neighbors](ctx, `
 		select
-			coalesce((select event_id::text from events where project_id = ? and fingerprint in (?)
+			coalesce((select event_id::text from events where project_id = ? and fingerprint in (?)`+when+`
 			          order by ts asc, event_id asc limit 1), '') as first,
-			coalesce((select event_id::text from events where project_id = ? and fingerprint in (?) and (ts, event_id) < (?, ?::uuid)
+			coalesce((select event_id::text from events where project_id = ? and fingerprint in (?)`+when+` and (ts, event_id) < (?, ?::uuid)
 			          order by ts desc, event_id desc limit 1), '') as previous,
-			coalesce((select event_id::text from events where project_id = ? and fingerprint in (?) and (ts, event_id) > (?, ?::uuid)
+			coalesce((select event_id::text from events where project_id = ? and fingerprint in (?)`+when+` and (ts, event_id) > (?, ?::uuid)
 			          order by ts asc, event_id asc limit 1), '') as next,
-			coalesce((select event_id::text from events where project_id = ? and fingerprint in (?)
+			coalesce((select event_id::text from events where project_id = ? and fingerprint in (?)`+when+`
 			          order by ts desc, event_id desc limit 1), '') as latest`,
-		projectID, in,
-		projectID, in, e.TS, e.EventID,
-		projectID, in, e.TS, e.EventID,
-		projectID, in)
+		slices.Concat([]any{projectID, in}, w,
+			[]any{projectID, in}, w, []any{e.TS, e.EventID},
+			[]any{projectID, in}, w, []any{e.TS, e.EventID},
+			[]any{projectID, in}, w)...)
 }
 
 // MergedFingerprint is the fingerprint of an issue merged into another.
