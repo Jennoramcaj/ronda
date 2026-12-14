@@ -106,3 +106,24 @@ func TestEvictionPicksTheBucketClosestToFull(t *testing.T) {
 		t.Error("the bucket further from full was evicted")
 	}
 }
+
+func TestExhaustedTakesNoToken(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := New(10)
+	l.now = func() time.Time { return now }
+	if l.Exhausted("k", 2) {
+		t.Fatal("a new key is exhausted")
+	}
+	l.Allow("k", 2)
+	l.Allow("k", 2)
+	if !l.Exhausted("k", 2) || !l.Exhausted("k", 2) {
+		t.Fatal("an empty bucket is not exhausted")
+	}
+	now = now.Add(30 * time.Second)
+	if l.Exhausted("k", 2) {
+		t.Fatal("a refilled token is not seen")
+	}
+	if ok, _ := l.Allow("k", 2); !ok {
+		t.Fatal("Exhausted took the token")
+	}
+}

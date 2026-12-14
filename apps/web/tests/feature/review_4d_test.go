@@ -20,7 +20,9 @@ func TestIssueChangesAreLimitedPerUser(t *testing.T) {
 	p := project(t, client, &org, "Shop")
 	issue := manyIssues(t, client, p.ID, 1)[0]
 	as := client.ActingAs(&user).WithHeader("Referer", "http://example.com/orgs/acme/projects/shop")
-	status := func(s string) { as.PutJSON("/orgs/acme/projects/shop/issues", map[string]any{"ids": []int64{issue}, "status": s}) }
+	status := func(s string) {
+		as.PutJSON("/orgs/acme/projects/shop/issues", map[string]any{"ids": []int64{issue}, "status": s})
+	}
 
 	for i := range 30 {
 		status([]string{"resolved", "unresolved"}[i%2])

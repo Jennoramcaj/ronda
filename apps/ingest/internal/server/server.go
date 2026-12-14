@@ -33,10 +33,10 @@ import (
 	"ronda/ingest/internal/batch"
 	"ronda/ingest/internal/config"
 	"ronda/ingest/internal/projects"
-	"ronda/ingest/internal/ratelimit"
 	"ronda/ingest/internal/store"
 	"ronda/telemetry/envelope"
 	"ronda/telemetry/event"
+	"ronda/telemetry/ratelimit"
 )
 
 type Server struct {

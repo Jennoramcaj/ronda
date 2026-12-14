@@ -80,6 +80,19 @@ func (l *Limiter) AllowN(key string, perMinute, n int) (bool, time.Duration) {
 	return allowed, wait
 }
 
+// Exhausted tells whether key's bucket has less than a token left, without
+// taking one: a key never seen has a full bucket.
+func (l *Limiter) Exhausted(key string, perMinute int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, ok := l.buckets[key]
+	if !ok {
+		return perMinute <= 0
+	}
+	refilled := b.tokens + l.now().Sub(b.last).Seconds()*float64(perMinute)/60
+	return refilled < 1
+}
+
 // prune drops the buckets that have refilled completely.
 func (l *Limiter) prune(now time.Time) {
 	for len(l.byFull) > 0 && !l.byFull[0].fullAt.After(now) {
