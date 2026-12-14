@@ -627,10 +627,10 @@ func TestIntegrationUnsupportedItemsAndReportsAreCounted(t *testing.T) {
 		select string_agg(x, ', ' order by x) from (
 			select project_id || ' ' || category || ' ' || reason || ' ' || sum(quantity) as x
 			from client_outcomes group by project_id, category, reason) o`)
-	// Transactions and spans are stored since phase 2: only the client
-	// reports and the unknown item remain.
+	// Transactions and spans are stored: only the client reports and the
+	// unknown item remain. Names outside the protocol's lists become "other".
 	want := "1 span event_processor 5, 1 transaction event_processor 1, " +
-		"2 future_category brand new reason 3, 2 hologram unsupported_item 1"
+		"2 other other 3, 2 other unsupported_item 1"
 	if got != want {
 		t.Errorf("client_outcomes:\n got %s\nwant %s", got, want)
 	}

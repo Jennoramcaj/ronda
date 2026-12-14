@@ -106,7 +106,7 @@ func segment(m, attrs map[string]any, dscSampleRate string) (*Transaction, bool)
 		Op:          limit(str(attr(attrs, "sentry.op")), 100),
 		Status:      limit(str(m["status"]), 32),
 		HTTPMethod:  limit(strings.ToUpper(str(attr(attrs, "http.request.method"))), 16),
-		HTTPStatus:  integer(attr(attrs, "http.response.status_code")),
+		HTTPStatus:  httpStatus(attr(attrs, "http.response.status_code")),
 		SampleRate:  sampleRate(dscSampleRate, attr(attrs, "sentry.sample_rate")),
 	}
 	if t.Source == "url" {
@@ -142,7 +142,7 @@ func childSpan(m, attrs map[string]any, dscSampleRate string) (Span, bool) {
 		Start: start, DurationMS: durationMS(start, end), Environment: limit(str(attr(attrs, "sentry.environment")), 200),
 		TraceID: traceID, SegmentID: segmentID, SpanID: spanID, ParentSpanID: parent, Op: op,
 		SegmentName: limit(str(attr(attrs, "sentry.segment.name")), 500), Status: limit(str(m["status"]), 32),
-		HTTPStatus: integer(attr(attrs, "http.response.status_code")),
+		HTTPStatus: httpStatus(attr(attrs, "http.response.status_code")),
 		SampleRate: sampleRate(dscSampleRate, attr(attrs, "sentry.sample_rate")),
 	}
 	s.Description = normalize.Description(op, spanDescription(op, str(m["name"]), attrs))

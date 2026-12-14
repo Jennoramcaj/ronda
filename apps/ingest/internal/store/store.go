@@ -6,13 +6,16 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"ronda/telemetry/event"
@@ -445,7 +448,7 @@ func writeOutcomes(ctx context.Context, tx pgx.Tx, outcomes map[OutcomeKey]int64
 		insert into client_outcomes (bucket, project_id, source, category, reason, quantity)
 		select * from unnest($1::timestamptz[], $2::bigint[], $3::text[], $4::text[], $5::text[], $6::bigint[])
 		on conflict (project_id, bucket, source, category, reason)
-		do update set quantity = client_outcomes.quantity + excluded.quantity`,
+		do update set quantity = least(client_outcomes.quantity + excluded.quantity, `+strconv.FormatInt(MaxQuantity, 10)+`)`,
 		buckets, projects, sources, categories, reasons, quantities)
 	return err
 }
@@ -476,4 +479,25 @@ func nullableJSON(b json.RawMessage) any {
 		return nil
 	}
 	return b
+}
+
+// MaxQuantity is where an outcome's quantity stops counting: SDKs send
+// quantities, and a sum past bigint would fail every batch with that key
+// (docs/security-review.md, ingest 8).
+const MaxQuantity = 1 << 50
+
+// Refused reports whether the database refused a write for the rows it held:
+// a value out of range or of the wrong form (SQLSTATE class 22), a broken
+// constraint (23), a row past a limit such as an index's width (54). Such a
+// failure is the batch's own; the next batch would succeed. Errors that hit
+// every write (a missing grant or table, a deadlock, a connection) are not.
+func Refused(err error) bool {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		switch pg.Code[:2] {
+		case "22", "23", "54":
+			return true
+		}
+	}
+	return false
 }

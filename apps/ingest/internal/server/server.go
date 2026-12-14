@@ -47,7 +47,7 @@ type Server struct {
 	projectLimit *ratelimit.Limiter
 	ready        atomic.Bool
 	now          func() time.Time
-	// slots bounds the requests reading and decoding a body at once: each may
+	// slots bounds the requests decoding a body at once: each may
 	// hold its decompressed body and decoded events in memory.
 	slots chan struct{}
 }
@@ -236,6 +236,15 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 		fail(w, http.StatusForbidden, "forbidden")
 		return
 	}
+	// The body arrives before a decode slot is taken, within bodyTimeout: a
+	// client sending it a few bytes at a time holds only its own connection
+	// (docs/security-review.md, ingest 2). The slots bound what costs memory,
+	// decompression and parsing.
+	raw, status, err := s.readRaw(w, r)
+	if err != nil {
+		fail(w, status, err.Error())
+		return
+	}
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
@@ -244,7 +253,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 		return
 	}
 
-	body, status, err := s.readBody(w, r)
+	body, status, err := s.decode(r, raw)
 	if err != nil {
 		fail(w, status, err.Error())
 		return
@@ -304,6 +313,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				dropOld(outcomes, projectID, received, map[string]int{"transaction": 1, "span": len(spans)})
 				continue
 			}
+			spans = s.spansInWindow(spans, received, projectID, outcomes)
 			parsed = append(parsed, limitedItem{category: "transaction", cost: 1, txs: []*event.Transaction{tx}, spans: spans})
 		case "span":
 			// Only span v2 containers; older single spans are counted as unsupported.
@@ -322,23 +332,28 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 			if dropped > 0 {
 				outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Source: store.SourceServer, Category: "span", Reason: droppedSpanReason}] += int64(dropped)
 			}
-			// Each segment is a transaction; spans without theirs have no limit.
-			parsed = append(parsed, limitedItem{category: "span", cost: len(txs), txs: txs, spans: spans})
+			txs = s.segmentsInWindow(txs, received, projectID, outcomes)
+			spans = s.spansInWindow(spans, received, projectID, outcomes)
+			// Each segment is a transaction; spans without theirs cost one, as an
+			// item that writes rows (docs/security-review.md, ingest 3).
+			parsed = append(parsed, limitedItem{category: "span", cost: max(len(txs), min(len(spans), 1)), txs: txs, spans: spans})
 		case "check_in":
 			c, err := event.ParseCheckIn(it.Payload, event.DefaultLimits)
 			if err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			// The item has no timestamp: sent_at, which a resent envelope repeats.
-			if !sentAt.IsZero() {
-				sentAt = sentAt.Add(drift)
+			// The item has no timestamp: sent_at, which a resent envelope repeats,
+			// corrected once per check-in, not once per item before it.
+			ts := sentAt
+			if !ts.IsZero() {
+				ts = ts.Add(drift)
 			}
-			if s.tooOld(sentAt, received) {
+			if s.tooOld(ts, received) {
 				dropOld(outcomes, projectID, received, map[string]int{"monitor": 1})
 				continue
 			}
-			checkIn := store.CheckIn{TS: s.eventTime(sentAt, received), CheckIn: c}
+			checkIn := store.CheckIn{TS: s.eventTime(ts, received), CheckIn: c}
 			parsed = append(parsed, limitedItem{category: "monitor", checkIns: []store.CheckIn{checkIn}})
 		case "session", "sessions":
 			rows, dropped := s.sessionRows(it, projectID, received, drift)
@@ -523,10 +538,7 @@ func unavailable(w http.ResponseWriter, err error) {
 func unsupported(it envelope.Item, projectID int64, received time.Time, outcomes map[store.OutcomeKey]int64) {
 	category, ok := itemCategories[it.Type]
 	if !ok {
-		category = outcomeName(it.Type)
-	}
-	if category == "" {
-		return
+		category = "other" // the type is the SDK's text, as a client report's names
 	}
 	var h struct {
 		ItemCount int64 `json:"item_count"`
@@ -539,13 +551,16 @@ func unsupported(it envelope.Item, projectID int64, received time.Time, outcomes
 	outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Source: store.SourceServer, Category: category, Reason: unsupportedReason}] += quantity
 }
 
-// readBody reads the body within the compressed limit and decompresses it
-// (gzip, deflate, br, zstd) within the decompressed limit.
-func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
+// bodyTimeout is how long a client has to send its whole body.
+const bodyTimeout = 10 * time.Second
+
+// readRaw reads the body as sent, at most MaxBodyBytes, within bodyTimeout.
+func (s *Server) readRaw(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
 	tooLarge := errors.New("request body too large")
 	if r.ContentLength > s.cfg.MaxBodyBytes {
 		return nil, http.StatusRequestEntityTooLarge, tooLarge
 	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyTimeout))
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes))
 	if err != nil {
 		var mbe *http.MaxBytesError
@@ -554,7 +569,12 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, 
 		}
 		return nil, http.StatusBadRequest, errors.New("reading the request body failed")
 	}
+	return raw, 0, nil
+}
 
+// decode decompresses a body read by readRaw (gzip, deflate, br, zstd), at
+// most MaxDecompressedBytes.
+func (s *Server) decode(r *http.Request, raw []byte) ([]byte, int, error) {
 	var dec io.Reader
 	switch enc := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))); enc {
 	case "", "identity":
@@ -664,6 +684,50 @@ func (s *Server) oldest(received time.Time) time.Time {
 	return received.Add(-limit)
 }
 
+// inWindow reports whether a row's time may be written: not older than the
+// rows ingest accepts (oldest), at most a minute in the future. Only the
+// start of an item is shifted and checked as a whole; each of its rows is
+// checked here, since an SDK sets each one's time (docs/security-review.md,
+// ingest 4).
+func (s *Server) inWindow(ts, received time.Time) bool {
+	return !ts.IsZero() && !ts.Before(s.oldest(received)) && !ts.After(received.Add(time.Minute))
+}
+
+// spansInWindow keeps the spans inWindow and counts the others: too_old,
+// or invalid when in the future.
+func (s *Server) spansInWindow(spans []event.Span, received time.Time, projectID int64, outcomes map[store.OutcomeKey]int64) []event.Span {
+	kept := spans[:0]
+	old, future := 0, 0
+	for _, sp := range spans {
+		switch {
+		case s.inWindow(sp.Start, received):
+			kept = append(kept, sp)
+		case sp.Start.IsZero() || sp.Start.After(received):
+			future++
+		default:
+			old++
+		}
+	}
+	dropOld(outcomes, projectID, received, map[string]int{"span": old})
+	if future > 0 {
+		outcomes[store.OutcomeKey{Bucket: received.Truncate(time.Minute), ProjectID: projectID, Source: store.SourceServer, Category: "span", Reason: droppedSpanReason}] += int64(future)
+	}
+	return kept
+}
+
+// segmentsInWindow does for the segments of span items what spansInWindow does for spans.
+func (s *Server) segmentsInWindow(txs []*event.Transaction, received time.Time, projectID int64, outcomes map[store.OutcomeKey]int64) []*event.Transaction {
+	kept := txs[:0]
+	for _, t := range txs {
+		if s.inWindow(t.Start, received) {
+			kept = append(kept, t)
+			continue
+		}
+		dropOld(outcomes, projectID, received, map[string]int{"transaction": 1})
+	}
+	return kept
+}
+
 // dropOld counts rows dropped by tooOld, per category.
 func dropOld(outcomes map[store.OutcomeKey]int64, projectID int64, received time.Time, counts map[string]int) {
 	for category, n := range counts {
@@ -747,9 +811,39 @@ func earliest(txs []*event.Transaction, spans []event.Span) time.Time {
 
 const maxOutcomesPerReport = 100
 
+// Data categories and discard reasons of the Sentry protocol (Relay's
+// DataCategory, the SDKs' client report reasons). A client report's names
+// outside them are stored as "other": SDK text as keys would let one DSN key
+// add thousands of rows to client_outcomes with every request
+// (docs/security-review.md, ingest 5).
+var (
+	knownCategories = set("default", "error", "transaction", "security", "attachment", "attachment_item", "session",
+		"profile", "profile_chunk", "profile_chunk_ui", "profile_duration", "replay", "replay_video", "monitor", "monitor_seat",
+		"span", "log_item", "log_byte", "feedback", "user_report", "user_report_v2", "metric_bucket", "trace_metric", "uptime")
+	knownReasons = set("queue_overflow", "cache_overflow", "buffer_overflow", "ratelimit_backoff", "network_error",
+		"sample_rate", "before_send", "event_processor", "send_error", "internal_sdk_error", "insufficient_data",
+		"backpressure", "ignored")
+)
+
+func set(names ...string) map[string]bool {
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
+
+// known is name when the list has it, "other" when it doesn't.
+func known(list map[string]bool, name string) string {
+	if list[name] {
+		return name
+	}
+	return "other"
+}
+
 // clientReport adds a client_report's discarded counts to outcomes, bucketed
-// by the minute the report arrived. Categories and reasons are stored as the
-// SDK sends them, without a closed list.
+// by the minute the report arrived. Categories and reasons are the SDK's when
+// the protocol knows them, "other" when it doesn't.
 func clientReport(payload []byte, projectID int64, received time.Time, outcomes map[store.OutcomeKey]int64) error {
 	var report struct {
 		Discarded []struct {
@@ -765,23 +859,13 @@ func clientReport(payload []byte, projectID int64, received time.Time, outcomes 
 	}
 	bucket := received.Truncate(time.Minute)
 	for _, d := range report.Discarded {
-		category, reason := outcomeName(d.Category), outcomeName(d.Reason)
-		if d.Quantity <= 0 || d.Quantity > 1e9 || category == "" || reason == "" {
+		if d.Quantity <= 0 || d.Quantity > 1e9 || d.Category == "" || d.Reason == "" {
 			continue
 		}
+		category, reason := known(knownCategories, d.Category), known(knownReasons, d.Reason)
 		outcomes[store.OutcomeKey{Bucket: bucket, ProjectID: projectID, Source: store.SourceSDK, Category: category, Reason: reason}] += d.Quantity
 	}
 	return nil
-}
-
-// outcomeName keeps a category or reason as sent, minus what Postgres text
-// cannot hold (NUL) and beyond 200 bytes.
-func outcomeName(s string) string {
-	s = strings.ReplaceAll(s, "\x00", "")
-	if len(s) > 200 {
-		s = strings.ToValidUTF8(s[:200], "")
-	}
-	return s
 }
 
 // sentryKey reads the key from X-Sentry-Auth or the sentry_key parameter.

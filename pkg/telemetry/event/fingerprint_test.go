@@ -189,3 +189,16 @@ func TestFingerprintHash(t *testing.T) {
 
 // bundleName matches the hashed bundle of the Vue fixtures, whatever the build.
 var bundleName = regexp.MustCompile(`index-[A-Za-z0-9_-]{8}\.js`)
+
+// A function name made of thousands of closures costs one pass, not one per
+// closure: names come from the SDK, and the parse runs before the rate limit
+// (docs/security-review.md, ingest 6).
+func TestNormalizeFunctionIsLinear(t *testing.T) {
+	fn := strings.Repeat("{closure:}", 1600)
+	if got := normalizeFunction(fn); got != strings.Repeat("{closure}", 1600) {
+		t.Fatalf("normalized to %.40q…", got)
+	}
+	if allocs := testing.AllocsPerRun(5, func() { normalizeFunction(fn) }); allocs > 20 {
+		t.Errorf("%.0f allocations for 1600 closures: the name is rebuilt for each", allocs)
+	}
+}

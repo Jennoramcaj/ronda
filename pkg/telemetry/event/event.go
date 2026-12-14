@@ -66,7 +66,7 @@ func Parse(payload []byte, envelopeEventID string, lim Limits) (*Event, error) {
 		e.Platform = "other"
 	}
 	if u, ok := m["user"].(map[string]any); ok && len(u) > 0 {
-		e.User, _ = json.Marshal(u)
+		e.User = userJSON(u)
 	}
 
 	g := grouping(m)

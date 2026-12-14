@@ -167,14 +167,14 @@ func ParseTransaction(payload []byte, dscSampleRate string, lim Limits) (*Transa
 		Op:          limit(str(trace["op"]), 100),
 		Status:      limit(str(trace["status"]), 32),
 		HTTPMethod:  limit(strings.ToUpper(cmp.Or(str(data["http.request.method"]), str(path(m, "request", "method")))), 16),
-		HTTPStatus:  integer(cmp.Or(data["http.response.status_code"], path(m, "tags", "http.status_code"))),
+		HTTPStatus:  httpStatus(cmp.Or(data["http.response.status_code"], path(m, "tags", "http.status_code"))),
 		SampleRate:  sampleRate(dscSampleRate, data["sentry.sample_rate"]),
 	}
 	if t.Source == "url" {
 		t.Name = normalize.URL(t.Name)
 	}
 	if u, ok := m["user"].(map[string]any); ok && len(u) > 0 {
-		t.User, _ = json.Marshal(u)
+		t.User = userJSON(u)
 	}
 	t.Job = jobOf(t.Op, func(k string) any { return data[k] })
 
@@ -231,7 +231,7 @@ func transactionSpans(raw []any, t *Transaction, lim Limits) ([]Span, int) {
 			Start: c.start, DurationMS: c.durationMS, Environment: t.Environment, TraceID: t.TraceID,
 			SegmentID: t.SegmentID, SpanID: c.spanID, ParentSpanID: parent, Op: op,
 			SegmentName: t.SegmentName(), SegmentOp: t.Op, SampleRate: t.SampleRate, Status: limit(str(c.m["status"]), 32),
-			HTTPStatus: integer(data["http.response.status_code"]),
+			HTTPStatus: httpStatus(data["http.response.status_code"]),
 		}
 		s.Description = normalize.Description(op, description)
 		s.GroupHash = normalize.GroupHash(op, s.Description)
@@ -325,6 +325,28 @@ func integer(v any) int {
 		return 0
 	}
 	return n
+}
+
+// httpStatus is an HTTP status code, or 0 outside 100-599: http_status is a
+// smallint, and a value it refuses would fail the batch of every project.
+func httpStatus(v any) int {
+	if n := integer(v); n >= 100 && n <= 599 {
+		return n
+	}
+	return 0
+}
+
+// MaxUserID is the longest user id kept: the index of the user filter, on
+// "user"->>'id', refuses rows wider than about 2.7 KB.
+const MaxUserID = 200
+
+// userJSON is the SDK's user context, with its id cut to MaxUserID.
+func userJSON(u map[string]any) []byte {
+	if id, ok := u["id"].(string); ok && len(id) > MaxUserID {
+		u["id"] = limit(id, MaxUserID)
+	}
+	b, _ := json.Marshal(u)
+	return b
 }
 
 // cacheKeys reads cache.key, a list of keys in sentry-laravel or a string.

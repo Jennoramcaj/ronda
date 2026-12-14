@@ -439,3 +439,33 @@ func TestJobFields(t *testing.T) {
 		t.Errorf("job = %+v", j)
 	}
 }
+
+// Values a column or an index would refuse never leave the parser: an HTTP
+// status outside 100-599 (http_status is a smallint), a user id longer than
+// the index of the user filter holds (docs/security-review.md, ingest 1).
+func TestTransactionValuesFitTheirColumns(t *testing.T) {
+	long := strings.Repeat("x", 4000)
+	payload := `{"timestamp":1796816754,"start_timestamp":1796816753,"transaction":"/a",
+		"contexts":{"trace":{"trace_id":"551a2d277976493292612be7aaaef7a2","span_id":"b742618269424ef0","op":"http.server",
+		"data":{"http.response.status_code":40000}}},"user":{"id":"` + long + `"},
+		"spans":[{"span_id":"c742618269424ef0","parent_span_id":"b742618269424ef0","op":"http.client","start_timestamp":1796816753,"timestamp":1796816754,
+		"data":{"http.response.status_code":"99"}}]}`
+	tx, err := ParseTransaction([]byte(payload), "", DefaultLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx.HTTPStatus != 0 || tx.Spans[0].HTTPStatus != 0 {
+		t.Errorf("http statuses %d and %d, want none", tx.HTTPStatus, tx.Spans[0].HTTPStatus)
+	}
+	var u struct{ ID string }
+	if err := json.Unmarshal(tx.User, &u); err != nil || len(u.ID) > MaxUserID {
+		t.Errorf("user id of %d bytes, want at most %d (%v)", len(u.ID), MaxUserID, err)
+	}
+	ev, err := Parse([]byte(`{"event_id":"551a2d277976493292612be7aaaef7a2","message":"m","user":{"id":"`+long+`"}}`), "", DefaultLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(ev.User, &u); err != nil || len(u.ID) > MaxUserID {
+		t.Errorf("event user id of %d bytes, want at most %d (%v)", len(u.ID), MaxUserID, err)
+	}
+}

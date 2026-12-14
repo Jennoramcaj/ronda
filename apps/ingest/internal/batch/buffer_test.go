@@ -34,15 +34,20 @@ func TestTracesCountTheirRows(t *testing.T) {
 	b := New(w, Options{MaxRows: 120, MaxBytes: 1 << 20, FlushRows: 60, Interval: time.Hour})
 
 	// 1 transaction + 50 spans = 51 rows: two fit in 120, a third doesn't.
+	// Each of another project: a project alone gets a quarter of the buffer.
 	for i := range 2 {
-		if err := b.AddItems(trace(50)); err != nil {
+		it := trace(50)
+		it.ProjectID = int64(i + 1)
+		if err := b.AddItems(it); err != nil {
 			t.Fatalf("trace %d: %v", i, err)
 		}
 	}
-	if err := b.AddItems(trace(50)); !errors.Is(err, ErrFull) {
+	third := trace(50)
+	third.ProjectID = 3
+	if err := b.AddItems(third); !errors.Is(err, ErrFull) {
 		t.Fatalf("third trace: %v, want ErrFull", err)
 	}
-	if err := b.AddEvent(store.Row{}); err != nil {
+	if err := b.AddEvent(store.Row{ProjectID: 4}); err != nil {
 		t.Fatalf("an event still fits: %v", err)
 	}
 
@@ -65,5 +70,36 @@ func TestATraceLargerThanFlushRowsIsWrittenAlone(t *testing.T) {
 	b.Flush(context.Background())
 	if len(w.batches) != 1 || w.batches[0] != [2]int{0, 1001} {
 		t.Errorf("batches %v", w.batches)
+	}
+}
+
+// One project can't fill the buffer the projects share: past a quarter of
+// it, its rows are refused and the others still fit (docs/security-review.md,
+// ingest 3).
+func TestAProjectGetsAQuarterOfTheBuffer(t *testing.T) {
+	b := New(&countingWriter{}, Options{MaxRows: 400, MaxBytes: 1 << 20, FlushRows: 1000, Interval: time.Hour})
+	project := func(id int64, spans int) store.Items {
+		it := trace(spans)
+		it.ProjectID = id
+		return it
+	}
+	if err := b.AddItems(project(1, 99)); err != nil { // 100 rows, the quarter
+		t.Fatal(err)
+	}
+	if err := b.AddItems(project(1, 0)); !errors.Is(err, ErrFull) {
+		t.Errorf("project 1 past its quarter: %v, want ErrFull", err)
+	}
+	if err := b.AddEvent(store.Row{ProjectID: 1}); !errors.Is(err, ErrFull) {
+		t.Errorf("an event of project 1 past its quarter: %v, want ErrFull", err)
+	}
+	if err := b.AddItems(project(2, 50)); err != nil {
+		t.Errorf("project 2: %v", err)
+	}
+	if err := b.AddEvent(store.Row{ProjectID: 2}); err != nil {
+		t.Errorf("an event of project 2: %v", err)
+	}
+	b.Flush(context.Background())
+	if err := b.AddItems(project(1, 99)); err != nil {
+		t.Errorf("project 1 after a flush: %v", err)
 	}
 }

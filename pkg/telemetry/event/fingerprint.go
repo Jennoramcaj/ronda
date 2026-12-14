@@ -182,11 +182,20 @@ func hash(parts []string) string {
 // normalizeFunction drops what changes when unrelated code moves: the
 // location inside PHP 8.4 closure names and anonymous class names.
 func normalizeFunction(fn string) string {
+	if !strings.Contains(fn, "{closure:") {
+		return anonymousClass.ReplaceAllString(fn, "class@anonymous$1")
+	}
+	// One pass: each closure is scanned once, from its start to its brace.
+	var b strings.Builder
+	b.Grow(len(fn))
 	for {
 		i := strings.Index(fn, "{closure:")
 		if i < 0 {
+			b.WriteString(fn)
 			break
 		}
+		b.WriteString(fn[:i])
+		b.WriteString("{closure}")
 		depth, end := 0, -1
 		for j := i; j < len(fn) && end < 0; j++ {
 			switch fn[j] {
@@ -199,12 +208,11 @@ func normalizeFunction(fn string) string {
 			}
 		}
 		if end < 0 {
-			fn = fn[:i] + "{closure}"
 			break
 		}
-		fn = fn[:i] + "{closure}" + fn[end+1:]
+		fn = fn[end+1:]
 	}
-	return anonymousClass.ReplaceAllString(fn, "class@anonymous$1")
+	return anonymousClass.ReplaceAllString(b.String(), "class@anonymous$1")
 }
 
 var anonymousClass = regexp.MustCompile(`class@anonymous.*?(::|$)`)

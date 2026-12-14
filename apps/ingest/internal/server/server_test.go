@@ -391,7 +391,8 @@ func TestRateLimitPerIPOnlyForBrowsers(t *testing.T) {
 
 func TestBufferFullAndDatabaseDown(t *testing.T) {
 	cfg := testConfig()
-	cfg.BufferRows, cfg.FlushRows = 3, 3
+	// A project gets a quarter of the buffer: three events, then 503.
+	cfg.BufferRows, cfg.FlushRows = 12, 12
 	// A store whose database does not answer: nothing listens on port 1.
 	db, err := store.Open(context.Background(), "postgres://ronda_ingest@127.0.0.1:1/ronda?connect_timeout=1")
 	if err != nil {
