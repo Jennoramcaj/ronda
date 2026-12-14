@@ -165,6 +165,20 @@ export interface AlertChannel {
     deliveries: Delivery[];
 }
 
+export interface ProjectWebhook {
+    id: number;
+    format: 'generic' | 'slack' | 'discord';
+    url: string;
+    events: string[];
+    deliveries: Delivery[];
+}
+
+export const webhookEventLabels: Record<string, string> = {
+    regressed: 'Regression',
+    assigned: 'Assignment',
+    status_changed: 'Status change (resolved, ignored, reopened)',
+};
+
 export const deliveryTones: Record<DeliveryStatus, 'gray' | 'green' | 'red'> = {
     pending: 'gray',
     sent: 'green',

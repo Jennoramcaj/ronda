@@ -36,7 +36,7 @@ func Index(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	rules, err := model.Query[models.AlertRule]().WhereEq("project_id", project.ID).OrderBy("id").Get(r)
+	rules, err := model.Query[models.AlertRule]().WhereEq("project_id", project.ID).WhereNull("channel_id").OrderBy("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -48,7 +48,8 @@ func Index(r *web.Request) *web.Response {
 		}
 		out = append(out, Rule{AlertRule: rl, ChannelIDs: ids})
 	}
-	channels, err := db.Select[ChannelOption](r, `select id, name, type from alert_channels where organization_id = ? order by name, id`, org.ID)
+	channels, err := db.Select[ChannelOption](r, `
+		select id, name, type from alert_channels where organization_id = ? and project_id is null order by name, id`, org.ID)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -111,7 +112,10 @@ func save(r *web.Request, existing bool) *web.Response {
 		return web.Fail(err)
 	}
 	channelIDs := slices.Compact(slices.Sorted(slices.Values(form.ChannelIDs)))
-	owned, err := db.SelectOne[int](r, `select count(*) from alert_channels where organization_id = ? and id in (?)`, org.ID, db.In(channelIDs))
+	// A project webhook has its own rule: no other rule, of this project or
+	// another, may use it.
+	owned, err := db.SelectOne[int](r, `
+		select count(*) from alert_channels where organization_id = ? and project_id is null and id in (?)`, org.ID, db.In(channelIDs))
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -177,7 +181,8 @@ func Destroy(r *web.Request) *web.Response {
 	return web.RedirectRoute("alertrules.index", "organization", org, "project", project.Slug)
 }
 
-// Find is the {rule} of the route, looked up inside project.
+// Find is the {rule} of the route, looked up inside project among the rules
+// users write: a project webhook's rule changes with its webhook.
 func Find(r *web.Request, project *models.Project) (models.AlertRule, error) {
-	return model.Query[models.AlertRule]().WhereEq("project_id", project.ID).FromRoute(r, "rule")
+	return model.Query[models.AlertRule]().WhereEq("project_id", project.ID).WhereNull("channel_id").FromRoute(r, "rule")
 }

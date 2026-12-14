@@ -41,6 +41,8 @@ import (
 	"app/handlers/passwords"
 	"app/handlers/projectkeys"
 	"app/handlers/projects"
+	"app/handlers/projectwebhooks"
+	"app/handlers/projectwebhooktests"
 	"app/handlers/queries"
 	"app/handlers/recoverycodes"
 	"app/handlers/registrations"
@@ -162,6 +164,11 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Put("/projects/{project}/scheduler/{monitor}", monitors.Update)
 		org.Delete("/projects/{project}/scheduler/{monitor}", monitors.Destroy)
 		org.Get("/projects/{project}/logs", logs.Index).Name("logs.index")
+		org.Get("/projects/{project}/settings/notifications", projectwebhooks.Index).Name("projectwebhooks.index")
+		org.Post("/projects/{project}/settings/notifications", projectwebhooks.Store)
+		org.Put("/projects/{project}/settings/notifications/{webhook}", projectwebhooks.Update)
+		org.Delete("/projects/{project}/settings/notifications/{webhook}", projectwebhooks.Destroy)
+		org.Post("/projects/{project}/settings/notifications/{webhook}/tests", projectwebhooktests.Store)
 		org.Get("/projects/{project}/alerts", alertrules.Index).Name("alertrules.index")
 		org.Post("/projects/{project}/alerts", alertrules.Store)
 		org.Put("/projects/{project}/alerts/{rule}", alertrules.Update)

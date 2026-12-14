@@ -13,6 +13,7 @@ import (
 type AlertChannel struct {
 	ID             int64                           `json:"id"`
 	OrganizationID int64                           `json:"-"`
+	ProjectID      *int64                          `json:"-"` // a project webhook's project; nil for the organization's channels
 	Name           string                          `json:"name"`
 	Type           ChannelType                     `json:"type"`
 	Config         *crypt.Encrypted[ChannelConfig] `json:"-"`
@@ -60,6 +61,7 @@ func (c AlertChannel) Settings() ChannelConfig {
 type AlertRule struct {
 	ID           int64     `json:"id"`
 	ProjectID    int64     `json:"-"`
+	ChannelID    *int64    `json:"-"` // the project webhook the rule belongs to; nil for the rules users write
 	Name         string    `json:"name"`
 	Triggers     TextArray `json:"triggers"`
 	Environments TextArray `json:"environments" db:",default"`
@@ -94,6 +96,10 @@ const (
 	ActivityIgnored  = "ignored"
 	ActivityReopened = "reopened"
 )
+
+// WebhookEvents are the triggers a project webhook may add to new issues,
+// which it always has.
+var WebhookEvents = []string{TriggerRegressed, TriggerAssigned, TriggerStatusChanged}
 
 // ActivityTrigger is the trigger a kind of issue_activity matches.
 func ActivityTrigger(kind string) string {

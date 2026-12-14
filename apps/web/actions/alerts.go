@@ -29,7 +29,7 @@ func CreateDefaultChannel(ctx context.Context, org *models.Organization) (models
 // is one.
 func CreateDefaultRule(ctx context.Context, project *models.Project) error {
 	channels, err := db.Select[int64](ctx, `
-		select id from alert_channels where organization_id = ? and type = 'email' order by id limit 1`, project.OrganizationID)
+		select id from alert_channels where organization_id = ? and project_id is null and type = 'email' order by id limit 1`, project.OrganizationID)
 	if err != nil || len(channels) == 0 {
 		return err
 	}

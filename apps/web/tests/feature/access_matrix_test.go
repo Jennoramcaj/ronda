@@ -31,6 +31,7 @@ type world struct {
 	issue        storedEvent
 	mailChannel  models.AlertChannel
 	hookChannel  models.AlertChannel
+	projectHook  models.AlertChannel
 	rule         models.AlertRule
 	trace        storedTrace
 	queryGroup   string
@@ -84,10 +85,14 @@ func newWorld(t *testing.T, client *laraveltest.Client) world {
 		t.Fatal(err)
 	}
 	w.hookChannel = channel(t, client, &acme, "Hook", models.ChannelConfig{URL: "https://hooks.example.com/x", Format: models.GenericFormat, Secret: "s"})
+	// An address the webhook client refuses at once: its test fails without a request.
+	if err := actions.SaveProjectWebhook(client.Context(), &shop, &w.projectHook, models.ChannelConfig{URL: "https://127.0.0.1:9/x", Format: models.DiscordFormat}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := actions.CreateDefaultRule(client.Context(), &shop); err != nil {
 		t.Fatal(err)
 	}
-	if w.rule, err = model.Query[models.AlertRule]().WhereEq("project_id", shop.ID).First(client.Context()); err != nil {
+	if w.rule, err = model.Query[models.AlertRule]().WhereEq("project_id", shop.ID).WhereNull("channel_id").First(client.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return w
@@ -122,6 +127,7 @@ func routes(w world) []route {
 	mailChannel := fmt.Sprintf("/orgs/acme/alerts/channels/%d", w.mailChannel.ID)
 	hookChannel := fmt.Sprintf("/orgs/acme/alerts/channels/%d", w.hookChannel.ID)
 	rule := fmt.Sprintf("/orgs/acme/projects/shop/alerts/%d", w.rule.ID)
+	projectHook := fmt.Sprintf("/orgs/acme/projects/shop/settings/notifications/%d", w.projectHook.ID)
 	monitor := fmt.Sprintf("/orgs/acme/projects/shop/scheduler/%d", w.monitor)
 	ruleForm := form("name", "R", "triggers[]", "new", "channel_ids[]", fmt.Sprint(w.mailChannel.ID))
 	everyone := func(method, path string, f url.Values) route {
@@ -209,6 +215,11 @@ func routes(w world) []route {
 		admins("POST", mailChannel+"/tests", nil),
 		admins("POST", hookChannel+"/secret", nil),
 		admins("DELETE", hookChannel, nil),
+		everyone("GET", "/orgs/acme/projects/shop/settings/notifications", nil),
+		admins("POST", "/orgs/acme/projects/shop/settings/notifications", form("format", "discord", "url", "https://hooks.example.com/y")),
+		admins("PUT", projectHook, form("format", "slack", "events[]", "assigned")),
+		admins("POST", projectHook+"/tests", nil),
+		admins("DELETE", projectHook, nil),
 		everyone("GET", "/orgs/acme/projects/shop/alerts", nil),
 		admins("POST", "/orgs/acme/projects/shop/alerts", ruleForm),
 		admins("PUT", rule, ruleForm),
@@ -284,6 +295,10 @@ func TestChildrenAreFoundThroughTheirParent(t *testing.T) {
 		{method: "POST", path: fmt.Sprintf("/orgs/beta/alerts/channels/%d/secret", w.hookChannel.ID)},
 		{method: "PUT", path: fmt.Sprintf("/orgs/beta/projects/api/alerts/%d", w.rule.ID), form: form("name", "Mine", "triggers[]", "new", "channel_ids[]", fmt.Sprint(w.mailChannel.ID))},
 		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/projects/api/alerts/%d", w.rule.ID)},
+		{method: "PUT", path: fmt.Sprintf("/orgs/beta/projects/api/settings/notifications/%d", w.projectHook.ID), form: form("format", "slack")},
+		{method: "DELETE", path: fmt.Sprintf("/orgs/beta/projects/api/settings/notifications/%d", w.projectHook.ID)},
+		{method: "POST", path: fmt.Sprintf("/orgs/beta/projects/api/settings/notifications/%d/tests", w.projectHook.ID)},
+		{method: "PUT", path: fmt.Sprintf("/orgs/beta/alerts/channels/%d", w.projectHook.ID), form: form("name", "Mine", "format", "slack")},
 		{method: "GET", path: "/orgs/beta/projects/shop/requests"},
 		{method: "GET", path: "/orgs/beta/projects/shop/dashboard"},
 		{method: "GET", path: "/orgs/beta/projects/shop/users"},

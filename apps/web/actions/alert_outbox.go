@@ -184,6 +184,7 @@ func rulesOf(ctx context.Context, projectIDs []int64) ([]ruleTarget, []alertProj
 		join projects p on p.id = r.project_id and p.deletion_requested_at is null
 		join alert_rule_channel rc on rc.alert_rule_id = r.id
 		join alert_channels c on c.id = rc.alert_channel_id and c.organization_id = p.organization_id
+			and (c.project_id is null or c.project_id = r.project_id)
 		where r.enabled and r.project_id in (?)`, db.In(projectIDs))
 	if err != nil {
 		return nil, nil, err

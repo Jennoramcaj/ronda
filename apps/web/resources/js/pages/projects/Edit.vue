@@ -59,6 +59,7 @@ function destroy() {
         title="Settings"
         description="DSN keys, rate limits, allowed origins and the N+1 threshold of this project."
     >
+        <Button variant="secondary" :href="`${base}/settings/notifications`">Notifications</Button>
         <Button variant="secondary" :href="`${base}/settings/usage`">Usage</Button>
     </PageHeader>
 

@@ -48,7 +48,8 @@ type Delivery struct {
 
 func Index(r *web.Request) *web.Response {
 	org, role := middleware.CurrentOrganization(r)
-	channels, err := model.Query[models.AlertChannel]().WhereEq("organization_id", org.ID).OrderBy("name").OrderBy("id").Get(r)
+	channels, err := model.Query[models.AlertChannel]().WhereEq("organization_id", org.ID).WhereNull("project_id").
+		OrderBy("name").OrderBy("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -105,12 +106,20 @@ func (f *Form) config(r *web.Request, current models.ChannelConfig) (models.Chan
 		roles := slices.Compact(slices.Sorted(slices.Values(f.Roles)))
 		return models.ChannelConfig{Roles: roles}, nil
 	}
-	if f.Format == "" {
+	return WebhookConfig(r, f.URL, f.Format, current)
+}
+
+// WebhookConfig checks a webhook's URL and format and builds its
+// configuration: an empty URL keeps the current one, and a generic webhook
+// keeps its secret or gets one. A non-nil response is the validation error
+// to return.
+func WebhookConfig(r *web.Request, url string, format models.WebhookFormat, current models.ChannelConfig) (models.ChannelConfig, *web.Response) {
+	if format == "" {
 		return models.ChannelConfig{}, web.Invalid("format", "Choose a format.")
 	}
-	cfg := models.ChannelConfig{URL: current.URL, Format: f.Format, Secret: current.Secret}
-	if f.URL != "" {
-		cfg.URL = f.URL
+	cfg := models.ChannelConfig{URL: current.URL, Format: format, Secret: current.Secret}
+	if url != "" {
+		cfg.URL = url
 	}
 	if cfg.URL == "" {
 		return cfg, web.Invalid("url", "Enter the webhook URL.")
@@ -202,7 +211,8 @@ func Destroy(r *web.Request) *web.Response {
 	return web.RedirectRoute("alerts.index", "organization", org)
 }
 
-// Find is the {channel} of the route, looked up inside org.
+// Find is the {channel} of the route, looked up among org's own channels:
+// a project webhook is managed from its project.
 func Find(r *web.Request, org *models.Organization) (models.AlertChannel, error) {
-	return model.Query[models.AlertChannel]().WhereEq("organization_id", org.ID).FromRoute(r, "channel")
+	return model.Query[models.AlertChannel]().WhereEq("organization_id", org.ID).WhereNull("project_id").FromRoute(r, "channel")
 }
