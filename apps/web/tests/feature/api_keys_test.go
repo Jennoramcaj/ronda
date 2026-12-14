@@ -151,3 +151,23 @@ func TestTheInstanceAdminSeesAndRevokesEveryAPIKey(t *testing.T) {
 		t.Fatalf("a revoked key authenticates: %v", err)
 	}
 }
+
+func TestTheWorkerKeepsThirtyDaysOfAPICalls(t *testing.T) {
+	client := tests.New(t)
+	org := organization(t, client, "Acme")
+	user := member(t, client, &org, models.Member)
+	_, key := apiKey(t, client, &user, models.APIRead)
+	if err := actions.LogAPIKeyCall(client.Context(), key.ID, "list_projects", 0, "ok", time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	client.Travel(29 * 24 * time.Hour)
+	if err := actions.LogAPIKeyCall(client.Context(), key.ID, "list_issues", 0, "ok", time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	client.Travel(2 * 24 * time.Hour)
+	if err := client.Tick("api.prune"); err != nil {
+		t.Fatal(err)
+	}
+	client.AssertDatabaseMissing("api_key_calls", db.Values{"tool": "list_projects"})
+	client.AssertDatabaseHas("api_key_calls", db.Values{"tool": "list_issues"})
+}

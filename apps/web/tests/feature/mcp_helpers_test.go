@@ -2,6 +2,7 @@ package feature_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"maps"
 	"net/http"
@@ -108,4 +109,13 @@ func (s mcpServer) post(token, body string, headers ...string) *http.Response {
 	}
 	res, _ := throughClient{client: s.Client}.RoundTrip(r)
 	return res
+}
+
+func jsonArgs(t *testing.T, s string) map[string]any {
+	t.Helper()
+	var args map[string]any
+	if err := json.Unmarshal([]byte(s), &args); err != nil {
+		t.Fatal(err)
+	}
+	return args
 }
