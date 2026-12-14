@@ -134,7 +134,8 @@ func TestIntegrationPhase3DuplicatesChangeNothing(t *testing.T) {
 
 func TestIntegrationCheckInConfigCreatesAndUpdatesTheMonitor(t *testing.T) {
 	h, admin, _, _ := integrationHarness(t)
-	start := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	// sent_at within a minute of the arrival: no clock drift to correct.
+	start := time.Now().Add(-30 * time.Second).Truncate(time.Second)
 	hourly := `{"schedule":{"type":"crontab","value":"0 * * * *"},"checkin_margin":5,"max_runtime":20,"timezone":"Europe/Rome"}`
 	daily := `{"schedule":{"type":"interval","value":1,"unit":"day"},"timezone":"America/New_York"}`
 
@@ -143,22 +144,22 @@ func TestIntegrationCheckInConfigCreatesAndUpdatesTheMonitor(t *testing.T) {
 		t.Fatalf("created: %s", got)
 	}
 	// The final check-in carries no config: the monitor keeps its own.
-	send(t, h, 1, keyA, checkIn("11111111111111111111111111111111", "nightly", "ok", start.Add(time.Minute), ""))
+	send(t, h, 1, keyA, checkIn("11111111111111111111111111111111", "nightly", "ok", start.Add(time.Second), ""))
 	if got := monitorRow(t, admin, "nightly"); got != "production crontab 0 * * * * - Europe/Rome 5 20 unknown ok" {
 		t.Fatalf("after ok: %s", got)
 	}
 	// A newer run with another config replaces it; an invalid one is ignored.
-	send(t, h, 1, keyA, checkIn("22222222222222222222222222222222", "nightly", "in_progress", start.Add(2*time.Minute), daily))
+	send(t, h, 1, keyA, checkIn("22222222222222222222222222222222", "nightly", "in_progress", start.Add(2*time.Second), daily))
 	if got := monitorRow(t, admin, "nightly"); got != "production interval 1 day America/New_York 1 30 unknown in_progress" {
 		t.Fatalf("after a new config: %s", got)
 	}
-	send(t, h, 1, keyA, checkIn("33333333333333333333333333333333", "nightly", "in_progress", start.Add(3*time.Minute),
+	send(t, h, 1, keyA, checkIn("33333333333333333333333333333333", "nightly", "in_progress", start.Add(3*time.Second),
 		`{"schedule":{"type":"crontab","value":"* * * * *"},"timezone":"Mars/Olympus"}`))
 	if got := monitorRow(t, admin, "nightly"); got != "production interval 1 day America/New_York 1 30 unknown in_progress" {
 		t.Fatalf("after an invalid config: %s", got)
 	}
 	// An older check-in arriving late moves nothing back.
-	send(t, h, 1, keyA, checkIn("44444444444444444444444444444444", "nightly", "error", start.Add(-time.Hour), hourly))
+	send(t, h, 1, keyA, checkIn("44444444444444444444444444444444", "nightly", "error", start.Add(-20*time.Second), hourly))
 	if got := monitorRow(t, admin, "nightly"); got != "production interval 1 day America/New_York 1 30 unknown in_progress" {
 		t.Errorf("after a late check-in: %s", got)
 	}
@@ -348,8 +349,13 @@ func TestIntegrationMissedMonitorAlertReachesMailpit(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The last run, every minute, ten minutes ago: the next one is long missed.
-	send(t, h, project, dsn[1], checkIn("55555555555555555555555555555555", "<b>nightly-report</b>", "ok", time.Now().Add(-10*time.Minute),
+	// Its sent_at is now, as an SDK sends it (an older one is a clock drift and
+	// is corrected); the ten minutes pass in the database.
+	send(t, h, project, dsn[1], checkIn("55555555555555555555555555555555", "<b>nightly-report</b>", "ok", time.Now(),
 		`{"schedule":{"type":"crontab","value":"* * * * *"},"timezone":"Europe/Rome"}`))
+	if _, err := admin.Exec(ctx, `update monitors set last_checkin_at = now() - interval '10 minutes'`); err != nil {
+		t.Fatal(err)
+	}
 
 	runWeb(t, []string{"MAIL_MAILER=smtp", "MAIL_HOST=127.0.0.1", "MAIL_PORT=1025", "MAIL_ENCRYPTION=none", "APP_URL=http://ronda.test"}, "ronda:alerts:run")
 	if s := query[string](t, admin, `select state from monitors`); s != "missed" {

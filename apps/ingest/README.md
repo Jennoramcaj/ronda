@@ -65,6 +65,9 @@ legge `X-Forwarded-For`).
   ricezione, e per lui si cercano le copie già salvate nelle ultime 24 ore prima dell'insert: un retry
   arrivato più di 24 ore dopo la prima copia viene salvato una seconda volta, contando due volte nella
   issue.
+- **Correzione dell'orologio.** Con `sent_at` nell'header, una differenza con la ricezione oltre 60 s
+  (e fino a 30 giorni) sposta tutti i timestamp dell'envelope prima delle altre regole, come Relay di
+  Sentry (docs/architecture.md, "Elaborazione nell'ingestion").
 - **Timestamp vecchi.** Le 24 ore tengono ogni riga fuori dai chunk compressi, dove un inserimento
   decomprime un batch per controllare l'indice unico (docs/architecture.md, "Sicurezza"). Il timestamp
   originale resta nel payload, e la regressione di una issue risolta si decide su quello. Fuori dagli

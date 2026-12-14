@@ -16,8 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"ronda/ingest/internal/store"
-	"ronda/telemetry/envelope"
-	"ronda/telemetry/event"
 )
 
 // Rows older than LateAfter are stored at their arrival, so that none lands in
@@ -149,57 +147,17 @@ func TestIntegrationLateEventRegressesByItsOwnTimestamp(t *testing.T) {
 	}
 }
 
-// fixtureTime is the earliest moment of an envelope's rows: transaction and
-// span starts, log timestamps, or its sent_at for a check-in.
-func fixtureTime(t *testing.T, body []byte) time.Time {
-	t.Helper()
-	env, err := envelope.Parse(body, envelope.Limits{MaxItems: 100, MaxItemSize: 1 << 20})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var first time.Time
-	take := func(ts time.Time) {
-		if !ts.IsZero() && (first.IsZero() || ts.Before(first)) {
-			first = ts
-		}
-	}
-	for _, it := range env.Items {
-		switch it.Type {
-		case "transaction":
-			tx, err := event.ParseTransaction(it.Payload, "", event.DefaultLimits)
-			if err != nil {
-				t.Fatal(err)
-			}
-			take(earliest([]*event.Transaction{tx}, tx.Spans))
-		case "span":
-			txs, spans, _, err := event.ParseSpans(it.Payload, "", event.DefaultLimits)
-			if err != nil {
-				t.Fatal(err)
-			}
-			take(earliest(txs, spans))
-		case "log":
-			logs, _, err := event.ParseLogs(it.Payload, event.DefaultLimits)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, l := range logs {
-				take(l.Timestamp)
-			}
-		case "check_in":
-			take(env.Header.SentTime())
-		}
-	}
-	if first.IsZero() {
-		t.Fatal("no timestamp in the fixture")
-	}
-	return first
+// sentAt sets an envelope's sent_at.
+func sentAt(body []byte, at time.Time) []byte {
+	return regexp.MustCompile(`"sent_at":"[^"]*"`).ReplaceAll(body, []byte(`"sent_at":"`+at.UTC().Format(time.RFC3339Nano)+`"`))
 }
 
 // Outside events, rows older than LateAfter are dropped and counted as too_old,
-// a transaction with its spans and query repeats. The arrival is moved with
-// the server's clock: the fixture is an hour old, two days old, or two days in
-// the future (a clock ahead: the 2A correction moves it to the arrival first,
-// then the rule finds it recent).
+// a transaction with its spans and query repeats. The fixture is an hour old,
+// two days old, or two days in the future, sent now (sent_at): the 2A
+// correction moves a trace from the future to the arrival first, then the
+// rule finds it recent. A check-in has no time but sent_at: with the drift
+// correction it is too old only when sent_at is beyond it (clock_test.go).
 func TestIntegrationOldRowsAreDropped(t *testing.T) {
 	const laravel, vue = "sentry.php.laravel/4.31.0/", "sentry.javascript.vue/11.23.0/"
 	for _, tt := range []struct {
@@ -210,17 +168,15 @@ func TestIntegrationOldRowsAreDropped(t *testing.T) {
 		{"transaction with spans and repeats", laravel + "n-plus-one-transaction", 1, keyA},
 		{"span v2 segments", vue + "pageload-stream-span", 2, keyB},
 		{"logs", laravel + "unhandled-exception-log", 1, keyA},
-		{"check-in", laravel + "scheduler-check_in-ok", 1, keyA},
 	} {
-		body := readFile(t, "../../../../fixtures/envelopes/"+tt.file+".envelope")
-		at := fixtureTime(t, body)
+		raw := readFile(t, "../../../../fixtures/envelopes/"+tt.file+".envelope")
 		var kept string // rows written by the hour-old copy
 		for _, age := range []time.Duration{time.Hour, 48 * time.Hour, -48 * time.Hour} {
 			t.Run(fmt.Sprintf("%s %s old", tt.name, age), func(t *testing.T) {
 				h, admin, _ := lateHarness(t)
-				arrival := at.Add(age)
-				h.srv.now = func() time.Time { return arrival }
-				send(t, h, tt.project, tt.key, body)
+				// Rows of age, sent now by a host whose clock is right: no drift to correct.
+				arrival := time.Now()
+				send(t, h, tt.project, tt.key, sentAt(retime(t, raw, arrival.Add(-age)), arrival))
 
 				rows := query[string](t, admin, `select concat_ws(' ', (select count(*) from transactions), (select count(*) from spans),
 					(select count(*) from query_repeats), (select count(*) from logs), (select count(*) from check_ins), (select count(*) from monitors))`)

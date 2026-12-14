@@ -179,7 +179,23 @@ nella stessa transazione in cui li scrive:
 Il worker consuma `issue_activity` con `SELECT … FOR UPDATE SKIP LOCKED` e ne ricava le consegne
 degli alert (vedi [Alert](#alert-1c-1)), e fa la manutenzione.
 
-**Timestamp.** `ts` è il timestamp dell'evento. Se manca, è più vecchio di **24 ore** rispetto alla
+**Correzione dell'orologio.** Prima di ogni altra regola sui timestamp, ingest corregge l'orologio
+dell'host che ha mandato l'envelope, come fa Relay di Sentry (`ClockDriftProcessor` in
+`relay-event-normalization`, attivo solo se l'header ha `sent_at`): `sent_at` è l'ora dell'SDK all'invio,
+quindi `ricezione − sent_at` è di quanto sbaglia il suo orologio, e tutti i timestamp degli item (eventi,
+transaction e span, log, il `ts` dei check-in, che è `sent_at`) si spostano di quella differenza.
+- Si corregge oltre **60 secondi** di differenza, in tutte e due le direzioni (Relay corregge da 55
+  minuti: sotto, la differenza la fanno il ritardo di rete e i retry). La correzione si arrotonda al
+  secondo, così il retry di un envelope, rimandato con un `sent_at` nuovo, riceve gli stessi timestamp
+  salvo che il ritardo di rete attraversi un secondo, e la deduplica tiene.
+- Oltre **30 giorni** la correzione non si applica: `sent_at` viene dall'SDK, ed è un dato ostile.
+- Senza `sent_at` (o non leggibile) nessuna correzione.
+- Il payload di un evento tiene il timestamp dell'SDK; `ts` e la regressione usano quello corretto.
+- Un envelope rimandato tale e quale più di un minuto dopo (stesso `sent_at`) è indistinguibile da un
+  orologio indietro: le sue righe si spostano del ritardo. Un check-in non ha un timestamp suo, quindi
+  dopo la correzione il suo `ts` è sempre l'ora di arrivo quando `sent_at` si discosta di più di un minuto.
+
+**Timestamp.** `ts` è il timestamp dell'evento, dopo la correzione dell'orologio. Se manca, è più vecchio di **24 ore** rispetto alla
 ricezione o più di 1 minuto nel futuro, si usa l'orario di ricezione; l'originale resta nel `payload`, e
 il dettaglio dell'evento mostra "occurred at" (dal payload) e "received at" quando differiscono di più
 di un minuto. `received_at` si salva sempre. Le 24 ore sono un vincolo, non una scelta di prodotto: i
@@ -758,8 +774,9 @@ Dati e calcolo degli stati, nessuna vista: le viste sono la 3B.
     I `GRANT` di `ronda_ingest` sono per colonna: `state`, `next_expected_at`, `evaluated_at` e `muted`
     non gli sono scrivibili, sono del worker e della dashboard.
   - **Un check-in senza timestamp.** L'item `check_in` non ha un timestamp: `ts` è il `sent_at`
-    dell'header dell'envelope, se c'è e passa le stesse regole del timestamp degli eventi, altrimenti
-    l'orario di ricezione. Così un envelope rimandato tale e quale ha lo stesso `ts`.
+    dell'header dell'envelope dopo la correzione dell'orologio (4A), se c'è e passa le stesse regole del
+    timestamp degli eventi, altrimenti l'orario di ricezione. Un envelope rimandato entro un minuto ha lo
+    stesso `ts`; più tardi la correzione lo porta all'ora di arrivo.
   - **Deduplica:** `check_ins` è unico su `(project_id, check_in_id, status, ts)`. Uno stesso
     `check_in_id` ha più righe, una per stato (`in_progress`, poi `ok` o `error`); un envelope
     rimandato ripete stato e `sent_at` e non aggiunge nulla. Il monitor si aggiorna solo dalle righe

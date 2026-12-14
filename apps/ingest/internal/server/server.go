@@ -271,6 +271,8 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 		items = []envelope.Item{{Type: "event", Payload: body}}
 	}
 
+	drift := clockDrift(sentAt, received)
+
 	// Parse everything before buffering anything, so a bad item rejects the
 	// whole request; then rate limit item by item.
 	var parsed []limitedItem
@@ -279,7 +281,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 	for _, it := range items {
 		switch it.Type {
 		case "event":
-			row, err := s.row(it.Payload, headerEventID, projectID, received)
+			row, err := s.row(it.Payload, headerEventID, projectID, received, drift)
 			if err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
@@ -291,6 +293,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			move(drift, []*event.Transaction{tx}, tx.Spans)
 			s.shift(tx.Start, received, []*event.Transaction{tx}, tx.Spans)
 			spans := tx.Spans
 			tx.Spans = nil
@@ -307,6 +310,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				free++
 				continue
 			}
+			move(drift, txs, spans)
 			s.shift(earliest(txs, spans), received, txs, spans)
 			if s.tooOld(earliest(txs, spans), received) {
 				dropOld(outcomes, projectID, received, map[string]int{"transaction": len(txs), "span": len(spans)})
@@ -324,6 +328,9 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				return
 			}
 			// The item has no timestamp: sent_at, which a resent envelope repeats.
+			if !sentAt.IsZero() {
+				sentAt = sentAt.Add(drift)
+			}
 			if s.tooOld(sentAt, received) {
 				dropOld(outcomes, projectID, received, map[string]int{"monitor": 1})
 				continue
@@ -338,6 +345,9 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 			}
 			kept := logs[:0]
 			for _, l := range logs {
+				if !l.Timestamp.IsZero() {
+					l.Timestamp = l.Timestamp.Add(drift)
+				}
 				if s.tooOld(l.Timestamp, received) {
 					continue
 				}
@@ -569,13 +579,16 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, 
 	return body, 0, nil
 }
 
-func (s *Server) row(payload []byte, headerEventID string, projectID int64, received time.Time) (store.Row, error) {
+func (s *Server) row(payload []byte, headerEventID string, projectID int64, received time.Time, drift time.Duration) (store.Row, error) {
 	e, err := event.Parse(payload, headerEventID, event.DefaultLimits)
 	if err != nil {
 		return store.Row{}, err
 	}
 	if e.ID == [16]byte{} {
 		rand.Read(e.ID[:])
+	}
+	if !e.Timestamp.IsZero() {
+		e.Timestamp = e.Timestamp.Add(drift) // the payload keeps the SDK's
 	}
 	ts := s.eventTime(e.Timestamp, received)
 	occurred := ts
@@ -640,13 +653,48 @@ func (s *Server) shift(start, received time.Time, txs []*event.Transaction, span
 	if start.IsZero() || !start.After(received.Add(time.Minute)) {
 		return
 	}
-	d := received.Sub(start)
+	move(received.Sub(start), txs, spans)
+}
+
+// move shifts transactions and spans by d.
+func move(d time.Duration, txs []*event.Transaction, spans []event.Span) {
+	if d == 0 {
+		return
+	}
 	for _, t := range txs {
 		t.Start = t.Start.Add(d)
 	}
 	for i := range spans {
 		spans[i].Start = spans[i].Start.Add(d)
 	}
+}
+
+// Clock drift correction, as Sentry's Relay does it (ClockDriftProcessor in
+// relay-event-normalization, docs/architecture.md, "Elaborazione
+// nell'ingestion"): the envelope's sent_at is the SDK's clock when it sent
+// it, so received - sent_at is how far that clock is off, and every
+// timestamp of the envelope moves by it before the rules on old and future
+// rows. Relay corrects from 55 minutes; Ronda from minDrift.
+const (
+	minDrift = time.Minute
+	// maxDrift: sent_at comes from the SDK. A larger "drift" is a hostile or
+	// broken header, and is ignored rather than trusted.
+	maxDrift = 30 * 24 * time.Hour
+)
+
+// clockDrift is the correction for an envelope sent at sentAt, in whole
+// seconds, so the retry of an envelope, sent again with a new sent_at, gets
+// the same timestamps unless the network delay crosses a second; 0 without
+// sent_at, within minDrift or beyond maxDrift.
+func clockDrift(sentAt, received time.Time) time.Duration {
+	if sentAt.IsZero() {
+		return 0
+	}
+	d := received.Sub(sentAt)
+	if d.Abs() <= minDrift || d.Abs() > maxDrift {
+		return 0
+	}
+	return d.Round(time.Second)
 }
 
 func earliest(txs []*event.Transaction, spans []event.Span) time.Time {

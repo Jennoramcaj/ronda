@@ -515,14 +515,29 @@ func fixtureFiles(t *testing.T, sdk string) []string {
 	return files
 }
 
+// readFile reads a file; an envelope comes moved to now (retime), so that
+// fixtures recorded on a given day meet the production rules on old rows
+// whatever the day the tests run.
 func readFile(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.HasSuffix(name, ".envelope") {
+		return data
+	}
+	// The same file in a test is the same envelope: a resend is a retry.
+	key := t.Name() + "\x00" + name
+	if cached, ok := fixtureCache.Load(key); ok {
+		return cached.([]byte)
+	}
+	data = retime(t, data, time.Now())
+	fixtureCache.Store(key, data)
 	return data
 }
+
+var fixtureCache sync.Map
 
 func TestAnEnvelopeLargerThanTheBufferIsRejectedForGood(t *testing.T) {
 	cfg := testConfig()
