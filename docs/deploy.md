@@ -361,110 +361,66 @@ vecchio gira sullo schema nuovo. Funziona quando la release ha solo aggiunto tab
 (la regola per ogni migrazione); se una release ha tolto o rinominato qualcosa, il rollback del codice
 non basta e serve il ripristino di un backup precedente (sezione 8), perdendo i dati ricevuti dopo.
 
-### Aggiornare alla fase 2 (trace)
+Le migrazioni si possono correggere solo **fino al primo deploy**; da lì sono solo additive tra due
+release, ed è questo che rende possibile il rollback del codice.
 
-La fase 2 aggiunge transaction, span, aggregati continui (che usano `timescaledb_toolkit`), le viste di
-performance e la trace. La procedura è stata provata su `compose.local.yml` partendo da un database con
-lo schema e i dati della fase 1 (immagine di `main`, toolkit assente): migrazioni al primo colpo, issue,
-alert e consegne della fase 1 intatti, dati di performance visibili, `restore-test.sh` verde.
+## 9b. Progetti, SDK e spazio
 
-1. **Backup Now** sulla risorsa database (sezione 8).
-2. **`db-setup.sql` aggiornato**, come superuser: crea `timescaledb_toolkit` se manca (solo il superuser
-   può), e non tocca il resto. Copia sul server il `deploy/db-setup.sql` della release:
+Il primo deploy installa le fasi 1–4 insieme: niente passi di aggiornamento tra le fasi. Dopo il primo
+avvio:
 
-   ```sh
-   docker exec -i $DB psql -U postgres -d ronda -v ronda_password='<password-di-ronda>' -f - < db-setup.sql
-   docker exec $DB psql -U postgres -d ronda -Atc "select extname from pg_extension"   # timescaledb_toolkit
-   ```
-
-3. Rilascia come al solito. `web` e `worker` eseguono 9 migrazioni. Se il passo 2 manca, restano
-   `unhealthy` e nel log c'è `the timescaledb_toolkit extension is missing: run deploy/db-setup.sql ...`:
-   esegui il passo 2 e riavvia la risorsa Compose, la migrazione riparte da sola.
-4. Verifica:
-
-   ```sh
-   docker exec $DB psql -U postgres -d ronda -Atc "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'"   # 8
-   docker exec $DB psql -U postgres -d ronda -Atc "select j.hypertable_name, s.last_run_status, s.total_failures from timescaledb_information.jobs j join timescaledb_information.job_stats s using (job_id) where j.proc_name like 'policy_refresh%'"
-   docker exec $DB psql -U postgres -d ronda -Atc "select id, errors_per_minute, transactions_per_minute from projects"
-   ```
-
-   I job partono un intervallo dopo la migrazione (un minuto i refresh al minuto, un'ora gli orari): dopo
-   qualche minuto i refresh al minuto sono `Success` e senza fallimenti. `errors_per_minute` ha i valori di
-   `events_per_minute`.
-5. **Limiti dei progetti.** Nelle impostazioni di ogni progetto, `Transactions per minute` (default
-   60.000) sopra il picco di richieste al minuto dell'app: le transaction oltre il limite si scartano e si
-   contano in `client_outcomes` con reason `rate_limited`. `RONDA_IP_PER_MINUTE` vale ora solo per le
-   richieste dei browser: un server Laravel non è più limitato per IP.
-6. **SDK.** Nelle app Laravel `SENTRY_TRACES_SAMPLE_RATE` (per esempio `1.0`, o meno con traffico alto:
-   i conteggi si estrapolano). Per avere le 404 senza route tra le richieste,
-   `SENTRY_TRACE_MISSING_ROUTES_ENABLED=true`. Nelle app JavaScript, `tracePropagationTargets` con il
-   dominio del backend, così la trace va dal browser al server.
-
-Il rollback alla fase 1 resta possibile: la fase 2 aggiunge solo tabelle e colonne (`events.trace_id`,
-`events.transaction`, `projects.n_plus_one_threshold`, `errors_per_minute`, `transactions_per_minute`) e
-lo schema `aggregates`; `events_per_minute` resta, aggiornata insieme a `errors_per_minute`, e il codice
-vecchio torna a contare le transaction come item non gestiti.
-
-`RONDA_MAX_SPAN_GROUPS` (default 20.000) limita i gruppi di span per progetto: una chiave DSN finita in
-mani sbagliate non può far crescere `span_groups` senza fine. Oltre il tetto gli span nuovi finiscono in
-"(group limit reached)" e si contano in `client_outcomes` (`span_group_limit`):
-
-```sh
-docker exec $DB psql -U postgres -d ronda -Atc "select project_id, count(*) from span_groups group by 1 order by 2 desc limit 5"
-docker exec $DB psql -U postgres -d ronda -Atc "select project_id, sum(quantity) from client_outcomes where reason = 'span_group_limit' group by 1"
-```
-
-**Spazio.** Uno span occupa circa 300 byte con i suoi indici finché il suo chunk non è compresso (il
-primo giorno), circa 30 dopo; gli aggregati al minuto, compressi dopo due giorni, sono dello stesso ordine
-degli span compressi. Con 50 transaction al secondo da 30 span sono circa 40 GB per il giorno corrente e
-4 GB per ognuno dei 6 giorni successivi: tienine conto nel volume.
-
-### Aggiornare alla fase 3 (job, monitor e log)
-
-**Prova (3B).** Su `compose.local.yml`, da un database con lo schema e i dati della fase 1 creati
-dall'immagine di `main` (hotfix dei timestamp compreso: 10 migrazioni, `db-setup.sql` di `main`, un
-utente, 7 issue di cui una risolta, client report, la regola e il canale di default, una consegna
-inviata) all'immagine di `fase-3`: `db-setup.sql` della release (aggiunge `timescaledb_toolkit`),
-16 migrazioni al primo colpo, issue identiche (stesso hash di stato, `resolved_at` e conteggi),
-consegna intatta, la regola di default con `monitor_missed` e `monitor_failed`, 12 aggregati; job,
-comandi, scheduler e log ricevuti dall'ingest nuovo e visibili nelle viste; `restore-test.sh` verde.
-`restore-test.sh` confronta anche i conteggi degli aggregati orari: dopo un backfill (righe arrivate
-ore dopo il loro bucket al minuto, già materializzato vuoto) la copia può differire dall'originale
-finché un refresh completo non li allinea; con dati arrivati in tempo reale non succede.
-
-La 3A aggiunge le colonne dei job a `transactions`, `job_stats_1m`/`_1h`/`_1d`, `monitors`, `check_ins`,
-`monitor_activity`, `logs`, `log_counts_1m` e `projects.logs_per_minute`: 6 migrazioni, solo additive,
-nessun passo da superuser (il toolkit c'è già dalla fase 2).
-
-1. **Backup Now** sulla risorsa database e rilascio come al solito.
-2. Verifica:
+1. **Verifica** gli aggregati e i loro job:
 
    ```sh
    docker exec $DB psql -U postgres -d ronda -Atc "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'"   # 12
-   docker exec $DB psql -U postgres -d ronda -Atc "select name, triggers from alert_rules"   # le regole di default con monitor_missed e monitor_failed
+   docker exec $DB psql -U postgres -d ronda -Atc "select j.hypertable_name, s.last_run_status, s.total_failures from timescaledb_information.jobs j join timescaledb_information.job_stats s using (job_id) where j.proc_name like 'policy_refresh%'"
    ```
 
-3. **Timestamp vecchi.** Da questa release ingest scarta transaction, span, check-in e log più vecchi
-   di 24 ore (`too_old` in `client_outcomes`); gli eventi restano e prendono l'orario di ricezione.
-   Un'app con l'orologio indietro di più di un giorno perde i suoi job e log:
+   I job partono un intervallo dopo le migrazioni (un minuto i refresh al minuto, un'ora gli orari):
+   dopo qualche minuto sono `Success` e senza fallimenti. Se manca `timescaledb_toolkit`, `web` e `worker`
+   restano `unhealthy` con `the timescaledb_toolkit extension is missing: run deploy/db-setup.sql ...`:
+   esegui `db-setup.sql` (sezione 2) e riavvia la risorsa Compose.
+2. **Limiti dei progetti**, nelle impostazioni di ognuno: `Errors per minute` (default 1.000),
+   `Transactions per minute` (default 60.000, sopra il picco di richieste al minuto dell'app) e
+   `Logs per minute` (default 120.000). Gli item oltre il limite si scartano e si vedono nella pagina
+   **Usage** del progetto, con un avviso. `RONDA_IP_PER_MINUTE` vale solo per le richieste dei browser.
+3. **SDK.**
+   - Laravel: `SENTRY_TRACES_SAMPLE_RATE` (per esempio `1.0`, o meno con traffico alto: i conteggi si
+     estrapolano); `SENTRY_TRACE_MISSING_ROUTES_ENABLED=true` per avere le 404 senza route tra le
+     richieste; `->sentryMonitor('<slug>')` sui comandi schedulati da sorvegliare (`checkInMargin` e
+     `maxRuntime` in minuti; senza, 1 e 30); `SENTRY_ENABLE_LOGS=true` e il canale `sentry_logs` nello
+     stack per i log. I job in coda arrivano da soli con il tracing attivo.
+   - JavaScript: `tracePropagationTargets` con il dominio del backend, così la trace va dal browser al
+     server.
+4. **Worker.** Lo stato dei monitor lo calcola il tick `monitors.evaluate` (ogni 30 s): senza worker i
+   monitor restano `unknown` e non arriva nessun alert. Il worker pota anche i gruppi di span non più
+   usati, una volta alla settimana.
+5. **Orologi.** Ingest corregge l'orologio di un host con il `sent_at` dell'envelope (oltre 60 s di
+   differenza, fino a 30 giorni). Oltre le 24 ore dopo la correzione, gli eventi prendono l'orario di
+   ricezione e il resto si scarta come `too_old`, visibile nella pagina Usage.
 
-   ```sh
-   docker exec $DB psql -U postgres -d ronda -Atc "select project_id, category, sum(quantity) from client_outcomes where reason = 'too_old' group by 1, 2"
-   ```
+`RONDA_MAX_SPAN_GROUPS` (default 20.000) limita i gruppi di span per progetto: una chiave DSN finita in
+mani sbagliate non può far crescere `span_groups` senza fine. Oltre il tetto gli span nuovi finiscono in
+"(group limit reached)" e si contano come `span_group_limit` (pagina Usage):
 
-4. **SDK.** Nelle app Laravel, `->sentryMonitor('<slug>')` sui comandi schedulati che vuoi sorvegliare
-   (`checkInMargin` e `maxRuntime` in minuti; senza, valgono 1 e 30); `SENTRY_ENABLE_LOGS=true` e il
-   canale `sentry_logs` nello stack per i log. I job in coda arrivano da soli se il tracing è attivo.
-5. **Worker.** Lo stato dei monitor lo calcola il tick `monitors.evaluate` (ogni 30 s) del worker: senza
-   worker in piedi i monitor restano `unknown` e non arriva nessun alert.
+```sh
+docker exec $DB psql -U postgres -d ronda -Atc "select project_id, count(*) from span_groups group by 1 order by 2 desc limit 5"
+```
 
-**Spazio dei log.** Circa 570 byte per log con gli indici il primo giorno, 135 dopo la compressione: 10
-milioni di log al giorno sono ~5,4 GB per il giorno corrente e ~1,3 GB per ognuno dei 29 successivi.
+**Spazio.**
+- Uno span occupa circa 300 byte con i suoi indici finché il suo chunk non è compresso (il primo
+  giorno), circa 30 dopo; gli aggregati al minuto, compressi dopo due giorni, sono dello stesso ordine
+  degli span compressi. Con 50 transaction al secondo da 30 span sono circa 40 GB per il giorno corrente
+  e 4 GB per ognuno dei 6 giorni successivi.
+- Un log occupa circa 570 byte con gli indici il primo giorno, 135 dopo la compressione: 10 milioni di
+  log al giorno sono ~5,4 GB per il giorno corrente e ~1,3 GB per ognuno dei 29 successivi.
 
-**Rollback.** Possibile: le migrazioni aggiungono soltanto. L'unica modifica ai dati è l'aggiunta di
-`monitor_missed` e `monitor_failed` ai trigger delle regole di default: l'immagine della fase 2 le
-ignora nella consegna, ma il suo form rifiuta più di due trigger, quindi quelle regole non si salvano dal
-form finché non si torna alla fase 3 (o si tolgono i due trigger a mano nel database).
+**Prova in locale (4A)** su `compose.local.yml`, da un database vuoto: `db-setup.sql`, 26 migrazioni al
+primo colpo, 23 ore di dati di tutte le fasi mandati a ingest nel primo minuto, con il loro orario (un
+backfill), `restore-test.sh` verde senza refresh manuali degli aggregati. Gli aggregati al minuto
+assorbono un backfill a lotti di 3 ore per run: 23 ore arrivate prima del primo refresh sono complete
+dopo 13 run (13 minuti); prima, `restore-test.sh` può vedere conteggi orari diversi tra originale e
+copia, perché la copia ricalcola il watermark.
 
 ## 10. Migrazione da GlitchTip
 

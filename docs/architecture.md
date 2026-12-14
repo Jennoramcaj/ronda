@@ -1104,6 +1104,11 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   mail lo escapa `html/template` e non entra nell'oggetto, Slack e Discord lo ricevono neutralizzato.
   I check-in non hanno un limite al minuto: una chiave in mani sbagliate può riempire `check_ins` del
   proprio progetto fino alla retention, non crea monitor oltre il tetto.
+- **`sent_at` ostile (review 4A).** La correzione dell'orologio usa un dato dell'SDK: si applica solo tra
+  60 secondi e 30 giorni di differenza, e sempre **prima** delle regole sulle righe vecchie e future, che
+  restano l'ultima parola. Un `sent_at` inventato può spostare le righe del proprio envelope dentro le
+  ultime 24 ore, come già i loro timestamp, ma non metterle in un chunk compresso né nel futuro; un
+  check-in corretto prende l'orario di arrivo. Il valore si legge solo come RFC 3339.
 - **Nessuna riga in un chunk compresso.** In un chunk compresso ogni inserimento controlla l'indice unico
   decomprimendo i batch con cui potrebbe confliggere: con timestamp sparsi sul giorno, come li manderebbe
   un attaccante, ogni riga decomprime un batch di 1.000. Con la chiave DSN di un progetto (pubblica in un
@@ -1156,6 +1161,16 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   lo stato resta del worker. Body, attributi, slug e frase dello schedule si mostrano come testo.
 - Ricerca testuale nei log (punto aperto della review 3B, **chiuso nella 4A**): costa fino a 5 s di una
   connessione del pool, quindi al massimo 2 per utente e 4 per processo, e oltre la risposta è immediata.
+  I limiti sono per processo `web`: con più repliche si moltiplicano.
+- **Review 4A.** La pagina Usage cerca il progetto attraverso l'organizzazione come ogni vista (`404`
+  da fuori, test nella matrice e in `TestChildrenAreFoundThroughTheirParent`), filtra ogni query per
+  `project_id` e mostra reason e categorie dei client report (testo dell'SDK, al massimo 200 byte) come
+  testo. Il job `monitors.delete_check_ins` e la pulizia di `span_groups` lavorano su id, con SQL
+  costante. Le migrazioni corrette tolgono un `GRANT` a `ronda_ingest` (`events_per_minute`) e ne
+  allargano uno alla colonna `source` di `client_outcomes`, con le righe del README di ingest
+  confrontate dal test dei permessi. `govulncheck` e `npm audit` puliti; Trivy pulito sui binari, con
+  quattro avvisi Debian di gravità sconosciuta (`ca-certificates`, `tzdata`) sull'immagine distroless di
+  base, che è già l'ultima pubblicata.
 
 ### Dati personali
 - Binding SQL disattivati di default e scrubbing lato server delle chiavi sensibili (`password`,

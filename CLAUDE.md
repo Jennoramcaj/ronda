@@ -14,8 +14,11 @@ span con aggregati continui, viste di performance e trace (`apps/web/telemetry`,
 aggregati); 3 job, comandi, scheduler (stato dei monitor solo dal tick `monitors.evaluate` del worker) e
 log strutturati, con le loro viste. **Timestamp vecchi:** un evento più vecchio di 24 ore
 (`store.LateAfter`) si salva alla ricezione, le righe delle altre hypertable si scartano (`too_old` in
-`client_outcomes`): nessuna riga finisce in un chunk compresso. Fase in corso: **4A**, il debito tecnico
-delle fasi 1–3 (niente funzioni nuove, che sono la 4B, né pubblicazione, la 4C). Non anticipare il lavoro delle fasi successive.
+`client_outcomes`): nessuna riga finisce in un chunk compresso. **Fase 4A completa** (debito tecnico delle fasi 1–3, `docs/architecture.md` § Debito tecnico): correzione
+dell'orologio con `sent_at`, aggregati al minuto rinfrescati 25 ore indietro a lotti, limiter con eviction,
+pagina Usage con la fonte degli scarti, pulizie, limiti delle ricerche nei log, test indipendenti dalla
+data (le fixture si spostano a "adesso" al caricamento). Prossime: 4B (funzioni nuove) e 4C
+(pubblicazione), poi il primo deploy. Non anticipare il lavoro delle fasi successive.
 
 ## Layout
 
@@ -126,6 +129,8 @@ go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chi
 - Frontend: mai `v-html`; messaggi, stack trace e SQL sempre come testo.
 - Input ostile per costruzione: buffer, reader e decompressione sempre limitati; nessuna coda illimitata.
 - Prima le fixture, poi il codice: parser e viste si testano su envelope reali in `fixtures/envelopes/`.
+  Nei test di ingest le fixture si leggono con `readFile`, che le sposta in blocco a "adesso" (`retime`):
+  le regole di produzione su righe vecchie, retention e orologio restano attive in tutti i test.
 - Normalizzazione SQL e fingerprint con test a tabella in `pkg/telemetry`.
 - Ogni fase si chiude con una review di sicurezza del codice.
 - Niente nuove dipendenze (Go o npm) senza chiedere.
