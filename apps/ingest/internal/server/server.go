@@ -465,8 +465,7 @@ type limitedItem struct {
 
 // allow takes the item's tokens from its project's bucket: errors_per_minute
 // for events, transactions_per_minute for transactions and segments
-// (docs/architecture.md, "Trace e correzioni"), logs_per_minute for logs
-// ("Job, monitor e log").
+// (docs/architecture.md, "Rate limit"), logs_per_minute for logs.
 func (s *Server) allow(p store.Project, it limitedItem) (bool, time.Duration) {
 	if it.cost == 0 {
 		return true, 0

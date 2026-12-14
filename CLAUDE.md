@@ -14,7 +14,7 @@ span con aggregati continui, viste di performance e trace (`apps/web/telemetry`,
 aggregati); 3 job, comandi, scheduler (stato dei monitor solo dal tick `monitors.evaluate` del worker) e
 log strutturati, con le loro viste. **Timestamp vecchi:** un evento più vecchio di 24 ore
 (`store.LateAfter`) si salva alla ricezione, le righe delle altre hypertable si scartano (`too_old` in
-`client_outcomes`): nessuna riga finisce in un chunk compresso. **Fase 4A completa** (debito tecnico delle fasi 1–3, `docs/architecture.md` § Debito tecnico): correzione
+`client_outcomes`): nessuna riga finisce in un chunk compresso. **Fase 4A completa** (debito tecnico delle fasi 1–3): correzione
 dell'orologio con `sent_at`, aggregati al minuto rinfrescati 25 ore indietro a lotti, limiter con eviction,
 pagina Usage con la fonte degli scarti, pulizie, limiti delle ricerche nei log, test indipendenti dalla
 data (le fixture si spostano a "adesso" al caricamento). **Fase 4B completa:** release health (item

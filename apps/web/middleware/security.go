@@ -10,7 +10,7 @@ import (
 )
 
 // SecurityHeaders adds the dashboard's security headers to every response
-// (docs/architecture.md, "Sicurezza → Dashboard"): a CSP whose scripts need
+// (docs/architecture.md, "Sicurezza", "Dashboard"): a CSP whose scripts need
 // the request's nonce, a same-origin Referrer-Policy, a Permissions-Policy
 // that turns off every powerful feature, and HSTS on HTTPS requests.
 type SecurityHeaders struct {

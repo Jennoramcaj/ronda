@@ -161,7 +161,7 @@ type AttemptIssue struct {
 // back to the retention (transactionRetention): compressed batches are
 // skipped by their sparse index on message_id, 70-90 ms for 50 jobs over
 // 4.5 days of 1.5 million compressed attempts (docs/architecture.md,
-// "Viste della 3B").
+// "Job, comandi e scheduler").
 const (
 	recentJobsWindow     = 24 * time.Hour
 	transactionRetention = 30 * 24 * time.Hour

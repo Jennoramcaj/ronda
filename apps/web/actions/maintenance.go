@@ -35,7 +35,7 @@ func PruneSpanGroupsWeekly(ctx context.Context) error {
 const pruneBatch = 1000
 
 // PruneSpanGroups deletes the span groups that no span of the retention uses
-// any more (docs/architecture.md, "Debito tecnico"): span_stats_1h, real-time,
+// any more (docs/architecture.md, "Worker"): span_stats_1h, real-time,
 // covers the 13 months of the hourly aggregates and, above its watermark, the
 // per-minute ones and the raw spans, so a group missing from it is in no
 // aggregate and no span. A group created in the last day stays: ingest may be

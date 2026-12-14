@@ -1,6 +1,6 @@
 # Gate della fase 2: Ronda e Nightwatch in parallelo
 
-Criterio del gate (`docs/architecture.md`, "Funzionalità per fasi"): numeri coerenti con Nightwatch sulla
+Criterio del gate (`docs/architecture.md`, "Fasi e gate"): numeri coerenti con Nightwatch sulla
 stessa app, in parallelo. Questo documento dice come far girare i due strumenti sulla stessa app
 Laravel, quali metriche confrontare, quale scostamento accettiamo e perché ci aspettiamo differenze.
 
