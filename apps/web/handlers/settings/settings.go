@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/handlers/notificationsettings"
 	"app/models"
 )
 
@@ -31,7 +32,11 @@ func Edit(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	return inertia.Render("settings/Account", inertia.Props{"alertMutes": mutes, "pendingEmail": pending})
+	notifications, err := notificationsettings.Of(r, user.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+	return inertia.Render("settings/Account", inertia.Props{"alertMutes": mutes, "pendingEmail": pending, "notifications": notifications})
 }
 
 func Update(r *web.Request) *web.Response {

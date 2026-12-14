@@ -8,8 +8,9 @@ import ConfirmsPassword from '@/components/ConfirmsPassword.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import TextField from '@/components/TextField.vue';
 
-defineProps<{
+const props = defineProps<{
     alertMutes: { organization_id: number; name: string; muted: boolean }[];
+    notifications: { assigned: boolean; status_changed: boolean };
     pendingEmail: { email: string; expires_at: string } | null;
 }>();
 
@@ -23,6 +24,10 @@ function changeEmail() {
         { email: newEmail.value },
         { preserveScroll: true, onSuccess: () => (newEmail.value = '') },
     );
+}
+
+function setNotification(key: 'assigned' | 'status_changed', on: boolean) {
+    router.put('/settings/notification-settings', { ...props.notifications, [key]: on }, { preserveScroll: true });
 }
 
 function mute(organizationId: number, muted: boolean) {
@@ -76,9 +81,34 @@ function mute(organizationId: number, muted: boolean) {
     </Card>
 
     <Card
-        title="Alert emails"
-        description="Mute an organization to stop receiving its alert emails. Webhooks are not affected."
+        title="Notifications"
+        description="Emails about your issues, and the organizations whose emails you receive. Webhooks are not affected."
     >
+        <ul class="mb-4 flex flex-col gap-2 text-sm">
+            <li>
+                <label class="flex items-center gap-2">
+                    <input
+                        type="checkbox"
+                        :checked="notifications.assigned"
+                        @change="setNotification('assigned', !notifications.assigned)"
+                        class="size-4 accent-[var(--primary)]"
+                    />
+                    Email me when an issue is assigned to me
+                </label>
+            </li>
+            <li>
+                <label class="flex items-center gap-2">
+                    <input
+                        type="checkbox"
+                        :checked="notifications.status_changed"
+                        @change="setNotification('status_changed', !notifications.status_changed)"
+                        class="size-4 accent-[var(--primary)]"
+                    />
+                    Email me when an issue I'm assigned to or I assigned changes status
+                </label>
+            </li>
+        </ul>
+        <p class="mb-2 text-sm font-medium">Muting an organization stops all its emails, alerts included.</p>
         <ul class="flex flex-col gap-2 text-sm">
             <li v-for="m in alertMutes" :key="m.organization_id">
                 <label class="flex items-center gap-2">

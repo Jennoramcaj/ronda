@@ -121,6 +121,9 @@ func lastError(err error) string {
 }
 
 func send(ctx context.Context, d *models.AlertDelivery) error {
+	if d.UserID != nil {
+		return sendPersonal(ctx, d)
+	}
 	if d.ChannelID == nil {
 		return permanent{"the channel was deleted"}
 	}
@@ -274,6 +277,75 @@ func sendEmail(ctx context.Context, channel *models.AlertChannel, m alertMessage
 		}
 	}
 	return nil
+}
+
+// sendPersonal mails a user what others did to issues they are assigned to
+// or assigned, checking again that they may and want to get it: they may
+// have left, muted the organization or turned the emails off since.
+func sendPersonal(ctx context.Context, d *models.AlertDelivery) error {
+	if d.ProjectID == nil {
+		return permanent{"the project was deleted"}
+	}
+	prefs, err := PersonalRecipients(ctx, *d.ProjectID, []int64{*d.UserID})
+	if err != nil {
+		return err
+	}
+	if len(prefs) == 0 {
+		return permanent{"the recipient left the organization or muted it, or the project is being deleted"}
+	}
+	user, err := model.Find[models.User](ctx, *d.UserID)
+	if db.IsNotFound(err) {
+		return permanent{"the recipient's account was deleted"}
+	}
+	if err != nil {
+		return err
+	}
+	p := d.Payload.V
+	if p.Project == nil {
+		return permanent{"the project was deleted"}
+	}
+	projectURL, err := urls.Route(ctx, "projects.show", "organization", p.Organization.Slug, "project", p.Project.Slug)
+	if err != nil {
+		return err
+	}
+	m := mails.IssueActivity{Organization: p.Organization.Name, Project: p.Project.Name, ProjectURL: projectURL,
+		More: max(p.Changed-len(p.Changes), 0)}
+	var firstKind string
+	for _, c := range p.Changes {
+		if !prefs[0].Wants(c.Kind) {
+			continue
+		}
+		if firstKind == "" {
+			firstKind = c.Kind
+		}
+		link, err := urls.Route(ctx, "issues.show", "organization", p.Organization.Slug, "project", p.Project.Slug, "issue", c.IssueID)
+		if err != nil {
+			return err
+		}
+		change := c.Kind
+		if c.Kind == models.ActivityAssigned {
+			change = "assigned you"
+		}
+		m.Changes = append(m.Changes, mails.ActivityLine{Actor: actorName(c.Actor), Change: change, Title: c.Title, Culprit: c.Culprit, URL: link})
+	}
+	if len(m.Changes) == 0 {
+		return permanent{"the recipient turned these emails off"}
+	}
+	m.Headline = personalHeadline(firstKind, len(m.Changes)+m.More)
+	m.Subject = fmt.Sprintf("[Ronda] %s in %s", m.Headline, oneLine(p.Project.Name))
+	return mail.To(user).Send(ctx, m)
+}
+
+// personalHeadline says what changed without any title or name, so it can
+// be the subject: "Issue assigned to you", "Issue resolved", "3 issues changed".
+func personalHeadline(kind string, n int) string {
+	switch {
+	case n != 1:
+		return mails.ChangeHeadline(n)
+	case kind == models.ActivityAssigned:
+		return "Issue assigned to you"
+	}
+	return "Issue " + kind
 }
 
 func environmentsText(envs []string) string {

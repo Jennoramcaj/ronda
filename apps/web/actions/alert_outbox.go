@@ -25,7 +25,7 @@ const AlertIssueLimit = 10
 const ClaimOutboxSQL = `
 	select a.id, a.kind, a.environments, a.actor_id, coalesce(actor.name, '') as actor_name,
 		coalesce(a.data, '{}') as data, assignee.name as assignee_name,
-		i.id as issue_id, i.project_id, i.title, i.culprit, i.level, i.times_seen
+		i.id as issue_id, i.project_id, i.title, i.culprit, i.level, i.times_seen, i.assignee_id, i.assigned_by
 	from issue_activity a join issues i on i.id = a.issue_id
 	left join users actor on actor.id = a.actor_id
 	left join users assignee on assignee.id = (a.data->>'assignee_id')::bigint
@@ -47,6 +47,31 @@ type outboxLine struct {
 	Culprit      string                       `db:"culprit"`
 	Level        string                       `db:"level"`
 	TimesSeen    int64                        `db:"times_seen"`
+	AssigneeID   *int64                       `db:"assignee_id"`
+	AssignedBy   *int64                       `db:"assigned_by"`
+}
+
+// recipients are who an activity emails, before their preferences: the new
+// assignee of an assignment; the assignee and who assigned the issue, for a
+// status change. Never who did it.
+func (l outboxLine) recipients() []int64 {
+	var ids []int64
+	switch models.ActivityTrigger(l.Kind) {
+	case models.TriggerAssigned:
+		ids = append(ids, deref(l.Data.V.AssigneeID)...)
+	case models.TriggerStatusChanged:
+		ids = append(ids, deref(l.AssigneeID)...)
+		ids = append(ids, deref(l.AssignedBy)...)
+	}
+	ids = slices.DeleteFunc(ids, func(id int64) bool { return l.ActorID != nil && id == *l.ActorID })
+	return slices.Compact(slices.Sorted(slices.Values(ids)))
+}
+
+func deref(id *int64) []int64 {
+	if id == nil {
+		return nil
+	}
+	return []int64{*id}
 }
 
 // byUser is whether a user wrote the line: an assignment or a status
@@ -101,6 +126,9 @@ func ProcessOutbox(ctx context.Context, limit int) (int, error) {
 				}
 			}
 		}
+		if err := deliveries.addPersonal(ctx, lines); err != nil {
+			return 0, err
+		}
 		if err := deliveries.create(ctx); err != nil {
 			return 0, err
 		}
@@ -112,6 +140,73 @@ func ProcessOutbox(ctx context.Context, limit int) (int, error) {
 		_, err = db.Exec(ctx, `delete from issue_activity where id in (?)`, db.In(ids))
 		return len(lines), err
 	})
+}
+
+// NotificationPrefs are the personal emails a user takes from a project.
+type NotificationPrefs struct {
+	UserID        int64 `db:"user_id"`
+	Assigned      bool  `db:"assigned"`
+	StatusChanged bool  `db:"status_changed"`
+}
+
+// Wants is whether the preferences take the emails of an activity's kind.
+func (p NotificationPrefs) Wants(kind string) bool {
+	switch models.ActivityTrigger(kind) {
+	case models.TriggerAssigned:
+		return p.Assigned
+	case models.TriggerStatusChanged:
+		return p.StatusChanged
+	}
+	return false
+}
+
+// PersonalRecipients are the users among userIDs who may get personal emails
+// about projectID, with their preferences: members of its organization who
+// haven't muted it, while the project isn't being deleted.
+func PersonalRecipients(ctx context.Context, projectID int64, userIDs []int64) ([]NotificationPrefs, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	return db.Select[NotificationPrefs](ctx, `
+		select ou.user_id, coalesce(ns.assigned, true) as assigned, coalesce(ns.status_changed, true) as status_changed
+		from projects p
+		join organization_user ou on ou.organization_id = p.organization_id and not ou.alerts_muted
+		left join notification_settings ns on ns.user_id = ou.user_id
+		where p.id = ? and p.deletion_requested_at is null and ou.user_id in (?)
+		order by ou.user_id`, projectID, db.In(userIDs))
+}
+
+// addPersonal puts the users' activity of the tick in personal emails: one
+// per recipient and project, to the recipients that PersonalRecipients
+// keeps and whose preferences want the activity.
+func (d *deliveries) addPersonal(ctx context.Context, lines []outboxLine) error {
+	wanted := map[int64][]int64{} // project → candidate recipients
+	for _, l := range lines {
+		if l.byUser() {
+			wanted[l.ProjectID] = append(wanted[l.ProjectID], l.recipients()...)
+		}
+	}
+	prefs := map[[2]int64]NotificationPrefs{}
+	for project, users := range wanted {
+		rows, err := PersonalRecipients(ctx, project, slices.Compact(slices.Sorted(slices.Values(users))))
+		if err != nil {
+			return err
+		}
+		for _, p := range rows {
+			prefs[[2]int64{project, p.UserID}] = p
+		}
+	}
+	for _, l := range lines {
+		if !l.byUser() {
+			continue
+		}
+		for _, user := range l.recipients() {
+			if p, ok := prefs[[2]int64{l.ProjectID, user}]; ok && p.Wants(l.Kind) {
+				addChange(d.personalPayload(user, l.ProjectID), l)
+			}
+		}
+	}
+	return nil
 }
 
 // ClaimMonitorOutboxSQL takes monitor_activity lines that no other worker
@@ -203,15 +298,29 @@ const (
 )
 
 // deliveries gathers the payloads of one tick, one per channel, project and
-// family, in the order they were first needed.
+// family, and one per recipient and project of the personal emails, in the
+// order they were first needed.
 type deliveries struct {
-	projects []alertProject
-	payloads map[[3]int64]*models.AlertPayload
-	order    [][3]int64
+	projects      []alertProject
+	payloads      map[[3]int64]*models.AlertPayload
+	order         [][3]int64
+	personal      map[[2]int64]*models.AlertPayload
+	personalOrder [][2]int64
 }
 
 func newDeliveries(projects []alertProject) *deliveries {
-	return &deliveries{projects: projects, payloads: map[[3]int64]*models.AlertPayload{}}
+	return &deliveries{projects: projects, payloads: map[[3]int64]*models.AlertPayload{}, personal: map[[2]int64]*models.AlertPayload{}}
+}
+
+func (d *deliveries) personalPayload(user, project int64) *models.AlertPayload {
+	k := [2]int64{user, project}
+	p, ok := d.personal[k]
+	if !ok {
+		p = newPayload(d.projects, project)
+		d.personal[k] = p
+		d.personalOrder = append(d.personalOrder, k)
+	}
+	return p
 }
 
 func (d *deliveries) payload(channel, project, family int64) *models.AlertPayload {
@@ -233,6 +342,19 @@ func (d *deliveries) create(ctx context.Context) error {
 			ChannelID:     &channel,
 			ProjectID:     &project,
 			Payload:       db.JSON[models.AlertPayload]{V: *d.payloads[k]},
+			Status:        models.DeliveryPending,
+			NextAttemptAt: now,
+		}
+		if err := model.Create(ctx, &delivery); err != nil {
+			return err
+		}
+	}
+	for _, k := range d.personalOrder {
+		user, project := k[0], k[1]
+		delivery := models.AlertDelivery{
+			UserID:        &user,
+			ProjectID:     &project,
+			Payload:       db.JSON[models.AlertPayload]{V: *d.personal[k]},
 			Status:        models.DeliveryPending,
 			NextAttemptAt: now,
 		}

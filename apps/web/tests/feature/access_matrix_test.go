@@ -231,6 +231,7 @@ func routes(w world) []route {
 		// The account's own routes: they act on the logged-in user only.
 		{"POST", "/confirm-password", form("password", "password"), toLogin, ok, ok, ok, ok},
 		{"PUT", "/settings/profile", form("name", "Renamed"), toLogin, ok, ok, ok, ok},
+		{"PUT", "/settings/notification-settings", form("assigned", "0", "status_changed", "1"), toLogin, ok, ok, ok, ok},
 		{"PUT", "/settings/password", form("current_password", "password", "password", strongPassword, "password_confirmation", strongPassword), toLogin, ok, ok, ok, ok},
 		{"DELETE", "/settings/sessions", nil, toLogin, ok, ok, ok, ok},
 		{"POST", "/settings/two-factor", nil, toLogin, ok, ok, ok, ok},

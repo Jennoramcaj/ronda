@@ -125,6 +125,7 @@ type ActivityData struct {
 type AlertDelivery struct {
 	ID            int64                 `json:"id"`
 	ChannelID     *int64                `json:"-"`
+	UserID        *int64                `json:"-"` // a personal email's recipient, instead of a channel
 	ProjectID     *int64                `json:"-"`
 	Payload       db.JSON[AlertPayload] `json:"-"`
 	Test          bool                  `json:"test" db:",default"`

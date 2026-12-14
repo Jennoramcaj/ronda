@@ -22,4 +22,5 @@ var All = []db.Migration{
 	{Name: "2026_12_17_100000_add_issue_assigned_by", Run: addIssueAssignedBy},
 	{Name: "2026_12_17_100001_add_issue_activity_of_users", Run: addIssueActivityOfUsers},
 	{Name: "2026_12_17_100002_add_project_webhooks", Run: addProjectWebhooks},
+	{Name: "2026_12_17_100003_add_personal_notifications", Run: addPersonalNotifications},
 }

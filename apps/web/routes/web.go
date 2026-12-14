@@ -32,6 +32,7 @@ import (
 	"app/handlers/members"
 	"app/handlers/memberships"
 	"app/handlers/monitors"
+	"app/handlers/notificationsettings"
 	"app/handlers/nplusone"
 	"app/handlers/organizations"
 	"app/handlers/othersessions"
@@ -85,6 +86,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Put("/settings/password", passwords.Update)
 		route.Delete("/settings/sessions", othersessions.Destroy)
 		route.Put("/settings/notifications", alertmutes.Update)
+		route.Put("/settings/notification-settings", notificationsettings.Update)
 		route.Put("/settings/email", emailchanges.Store).Middleware(middleware.RequirePassword{})
 		route.Get("/email-changes/{token}", emailchanges.Show).Name("email-changes.show")
 

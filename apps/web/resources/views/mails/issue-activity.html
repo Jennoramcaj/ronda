@@ -1,0 +1,18 @@
+{{template "mails.base" .}}
+
+{{define "content"}}
+<h1>{{.Headline}}</h1>
+<p>{{.Organization}} · {{.Project}}</p>
+{{range .Changes}}
+{{template "mail::panel" (render "activity-line" .)}}
+{{end}}
+{{if .More}}<p>And {{.More}} more.</p>{{end}}
+{{if eq (len .Changes) 1}}{{template "mail::button" (dict "Label" "Open the issue" "URL" (index .Changes 0).URL)}}{{else}}{{template "mail::button" (dict "Label" "Open the issues" "URL" .ProjectURL)}}{{end}}
+<p>You get these emails for issues assigned to you, or that you assigned. Turn them off in your account settings.</p>
+{{end}}
+
+{{define "activity-line"}}
+<strong>{{.Actor}} {{.Change}}: {{.Title}}</strong><br>
+{{if .Culprit}}{{.Culprit}}<br>{{end}}
+<a href="{{.URL}}">{{.URL}}</a>
+{{end}}
