@@ -17,6 +17,7 @@ var Ticks = []laravel.Tick{
 	{Name: "alerts.outbox", Every: 10 * time.Second, Jitter: 2 * time.Second, When: inWorker, Run: processOutbox},
 	{Name: "alerts.deliver", Every: 10 * time.Second, Jitter: 2 * time.Second, When: inWorker, Run: deliverAlerts},
 	{Name: "alerts.prune", Every: time.Hour, Jitter: 5 * time.Minute, When: inWorker, Run: actions.PruneDeliveries},
+	{Name: "api.prune", Every: time.Hour, Jitter: 5 * time.Minute, When: inWorker, Run: actions.PruneAPIKeyCalls},
 	{Name: "monitors.evaluate", Every: 30 * time.Second, Jitter: 3 * time.Second, When: inWorker, Run: evaluateMonitors},
 	// Hourly, to prune weekly whatever the worker's restarts (actions.PruneSpanGroupsWeekly).
 	{Name: "span_groups.prune", Every: time.Hour, Jitter: 5 * time.Minute, When: inWorker, Run: actions.PruneSpanGroupsWeekly},

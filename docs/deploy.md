@@ -35,15 +35,15 @@ esistono solo dopo la risorsa.
 3. **Coolify: risorsa database** con l'immagine fissata, `PGDATA` e `--user root`, la memoria, il
    setup con `deploy/db-setup.sql` e il test di persistenza ([2. Risorsa database](#2-risorsa-database)).
 4. **Coolify: risorsa Compose** con `deploy/compose.yml`, "Connect To Predefined Network", le
-   variabili di `deploy/ronda.env.example` e il dominio di ingest
+   variabili di `deploy/ronda.env.example` e i domini di ingest e del server MCP
    ([3. Risorsa Compose](#3-risorsa-compose)). Al primo avvio `web` e `worker` eseguono le migrazioni;
-   `ingest` aspetta il passo 6.
+   `mcp` parte quando `web` è sano; `ingest` aspetta il passo 6.
 5. **Tailscale:** `tailscale serve` verso la porta di `web`, `APP_URL` con l'indirizzo della tailnet,
    riavvio di `web` e `worker` ([4. Dashboard sulla tailnet](#4-dashboard-sulla-tailnet)).
 6. **Primo avvio:** password di `ronda_ingest` e riavvio di `ingest`, primo utente (diventa admin
    dell'istanza), organizzazione, 2FA, mail di prova ([5. Primo avvio](#5-primo-avvio)).
-7. **Proxy fidati:** leggi le sottoreti reali e restringi `RONDA_INGEST_TRUSTED_PROXIES` e
-   `RONDA_WEB_TRUSTED_PROXIES` (passo 3.5), poi Redeploy.
+7. **Proxy fidati:** leggi le sottoreti reali e restringi `RONDA_INGEST_TRUSTED_PROXIES`,
+   `RONDA_WEB_TRUSTED_PROXIES` e `RONDA_MCP_TRUSTED_PROXIES` (passo 3.5), poi Redeploy.
 8. **Smoke test** con la sandbox ([6. Smoke test](#6-smoke-test)) e **monitoraggio** con Uptime Kuma
    ([7. Monitoraggio](#7-monitoraggio)).
 9. **Backup** verso S3 e prova di ripristino del primo backup ([8. Backup e ripristino](#8-backup-e-ripristino)).
@@ -74,7 +74,8 @@ guardare quando qualcosa non va) sono in [`docs/operations.md`](operations.md).
 
   **Verifica** che Coolify usi queste credenziali per scaricare l'immagine (altrimenti aggiungile in
   Coolify, se la versione ha una sezione per i registry privati).
-- Un dominio per ingest (es. `ingest.example.com`) con un record DNS verso il server.
+- Un dominio per ingest (es. `ingest.example.com`) e uno per il server MCP (es. `mcp.example.com`),
+  con un record DNS verso il server.
 - Un account SMTP per le mail (reset, inviti, alert) e un bucket S3 per i backup.
 
 ## 2. Risorsa database
@@ -171,15 +172,18 @@ guardare quando qualcosa non va) sono in [`docs/operations.md`](operations.md).
    - `DATABASE_URL` con `ronda` e `RONDA_DATABASE_URL` con `ronda_ingest`, entrambi verso
      `<container-del-database>:5432/ronda`;
    - `APP_URL` come al passo 4; `RONDA_INGEST_URL=https://ingest.example.com`;
-   - `RONDA_INGEST_TRUSTED_PROXIES` e `RONDA_WEB_TRUSTED_PROXIES`, obbligatorie: al primo avvio metti
-     provvisoriamente le sottoreti del passo 5, poi restringile.
-4. **Dominio di ingest**: nel servizio `ingest` imposta il dominio `https://ingest.example.com`
-   (`SERVICE_FQDN_INGEST_8090` indica a Coolify la porta 8090). `web` e `worker` restano senza dominio.
+     `RONDA_MCP_URL=https://mcp.example.com`;
+   - `RONDA_INGEST_TRUSTED_PROXIES`, `RONDA_WEB_TRUSTED_PROXIES` e `RONDA_MCP_TRUSTED_PROXIES`,
+     obbligatorie: al primo avvio metti provvisoriamente le sottoreti del passo 5, poi restringile.
+4. **Domini pubblici**: nel servizio `ingest` imposta il dominio `https://ingest.example.com`
+   (`SERVICE_FQDN_INGEST_8090` indica a Coolify la porta 8090), nel servizio `mcp` il dominio
+   `https://mcp.example.com` (`SERVICE_FQDN_MCP_8095`, porta 8095): lo stesso di `RONDA_MCP_URL`, l'unico
+   host a cui `mcp` risponde. `web` e `worker` restano senza dominio.
 5. **Proxy fidati**, uno per servizio, ognuno solo il suo proxy (senza, ogni browser condivide un solo
    limite per IP in ingest e ogni utente un solo limite di login in web):
 
    ```sh
-   docker network inspect coolify -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'              # RONDA_INGEST_TRUSTED_PROXIES: il proxy di Coolify
+   docker network inspect coolify -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'              # RONDA_INGEST_TRUSTED_PROXIES e RONDA_MCP_TRUSTED_PROXIES: il proxy di Coolify
    docker network inspect <rete-della-risorsa> -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' # RONDA_WEB_TRUSTED_PROXIES: il gateway, come /32
    ```
 
@@ -272,6 +276,7 @@ Con Uptime Kuma (su un nodo della tailnet, per raggiungere anche la dashboard):
 |---|---|---|---|
 | Ingest | HTTP(s) | `https://ingest.example.com/healthz` | non 200: ingest fermo o database irraggiungibile |
 | Dashboard | HTTP(s) | `https://<nome-host>.<tailnet>.ts.net/healthz` | non 200: web fermo o database irraggiungibile |
+| Server MCP | HTTP(s) | `https://mcp.example.com/healthz` | non 200: mcp fermo o database irraggiungibile |
 | Eventi persi | HTTP(s) - Keyword | `https://ingest.example.com/metrics`, parola `ronda_ingest_events_dropped_total 0` | la parola manca: ingest ha perso eventi |
 
 Intervallo 60 secondi. Note:
@@ -528,6 +533,10 @@ avvio:
    firmato, "new issue" sempre, e a scelta regressioni, assegnazioni e cambi di stato). Le mail
    personali di assegnazione e di cambio di stato partono da sole con l'SMTP già configurato; ognuno
    le spegne da Account → Notifications.
+9. **Server MCP** (facoltativo). Ognuno crea le sue chiavi in Settings → API keys (scadenza obbligatoria,
+   sola lettura o lettura e scrittura, tutte le organizzazioni o alcune) e collega Claude Code o Codex con
+   i comandi del dialog: [`docs/mcp.md`](mcp.md). Prova `list_projects` da un client; l'admin vede tutte
+   le chiavi in `/admin/api-keys`.
 
 **Spazio.**
 - Uno span occupa circa 300 byte con i suoi indici finché il suo chunk non è compresso (il primo
@@ -538,7 +547,7 @@ avvio:
   log al giorno sono ~5,4 GB per il giorno corrente e ~1,3 GB per ognuno dei 29 successivi.
 
 **Prova generale (4C)** su `compose.local.yml`, da un database vuoto, seguendo questa guida: setup del
-database, test di persistenza (restart e ricreazione del container), 16 migrazioni al primo avvio (21 dalla 4D, che sullo stesso database ha eseguito le sue 5 come un aggiornamento), primo
+database, test di persistenza (restart e ricreazione del container), 16 migrazioni al primo avvio (21 dalla 4D, che sullo stesso database ha eseguito le sue 5 come un aggiornamento; 22 dalla 4E), primo
 utente, 2FA, organizzazione, un progetto per piattaforma, le sandbox Laravel (MySQL e Postgres, job,
 comandi, scheduler, log) e Vue (statica, in streaming, distribuita), dati in ogni scheda, una trace tra
 due progetti, alert via mail (issue nuove, monitor `failed` e `missed`) e via webhook firmato,
@@ -573,14 +582,19 @@ Non provabile in locale; da controllare al primo deploy, in quest'ordine:
 2. Il test di persistenza (passo 2.6) passa dopo Restart **e** dopo Redeploy.
 3. Coolify scarica l'immagine dal registry GitLab con il deploy token (passo 1).
 4. **Connect To Predefined Network** fa risolvere l'hostname del database dai servizi della Compose.
-5. `SERVICE_FQDN_INGEST_8090` instrada il dominio sulla porta 8090 con HTTPS (certificato di Coolify)
-   e la Compose non ottiene altri domini.
+5. `SERVICE_FQDN_INGEST_8090` e `SERVICE_FQDN_MCP_8095` instradano i due domini sulle porte 8090 e
+   8095 con HTTPS (certificato di Coolify) e la Compose non ottiene altri domini. Dal tuo computer
+   `curl -s -o /dev/null -w '%{http_code}' https://mcp.example.com/healthz` è `200`, `…/login` e
+   `…/.well-known/oauth-authorization-server` sono `404`.
 6. La pubblicazione `127.0.0.1:${RONDA_WEB_PORT}:8080` resta su loopback (Coolify non la riscrive) e
    `tailscale serve` la raggiunge.
 7. I proxy fidati (passo 3.5): con la dashboard su HTTPS la risposta ha l'header
    `Strict-Transport-Security`, e il rate limit di ingest vede l'IP del client e non quello del proxy.
 7b. Coolify non dà a ogni servizio tutte le variabili della risorsa: `ingest` deve avere solo le sue,
-   senza `APP_KEY` né `DATABASE_URL` (`docker inspect <container-di-ingest> --format '{{.Config.Env}}'`).
+   senza `APP_KEY` né `DATABASE_URL` (`docker inspect <container-di-ingest> --format '{{.Config.Env}}'`);
+   `mcp` solo le sue, senza `MAIL_*` né `RONDA_WEB_TRUSTED_PROXIES`.
+7c. Il proxy di Coolify non bufferizza né taglia le risposte di `mcp` (JSON, fino a qualche decina di KB):
+   `claude mcp list` dal tuo computer mostra `ronda` connesso, e una chiamata a `list_issues` risponde.
 8. Gli healthcheck dei binari compaiono in Coolify e i servizi diventano `healthy`.
 9. I backup programmati conservano proprietari e `GRANT` (passo 8.4): la prova di ripristino del primo
    backup deve passare.

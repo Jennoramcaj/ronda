@@ -27,6 +27,8 @@ x-web-environment: &web-environment
   LOG_LEVEL: ${LOG_LEVEL:-info}
   DATABASE_URL: ${DATABASE_URL:?}
   RONDA_INGEST_URL: ${RONDA_INGEST_URL:?}
+  # The mcp service's public URL: the API keys page shows it in the commands for the clients.
+  RONDA_MCP_URL: ${RONDA_MCP_URL:?set RONDA_MCP_URL to the domain of the mcp service (docs/deploy.md)}
   SESSION_DRIVER: database
   # Sessions hold flashed recovery codes and invitation links for a request: encrypted with APP_KEY
   # (docs/security-review.md, auth 6).
@@ -86,6 +88,50 @@ services:
       interval: 30s
       timeout: 10s
       start_period: 60s
+      retries: 3
+    stop_grace_period: 30s
+    mem_limit: 256m
+
+  # The MCP server for Claude Code and Codex: public, like ingest, behind Coolify's proxy, with only
+  # POST /mcp and GET /healthz (docs/architecture.md, "Server MCP"). It doesn't migrate: it starts
+  # once web is healthy.
+  mcp:
+    <<: *ronda
+    command: ["ronda-web", "ronda:mcp"]
+    environment:
+      # Coolify gives the service the domain set in its UI and routes it to port 8095.
+      - SERVICE_FQDN_MCP_8095
+      - APP_NAME=${APP_NAME:-Ronda}
+      - APP_ENV=production
+      - APP_DEBUG=false
+      - APP_KEY=${APP_KEY:?}
+      # The dashboard's address: the tools' links point there.
+      - APP_URL=${APP_URL:?}
+      - LOG_CHANNEL=stdout
+      - LOG_FORMAT=json
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - DATABASE_URL=${DATABASE_URL:?}
+      # The rate limits of the keys live in the database cache, shared with web.
+      - CACHE_STORE=database
+      - QUEUE_CONNECTION=database
+      - RONDA_MCP_ADDR=0.0.0.0:8095
+      # Its public URL: in production it answers only this host.
+      - RONDA_MCP_URL=${RONDA_MCP_URL:?set RONDA_MCP_URL to the domain of the mcp service (docs/deploy.md)}
+      # Coolify's proxy in front of mcp; required, since without it every client shares one limit of
+      # failed attempts per IP.
+      - RONDA_MCP_TRUSTED_PROXIES=${RONDA_MCP_TRUSTED_PROXIES:?set RONDA_MCP_TRUSTED_PROXIES (docs/deploy.md)}
+      - RONDA_LOG_SEARCHES=${RONDA_LOG_SEARCHES:-4}
+      - RONDA_LOG_SEARCHES_PER_USER=${RONDA_LOG_SEARCHES_PER_USER:-2}
+    expose: ["8095"]
+    tmpfs: [/tmp, /app/storage]
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/ronda-web", "ronda:healthcheck", "--mcp"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
       retries: 3
     stop_grace_period: 30s
     mem_limit: 256m

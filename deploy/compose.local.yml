@@ -7,7 +7,7 @@
 #
 # The database is configured as the Coolify resource is: volume on /var/lib/postgresql/data, PGDATA in
 # a subfolder, no published port. Dashboard on http://localhost:18080, ingest on 127.0.0.1:18090,
-# Mailpit on http://127.0.0.1:18025.
+# the MCP server on http://127.0.0.1:18095/mcp, Mailpit on http://127.0.0.1:18025.
 
 x-local: &local
   build:
@@ -31,6 +31,15 @@ services:
     environment:
       RONDA_WEBHOOK_ALLOW_PRIVATE: "true"
       RONDA_WEBHOOK_ALLOW_HTTP: "true"
+
+  mcp:
+    <<: *local
+    ports: ["127.0.0.1:18095:8095"]
+    depends_on:
+      db:
+        condition: service_healthy
+      web:
+        condition: service_healthy
 
   worker:
     <<: *local

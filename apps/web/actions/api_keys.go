@@ -153,9 +153,10 @@ func LogAPIKeyCall(ctx context.Context, keyID int64, tool string, projectID int6
 // APICallRetention is how long the log of the calls is kept.
 const APICallRetention = 30 * 24 * time.Hour
 
-// PruneAPIKeyCalls deletes the calls older than APICallRetention.
-func PruneAPIKeyCalls(ctx context.Context, now time.Time) error {
-	_, err := db.Exec(ctx, `delete from api_key_calls where ts < ?`, now.Add(-APICallRetention))
+// PruneAPIKeyCalls deletes the calls older than APICallRetention: the
+// worker's api.prune tick.
+func PruneAPIKeyCalls(ctx context.Context) error {
+	_, err := db.Exec(ctx, `delete from api_key_calls where ts < ?`, date.Now(ctx).Add(-APICallRetention))
 	return err
 }
 
