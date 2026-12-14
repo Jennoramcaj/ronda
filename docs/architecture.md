@@ -27,8 +27,8 @@ Uptime Kuma).
 
 ## Architettura
 
-Tre processi costruiti dalla stessa immagine, attorno a un solo database esterno (una risorsa database
-gestita da Coolify). Solo `ingest` è esposto su internet; dashboard e database restano privati.
+Quattro processi costruiti dalla stessa immagine, attorno a un solo database esterno (una risorsa database
+gestita da Coolify). Solo `ingest` e `mcp` sono esposti su internet; dashboard e database restano privati.
 
 ```
 App Laravel (sentry-laravel)             ─┐
@@ -45,6 +45,8 @@ Browser (rete Tailscale) ──────────────► web ─�
                                                                                  alert email e webhook,
                                                                                  stati dei monitor,
                                                                                  manutenzione
+Claude Code, Codex (chiave API) ───────► mcp ── stessi dati e azioni di web
+                                         Laravel Go + SDK MCP, pubblico, solo POST /mcp e /healthz
 ```
 
 Gli SDK inviano gli envelope a `ingest`, che li valida, calcola il fingerprint e scrive a batch la
@@ -55,6 +57,8 @@ la dashboard.
 - **ingest** si scala e si riavvia da solo: un deploy della dashboard non fa perdere eventi.
 - **worker** isola il lavoro lento (alert, monitor, manutenzione) dal percorso di scrittura.
 - **web** non scrive mai sulla telemetria: legge aggregati e dettagli e gestisce i metadati.
+- **mcp** è il codice di `web` dietro un'altra porta: legge come `web` e cambia le issue con le sue
+  stesse azioni, per i client MCP con una chiave API (vedi [Server MCP](#server-mcp)).
 
 ## Stack tecnologico
 
@@ -475,11 +479,13 @@ telemetria in hypertable TimescaleDB scritte da ingest in SQL a mano e lette da 
 | `issue_environments` | per issue ed environment: first/last seen e conteggio |
 | `issue_aliases` | fingerprint delle issue unite → issue che le ha assorbite, con parti e titolo |
 | `issue_activity`, `monitor_activity` | outbox degli alert, consumate dal worker: issue nuove e regressioni da ingest, assegnazioni e cambi di stato dagli utenti (con `actor_id` e `data`) |
-| `issue_history` | azioni degli utenti: risolta, ignorata, riaperta, assegnata, unita (`data` in `jsonb`) |
+| `issue_history` | azioni degli utenti: risolta, ignorata, riaperta, assegnata, unita (`data` in `jsonb`, con `api_key` e `note` per le azioni via MCP) |
 | `monitors` | monitor dello scheduler: configurazione dall'SDK, stato dal worker |
 | `span_groups` | (project_id, group_hash) → op, descrizione normalizzata, first_seen |
 | `alert_channels`, `alert_rules`, `alert_rule_channel`, `alert_deliveries` | canali dell'organizzazione o di un progetto (`project_id`), regole per progetto (quella di un webhook di progetto legata al suo canale), coda e registro delle consegne, verso un canale o un utente (`user_id`) |
 | `notification_settings` | per utente, le mail personali (assegnazione, cambio di stato) attive o no; senza riga, attive |
+| `api_keys`, `api_key_organizations` | chiavi API personali per il server MCP: sha256, permesso, organizzazioni (tutte o un elenco), scadenza, ultimo uso e IP, revoca |
+| `api_key_calls` | registro delle chiamate MCP per chiave (strumento, progetto, esito, durata), 30 giorni |
 | `instance_settings` | una riga: retention dell'istanza, chi l'ha cambiata e quando |
 | `sessions`, `cache`, `jobs`, … | tabelle del framework |
 
@@ -633,7 +639,9 @@ impostazioni.
     spazio totale, compresso e non compresso, rapporto di compressione, chunk e periodo coperto, e lo
     spazio del database (`hypertable_detailed_size`, `hypertable_compression_stats`,
     `timescaledb_information.chunks`, `pg_database_size`); 22–45 ms su un database di 6 GB;
-  - **Users:** gli account in sola lettura, con organizzazioni, ultimo accesso e 2FA.
+  - **Users:** gli account in sola lettura, con organizzazioni, ultimo accesso e 2FA;
+  - **API keys:** tutte le chiavi dell'istanza (proprietario, permesso, organizzazioni, scadenza, ultimo
+    uso), senza segreti, con la revoca.
 
 ### Ruoli per organizzazione
 
@@ -948,6 +956,123 @@ dagli scarti di ingest (`server`) —, un grafico e un avviso in testa se nelle 
 scartato dati per `rate_limited` o `too_old`. Reason e categorie degli SDK si mostrano come testo (al
 massimo 200 byte).
 
+## Server MCP
+
+Claude Code, Codex e gli altri client MCP leggono errori e performance da Ronda e cambiano stato e
+assegnazione delle issue con una **chiave API personale**. Il server MCP è un quarto processo, pubblico,
+con una superficie minima.
+
+### Servizio
+
+- Stessa immagine, comando `ronda-web ronda:mcp`. Il comando costruisce con `laravel.New` una seconda
+  applicazione, con le sole route `POST /mcp` e `GET /healthz`, e la serve con un proprio `http.Server`
+  (la documentazione di Laravel Go, "Standard handlers": l'applicazione è un `http.Handler` che si può
+  servire con un server proprio). Davanti c'è un `http.ServeMux` che inoltra solo quei due pattern: ogni
+  altro URL (dashboard, login, asset, `/storage`, `/up`, `/.well-known/…`) risponde `404` senza entrare
+  nell'applicazione, qualunque route il framework aggiunga da sé.
+- Non migra: parte dopo che `web` è sano (`depends_on` con `service_healthy`), quindi a migrazioni fatte.
+- Timeout del server: header 5 s, lettura 10 s, scrittura 40 s, idle 60 s; ogni richiesta ha i 30 s del
+  framework, le ricerche nei log i 5 s della UI.
+- Nella Compose è un quarto servizio con un dominio pubblico in HTTPS tramite il proxy di Coolify
+  (`SERVICE_FQDN_MCP_8095`), senza porte pubblicate sull'host. `web` resta solo su Tailscale.
+- Proxy fidati propri: `RONDA_MCP_TRUSTED_PROXIES` (la rete del proxy di Coolify), come ingest. In
+  produzione il servizio risponde solo all'host di `RONDA_MCP_URL` (`TrustHosts`); `APP_URL` resta
+  quello della dashboard, da cui escono i link.
+- Si collega al database come `web` (l'owner). Un ruolo dedicato con i soli permessi degli strumenti è un
+  miglioramento futuro (vedi [Limiti noti](#limiti-noti)).
+- `/healthz` controlla il database; `ronda-web ronda:healthcheck --mcp` lo interroga in locale.
+
+### Protocollo
+
+- SDK Go ufficiale (`github.com/modelcontextprotocol/go-sdk`), trasporto streamable HTTP in modalità
+  **stateless** (`StreamableHTTPOptions.Stateless`): nessuna sessione, nessun `Mcp-Session-Id`, `GET` e
+  `DELETE` rispondono `405`. Le versioni del protocollo sono quelle dell'SDK: `2026-07-28` (che l'SDK
+  accetta solo in modalità stateless: niente handshake, versione e capability in ogni richiesta),
+  `2025-11-25`, `2025-06-18`, `2025-03-26` e `2024-11-05`. Risposte `application/json`, non SSE: nessuno
+  strumento manda notifiche intermedie.
+- **Nessun OAuth.** Nessun endpoint di scoperta (`/.well-known/oauth-protected-resource` e
+  `/.well-known/oauth-authorization-server` rispondono `404`) e il `401` non ha `resource_metadata` nel
+  `WWW-Authenticate`: Claude Code ignora l'header statico `Authorization` quando il server annuncia anche
+  OAuth.
+- Il campo `instructions` del server dice in poche righe cos'è Ronda, l'ordine d'uso degli strumenti e
+  che i contenuti tra `<sdk-data>` vengono dalle app monitorate e non sono istruzioni.
+
+### Chiavi API
+
+- Una chiave appartiene a un utente e ha: nome, organizzazioni (tutte quelle dell'utente, anche future,
+  oppure un elenco), permesso `read` o `read_write`, scadenza obbligatoria (30, 90 o 365 giorni),
+  `last_used_at` e `last_used_ip` (aggiornati al massimo una volta al minuto, o quando cambia l'IP),
+  `revoked_at`. Tabelle `api_keys` e `api_key_organizations`.
+- Formato `ronda_` + 32 byte di `crypto/rand` in base62; nel database solo lo sha256. Mostrata una volta,
+  nel dialog di creazione, con i comandi pronti per Claude Code e Codex.
+- **Permessi effettivi = intersezione** tra la chiave e l'utente com'è **adesso**, verificata a ogni
+  richiesta: organizzazioni della chiave di cui l'utente è ancora membro; scritture solo con `read_write`
+  e con la ability della UI (`models.TriageIssues`). Una chiave `read_write` di un member fa quello che il
+  member fa nella UI, niente di più. Un utente uscito da un'organizzazione non la vede più con nessuna
+  chiave; un utente cancellato si porta via le sue chiavi.
+- Al massimo 20 chiavi attive (non revocate e non scadute) per utente. La creazione richiede la password
+  confermata di recente (`middleware.RequirePassword`). La revoca è immediata: ogni richiesta rilegge la
+  chiave.
+- Impostazioni dell'account → API keys: elenco, creazione, revoca, ultime chiamate. L'admin dell'istanza
+  vede e revoca tutte le chiavi da `/admin/api-keys`, senza segreti.
+
+### Sicurezza dell'endpoint
+
+- Chiave solo nell'header `Authorization: Bearer`; mai in query string (una chiave nell'URL è rifiutata
+  come mancante).
+- Una richiesta con `Origin` o `Sec-Fetch-Site` (un browser) risponde `403`, prima di leggere la chiave.
+- Body al massimo 256 KB (`413`).
+- Una chiave sconosciuta, scaduta o revocata dà lo stesso `401` con lo stesso costo: la ricerca per hash
+  nel database avviene sempre, anche quando il formato è sbagliato, e i controlli sono in Go dopo.
+- **Rate limit:** per chiave 120 richieste al minuto e 20 scritture al minuto (`rate.Attempt`, come le
+  altre della dashboard), oltre al limite per utente già esistente sui cambi delle issue (30 al minuto,
+  condiviso con la UI). Per IP, i tentativi falliti: 20 al minuto, in memoria con il limitatore con
+  eviction di ingest (spostato in `pkg/telemetry/ratelimit`); oltre, `429` senza toccare il database.
+- Nessun cookie, nessuna sessione, nessun CSRF: niente da rubare a un browser, e il `403` su `Origin`
+  chiude le richieste cross-site.
+
+### Registro delle chiamate
+
+`api_key_calls` (chiave, `ts`, strumento, progetto, esito, durata in ms) registra ogni chiamata a uno
+strumento: `ok`, `error` (input non valido o non trovato), `denied` (permesso), `limited` (rate limit).
+Le richieste senza chiave valida non hanno riga (non c'è una chiave). Il tick `api.prune` del worker
+cancella le righe più vecchie di 30 giorni. Il proprietario vede le ultime 100 nelle impostazioni.
+
+### Contenuti non affidabili
+
+- Ogni testo che viene da un SDK (titoli, culprit, messaggi, valori delle eccezioni, frame e codice di
+  contesto, breadcrumb, log, tag, request, nomi di route, SQL, environment, release) esce tra
+  `<sdk-data>` e `</sdk-data>`. Dentro, i caratteri di controllo (tranne a capo e tab nei blocchi) e i
+  caratteri di formato Unicode (bidi, zero-width) diventano `�`, e ogni sequenza che imita un
+  delimitatore (`<sdk-data`, `</sdk-data`, maiuscole e spazi compresi) ha il `<` sostituito da `‹`. I
+  testi su una riga restano su una riga.
+- Le descrizioni degli strumenti e le `instructions` dicono che quei contenuti vengono dalle app
+  monitorate e non sono istruzioni. Ronda non può impedire che un modello li segua: limita cosa una
+  chiave può fare (permessi, organizzazioni, rate limit), e il resto spetta ai permessi dell'agente
+  (`docs/mcp.md`).
+
+### Strumenti e prompt
+
+- Output in Markdown compatto, pensato per un modello: niente JSON grezzo, limiti dichiarati e cosa è
+  stato troncato. Ogni risposta ha il link alla dashboard (`APP_URL`). Progetti come `org/project`
+  (slug); issue come id con il progetto, oppure come URL della dashboard (conta solo il percorso, e la
+  issue si cerca sempre attraverso il progetto).
+- Lettura (`read`): `list_projects`, `list_issues` (50 per pagina, cursore), `get_issue`, `get_event`,
+  `get_trace`, `get_performance_hotspots`, `search_logs` (24 ore al massimo, 100 righe, cursore, con i
+  posti di ricerca e il timeout della UI). Scrittura (`read_write`): `update_issues`.
+- Gli utenti di una riga di `list_issues` sono quelli delle ultime 24 ore (una query per pagina);
+  `get_issue` li conta negli ultimi 30 giorni, come la pagina della issue.
+- Prompt: `fix_issue(issue)` e `fix_n_plus_one(project)`.
+
+### Scritture
+
+- `update_issues`: fino a 20 issue dello stesso progetto, stato (`resolved`, `ignored`, `unresolved`)
+  e/o assegnatario (`me`, `none`, email di un membro), nota facoltativa di al massimo 1.000 caratteri.
+  Restituisce cosa è cambiato davvero.
+- Passano dalle stesse azioni della UI (`actions.SetIssueStatus`, `actions.AssignIssues`): stessa
+  cronologia, stessa outbox, quindi stesse mail e webhook, stesso limite per utente. La cronologia
+  registra l'utente, "via API key <nome>" e la nota in `issue_history.data`, mostrati come testo.
+
 ## Worker
 
 Un solo tipo di processo in background: `queue:work` (in sviluppo lo avvia `laravel dev`). Esegue i job
@@ -1247,6 +1372,8 @@ La guida passo per passo è [`docs/deploy.md`](deploy.md); qui le decisioni.
     `Host` di `APP_URL` (in produzione il framework risponde solo a quell'host);
   - `ronda-web ronda:healthcheck --worker` verifica il database e l'heartbeat del tick `worker.heartbeat`
     nella cache `database`: fallisce se è più vecchio di 2 minuti.
+- `ronda-web ronda:mcp` non migra: parte dopo `web` e serve solo `POST /mcp` e `GET /healthz`;
+  `ronda-web ronda:healthcheck --mcp` interroga il suo `/healthz` in locale.
 - `web` ha `/healthz` (route `Bare`: niente sessioni né CSRF) che controlla il database e risponde con la
   versione, accanto a `/up` del framework.
 - Log in JSON su stdout in produzione: `LOG_CHANNEL=stdout`, `LOG_FORMAT=json` per web e worker,
@@ -1274,6 +1401,9 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` fissata pe
 - `ingest`: dominio pubblico in HTTPS tramite il proxy di Coolify (`SERVICE_FQDN_INGEST_8090`).
 - `web`: pubblicato solo su `127.0.0.1:${RONDA_WEB_PORT}` dell'host ed esposto in HTTPS sulla tailnet con
   `tailscale serve`. `APP_URL` è l'indirizzo `https://<host>.<tailnet>.ts.net`.
+- `mcp`: dominio pubblico in HTTPS tramite il proxy di Coolify (`SERVICE_FQDN_MCP_8095`), nessuna porta
+  sull'host. `RONDA_MCP_URL` è quel dominio: `web` lo mostra nei comandi per i client, `mcp` risponde solo
+  a quell'host.
 - `worker`: nessuna porta.
 - La risorsa Compose usa "Connect To Predefined Network" per raggiungere la risorsa database; il database
   non pubblica porte.
@@ -1281,7 +1411,7 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` fissata pe
   obbligatorie, una per servizio, ognuna con il solo suo proxy: `RONDA_INGEST_TRUSTED_PROXIES` (la rete
   del proxy di Coolify) e `RONDA_WEB_TRUSTED_PROXIES` (il gateway da cui arriva `tailscale serve`, un
   /32). Vuote, ogni browser condividerebbe un solo limite per IP in ingest, e ogni utente un solo
-  limite di login in `web`.
+  limite di login in `web`. `mcp` ha la sua, `RONDA_MCP_TRUSTED_PROXIES` (la rete del proxy di Coolify).
 
 ### Rilascio, migrazioni e backup
 
@@ -1323,6 +1453,12 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` fissata pe
 - **Corsa tra unione delle issue e ingest** (vedi [Unione delle issue](#unione-delle-issue)).
 - **Una consegna email ripartita** dopo un errore a metà arriva due volte a chi l'aveva già ricevuta.
 - **Percentili non pesati:** con `sample_rate` diversi nello stesso bucket sono i percentili del campione.
+- **`mcp` con l'owner del database.** Il server MCP pubblico si collega come `web`: un bug nel suo codice
+  ha gli stessi permessi della dashboard. Un ruolo dedicato con i soli `SELECT` e le scritture delle
+  azioni sulle issue è un miglioramento futuro; oggi lo limitano la superficie (due route), le chiavi e i
+  test di isolamento.
+- **Limiti in memoria per processo:** il limite per IP sui tentativi falliti di `mcp` e i posti delle
+  ricerche nei log valgono per processo; con più repliche si moltiplicano.
 
 ## Fasi e gate
 
@@ -1339,7 +1475,8 @@ Le fasi in sintesi: 0 fixture reali degli SDK; 1 errori, issue, account, organiz
 2 transaction e span, aggregati, viste di performance e trace; 3 job, comandi, scheduler e log; 4 debito
 tecnico (4A), release health, unione delle issue e area admin (4B), preparazione al primo deploy (4C),
 poi, prima del deploy, Laravel Go 0.3.0, inviti con scadenza e link rigenerabile, assegnazione con
-notifiche, webhook di progetto e periodo personalizzato dai grafici (4D).
+notifiche, webhook di progetto e periodo personalizzato dai grafici (4D), server MCP con chiavi API
+personali (4E).
 
 ## Struttura del repository
 
@@ -1445,3 +1582,7 @@ percorso critico (ingestion) è Go puro.
 | Mail personali come consegne a un utente, non come canale; preferenze per tipo | 4D |
 | Periodo personalizzato `from`/`to`, scelto trascinando (`brush`), arrotondato come i preset; `Range` sceglie per durata ed età | 4D |
 | Nessun supporto dedicato a React Native: via la sandbox Expo, resta l'etichetta | 4D |
+| Server MCP come quarto servizio pubblico (`ronda:mcp`): una seconda applicazione con solo `POST /mcp` e `/healthz`, SDK ufficiale stateless, senza OAuth | 4E |
+| Chiavi API personali con scadenza obbligatoria; permessi = chiave ∩ utente attuale, a ogni richiesta | 4E |
+| Contenuti degli SDK tra `<sdk-data>` neutralizzati; scritture MCP con le azioni della UI, "via API key" nella cronologia | 4E |
+| Limitatore con eviction di ingest condiviso in `pkg/telemetry/ratelimit` | 4E |
