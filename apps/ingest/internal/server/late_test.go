@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"ronda/ingest/internal/store"
 )
 
@@ -34,16 +32,6 @@ func lateEvent(t *testing.T, last string, at time.Time) []byte {
 }
 
 var eventTimestamp = regexp.MustCompile(`"timestamp":[0-9.]+`)
-
-// lateHarness is the integration harness with the production rules for old
-// timestamps.
-func lateHarness(t *testing.T) (*harness, *pgxpool.Pool, *store.Store) {
-	t.Helper()
-	h, admin, db, _ := integrationHarness(t)
-	h.srv.cfg.EventsRetention = testConfig().EventsRetention
-	h.srv.lateAfter = store.LateAfter
-	return h, admin, db
-}
 
 // LateAfter holds only while every compressed hypertable ingest writes keeps
 // its chunks uncompressed for at least that long. A change to the chunk
@@ -113,7 +101,7 @@ func TestIntegrationLateAfterFitsCompression(t *testing.T) {
 }
 
 func TestIntegrationLateEventIsStoredAtArrival(t *testing.T) {
-	h, admin, _ := lateHarness(t)
+	h, admin, _, _ := integrationHarness(t)
 	occurred := time.Now().Add(-72 * time.Hour)
 	sendBody(t, h, lateEvent(t, "c8", occurred))
 
@@ -159,7 +147,7 @@ func TestIntegrationLateEventRegressesByItsOwnTimestamp(t *testing.T) {
 		{"a crash from after the resolution reopens it", -time.Hour, "unresolved 2"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			h, admin, _ := lateHarness(t)
+			h, admin, _, _ := integrationHarness(t)
 			sendBody(t, h, lateEvent(t, "c8", time.Now().Add(-2*time.Hour)))
 			if _, err := admin.Exec(ctx, `update issues set status = 'resolved', resolved_at = now() - interval '1 day'`); err != nil {
 				t.Fatal(err)
@@ -198,7 +186,7 @@ func TestIntegrationOldRowsAreDropped(t *testing.T) {
 		var kept string // rows written by the hour-old copy
 		for _, age := range []time.Duration{time.Hour, 48 * time.Hour, -48 * time.Hour} {
 			t.Run(fmt.Sprintf("%s %s old", tt.name, age), func(t *testing.T) {
-				h, admin, _ := lateHarness(t)
+				h, admin, _, _ := integrationHarness(t)
 				// Rows of age, sent now by a host whose clock is right: no drift to correct.
 				arrival := time.Now()
 				send(t, h, tt.project, tt.key, sentAt(retime(t, raw, arrival.Add(-age)), arrival))
@@ -292,7 +280,7 @@ func TestIntegrationLateEventsKeepTheThroughput(t *testing.T) {
 			}, true},
 	} {
 		t.Run(k.table, func(t *testing.T) {
-			h, admin, db := lateHarness(t)
+			h, admin, db, _ := integrationHarness(t)
 			ctx := context.Background()
 			old := time.Now().Add(-48 * time.Hour)
 			// 20 hours of history for project 1, a row every 60 ms, compressed like

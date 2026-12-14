@@ -171,12 +171,10 @@ func integrationHarnessWith(t *testing.T, url string) (*harness, *pgxpool.Pool, 
 		t.Fatal(err)
 	}
 
-	// The fixtures were recorded days ago: tests that are not about late rows
-	// take them as they are. late_test.go restores the production rules.
+	// The production rules on old rows hold here too: fixtures come moved to
+	// now (readFile).
 	cfg := testConfig()
-	cfg.EventsRetention = 10 * 365 * 24 * time.Hour
 	h := newHarness(t, cfg, db, keySource{})
-	h.srv.lateAfter = cfg.EventsRetention
 	keys := h.srv.keys
 	if err := keys.Load(ctx, db); err != nil {
 		t.Fatal(err)

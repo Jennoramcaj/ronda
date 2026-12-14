@@ -45,7 +45,6 @@ type Server struct {
 	projectLimit *ratelimit.Limiter
 	ready        atomic.Bool
 	now          func() time.Time
-	lateAfter    time.Duration // store.LateAfter; fixture tests relax it
 	// slots bounds the requests reading and decoding a body at once: each may
 	// hold its decompressed body and decoded events in memory.
 	slots chan struct{}
@@ -81,7 +80,6 @@ func New(cfg config.Config, keys *projects.Cache, buf *batch.Buffer) *Server {
 		ipLimit:      ratelimit.New(cfg.RateLimitKeys),
 		projectLimit: ratelimit.New(cfg.RateLimitKeys),
 		now:          time.Now,
-		lateAfter:    store.LateAfter,
 		slots:        make(chan struct{}, max(1, cfg.MaxConcurrent)),
 	}
 	return s
@@ -621,7 +619,7 @@ func (s *Server) row(payload []byte, headerEventID string, projectID int64, rece
 // store.LateAfter (or the retention) or more than a minute in the future. The
 // original stays in the payload.
 func (s *Server) eventTime(ts, received time.Time) time.Time {
-	oldest := received.Add(-min(s.lateAfter, s.cfg.EventsRetention))
+	oldest := received.Add(-min(store.LateAfter, s.cfg.EventsRetention))
 	if ts.IsZero() || ts.Before(oldest) || ts.After(received.Add(time.Minute)) {
 		return received
 	}
@@ -633,7 +631,7 @@ func (s *Server) eventTime(ts, received time.Time) time.Time {
 // to a compressed chunk (docs/architecture.md, "Timestamp vecchi nelle altre
 // tabelle").
 func (s *Server) tooOld(ts, received time.Time) bool {
-	return !ts.IsZero() && ts.Before(received.Add(-min(s.lateAfter, s.cfg.EventsRetention)))
+	return !ts.IsZero() && ts.Before(received.Add(-min(store.LateAfter, s.cfg.EventsRetention)))
 }
 
 // dropOld counts rows dropped by tooOld, per category.

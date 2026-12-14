@@ -1043,8 +1043,15 @@ L'elenco chiuso dalla 3B, con la decisione della 4A per ogni voce.
     limiti. **Risolto in 4A:** eviction dei bucket usati meno di recente, con lo stesso tetto di memoria.
 11. **Durata dei check-in al secondo.** **Limite accettato** (vedi Limiti noti).
 12. **Test legati all'età delle fixture:** l'harness rilassava le regole delle 24 ore e della retention.
-    **Risolto in 4A:** le fixture si spostano in blocco al caricamento, così che il loro istante più
-    recente sia "adesso"; le regole di produzione restano attive in tutti i test.
+    **Risolto in 4A:** le fixture si spostano in blocco al caricamento (`retime` nei test di ingest: header
+    `sent_at`, timestamp di eventi, transaction, span, breadcrumb e log, numeri o testo RFC 3339), così che
+    il loro istante più recente sia "adesso" e le distanze tra loro restino quelle registrate; la stessa
+    fixture in un test è lo stesso envelope, così un reinvio resta un retry. Le regole di produzione
+    restano attive in tutti i test. I test della dashboard passano già i loro istanti (`storeEvent`,
+    `storeTrace`, l'orologio finto del framework). Verifica: `faketime` non c'è, e sposterebbe solo
+    l'orologio dei processi Go, non quello di Postgres in Docker, con cui i test confrontano i tempi;
+    l'equivalente è invecchiare di un anno tutte le fixture (lo script sposta indietro di 365 giorni ogni
+    timestamp degli envelope) e far girare la suite intera: verde.
 13. **Retention configurabile dalla UI.** Nella **4B**.
 14. **Check-in orfani di un monitor cancellato.** **Risolto in 4A:** cancellare un monitor mette in coda
     il job `monitors.delete_check_ins`, che cancella i suoi `check_ins` (dal worker: `web` non scrive la

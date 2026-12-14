@@ -33,7 +33,7 @@ func TestIntegrationClockDriftCorrection(t *testing.T) {
 	const laravel = "../../../../fixtures/envelopes/sentry.php.laravel/4.31.0/"
 
 	t.Run("a host two days behind keeps its job, logs and check-in", func(t *testing.T) {
-		h, admin, _ := lateHarness(t)
+		h, admin, _, _ := integrationHarness(t)
 		behind := time.Now().Add(-48 * time.Hour)
 		for _, f := range []string{"queue-job-failed-transaction-queue.process-retry0", "unhandled-exception-log", "scheduler-check_in-ok"} {
 			send(t, h, 1, keyA, retime(t, readFile(t, laravel+f+".envelope"), behind))
@@ -72,7 +72,7 @@ func TestIntegrationClockDriftCorrection(t *testing.T) {
 		{"sent_at not a time: ignored", "yesterday", now.Add(-25 * time.Minute), "-25m0s"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			h, admin, _ := lateHarness(t)
+			h, admin, _, _ := integrationHarness(t)
 			h.srv.now = func() time.Time { return now }
 			send(t, h, 1, keyA, log(tt.sentAt, tt.logAt))
 			got := query[string](t, admin, `select coalesce(
