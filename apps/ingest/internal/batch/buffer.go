@@ -42,9 +42,9 @@ type Buffer struct {
 	traceRows int
 	bytes     int
 	outcomes  map[store.OutcomeKey]int64
-	// perProject counts each project's queued rows: none may take more than
-	// a quarter of MaxRows, so a project sending more than the writer keeps
-	// up with gets the 503s, not the others (docs/security-review.md, ingest 3).
+	// perProject counts each project's queued rows (overShare): a project
+	// sending more than the writer keeps up with gets the 503s, not the others
+	// (docs/security-review.md, ingest 3).
 	perProject map[int64]int
 
 	down atomic.Bool   // the last write failed: refuse new data until the database answers
@@ -78,12 +78,18 @@ func traceSize(t store.Items) int {
 	return n
 }
 
-// overShare reports whether n more rows of a project would take it past its
-// share of the buffer. A project with nothing queued may always add, so an
-// envelope larger than the share is not refused forever.
+// overShare reports whether n more rows of a project would take more than
+// its share: past a quarter of MaxRows, a project adds only while the buffer
+// stays under three quarters full. A project alone uses up to three quarters,
+// and a project flooding ingest leaves the last quarter to the others
+// (docs/security-review.md, ingest 3). A project with nothing queued may
+// always add, so an envelope larger than a quarter is not refused forever.
 func (b *Buffer) overShare(projectID int64, n int) bool {
 	queued := b.perProject[projectID]
-	return queued > 0 && queued+n > max(1, b.opt.MaxRows/4)
+	if queued == 0 || queued+n <= max(1, b.opt.MaxRows/4) {
+		return false
+	}
+	return len(b.rows)+b.traceRows+n > b.opt.MaxRows*3/4
 }
 
 // Down reports whether the last write failed, so new data is refused until

@@ -50,7 +50,9 @@ func FromEnv() (Config, error) {
 		MaxSpanGroups:        int64(r.int("RONDA_MAX_SPAN_GROUPS", 20000)),
 		FlushInterval:        r.duration("RONDA_FLUSH_INTERVAL", 500*time.Millisecond),
 		FlushRows:            r.int("RONDA_FLUSH_ROWS", 1000),
-		BufferRows:           r.int("RONDA_BUFFER_ROWS", 10000),
+		// A project alone uses three quarters of the buffer (batch.Buffer): 15000
+		// gives it the 10000 rows the buffer had before the quarter of the others.
+		BufferRows:           r.int("RONDA_BUFFER_ROWS", 15000),
 		BufferBytes:          r.int("RONDA_BUFFER_BYTES", 64<<20),
 		WriteRetries:         r.int("RONDA_WRITE_RETRIES", 3),
 		ShutdownWait:         r.duration("RONDA_SHUTDOWN_TIMEOUT", 15*time.Second),

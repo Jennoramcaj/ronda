@@ -168,8 +168,9 @@ nella stessa transazione in cui li scrive:
    hash del `did` delle sessioni). Poi il rate limit, item per item.
 4. Accoda in un buffer in memoria di dimensione fissa (`RONDA_BUFFER_ROWS`, `RONDA_BUFFER_BYTES`) e
    scrive a batch (ogni 500 ms o 1.000 righe). Buffer pieno o database irraggiungibile → `503`, mai una
-   coda illimitata. Un progetto tiene al massimo un quarto del buffer: uno che manda più di quanto il
-   writer smaltisce riceve lui i `503`, non gli altri. Il body si legge (entro 10 s) prima di prendere
+   coda illimitata. Oltre un quarto del buffer, un progetto aggiunge righe solo finché il buffer è sotto i
+   tre quarti: da solo ne usa tre quarti (con il default di 15.000 righe, le 10.000 di prima), e uno che
+   manda più di quanto il writer smaltisce riceve lui i `503`, mentre l'ultimo quarto resta agli altri. Il body si legge (entro 10 s) prima di prendere
    uno dei posti di decodifica, che sono limitati (default 32, oltre → `503`): un upload lento tiene
    solo la sua connessione.
 5. Scrive ogni batch in una sola transazione:

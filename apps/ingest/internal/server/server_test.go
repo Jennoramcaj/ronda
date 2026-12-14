@@ -391,7 +391,7 @@ func TestRateLimitPerIPOnlyForBrowsers(t *testing.T) {
 
 func TestBufferFullAndDatabaseDown(t *testing.T) {
 	cfg := testConfig()
-	// A project gets a quarter of the buffer: three events, then 503.
+	// A project alone gets three quarters of the buffer: nine events, then 503.
 	cfg.BufferRows, cfg.FlushRows = 12, 12
 	// A store whose database does not answer: nothing listens on port 1.
 	db, err := store.Open(context.Background(), "postgres://ronda_ingest@127.0.0.1:1/ronda?connect_timeout=1")
@@ -402,7 +402,7 @@ func TestBufferFullAndDatabaseDown(t *testing.T) {
 	h := newHarness(t, cfg, db, testKeys)
 	body := eventEnvelope(simpleEvent)
 
-	for i := range 3 {
+	for i := range 9 {
 		if got := h.do(t, request{key: keyA, body: body}).StatusCode; got != 200 {
 			t.Fatalf("request %d: %d", i, got)
 		}
@@ -415,8 +415,8 @@ func TestBufferFullAndDatabaseDown(t *testing.T) {
 	if resp := h.do(t, request{key: keyA, body: body}); resp.StatusCode != 503 {
 		t.Fatalf("database down: %d, want 503", resp.StatusCode)
 	}
-	if h.buf.Dropped.Load() != 3 {
-		t.Errorf("dropped %d events, want 3", h.buf.Dropped.Load())
+	if h.buf.Dropped.Load() != 9 {
+		t.Errorf("dropped %d events, want 9", h.buf.Dropped.Load())
 	}
 
 	// The outage shows in /healthz, for monitors and the container healthcheck.

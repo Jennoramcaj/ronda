@@ -74,29 +74,31 @@ func TestATraceLargerThanFlushRowsIsWrittenAlone(t *testing.T) {
 }
 
 // One project can't fill the buffer the projects share: past a quarter of
-// it, its rows are refused and the others still fit (docs/security-review.md,
-// ingest 3).
-func TestAProjectGetsAQuarterOfTheBuffer(t *testing.T) {
+// it, it adds only while the buffer is under three quarters full, so the
+// last quarter stays for the others (docs/security-review.md, ingest 3).
+func TestAProjectLeavesAQuarterOfTheBufferToTheOthers(t *testing.T) {
 	b := New(&countingWriter{}, Options{MaxRows: 400, MaxBytes: 1 << 20, FlushRows: 1000, Interval: time.Hour})
 	project := func(id int64, spans int) store.Items {
 		it := trace(spans)
 		it.ProjectID = id
 		return it
 	}
-	if err := b.AddItems(project(1, 99)); err != nil { // 100 rows, the quarter
-		t.Fatal(err)
+	for i := range 3 { // 300 rows: alone, a project uses three quarters
+		if err := b.AddItems(project(1, 99)); err != nil {
+			t.Fatalf("project 1, trace %d: %v", i, err)
+		}
 	}
 	if err := b.AddItems(project(1, 0)); !errors.Is(err, ErrFull) {
-		t.Errorf("project 1 past its quarter: %v, want ErrFull", err)
+		t.Errorf("project 1 past three quarters: %v, want ErrFull", err)
 	}
 	if err := b.AddEvent(store.Row{ProjectID: 1}); !errors.Is(err, ErrFull) {
-		t.Errorf("an event of project 1 past its quarter: %v, want ErrFull", err)
+		t.Errorf("an event of project 1 past three quarters: %v, want ErrFull", err)
 	}
-	if err := b.AddItems(project(2, 50)); err != nil {
+	if err := b.AddItems(project(2, 98)); err != nil { // the last quarter is the others'
 		t.Errorf("project 2: %v", err)
 	}
-	if err := b.AddEvent(store.Row{ProjectID: 2}); err != nil {
-		t.Errorf("an event of project 2: %v", err)
+	if err := b.AddEvent(store.Row{ProjectID: 3}); err != nil {
+		t.Errorf("an event of project 3: %v", err)
 	}
 	b.Flush(context.Background())
 	if err := b.AddItems(project(1, 99)); err != nil {
