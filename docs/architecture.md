@@ -939,6 +939,10 @@ di `requests.go`), le frasi e i run attesi dei monitor in `actions/schedule.go`.
   - Periodi 1 h (default), 6 h, 24 h, 7 giorni. Pagine da 50, keyset su `(ts, id)`, **senza conteggi**.
     "Load older" chiede la pagina successiva e la accoda (prop `Merge` di Inertia); l'indirizzo resta
     sulla prima pagina. "Live" ricarica la prima pagina ogni 5 s, solo senza ricerca testuale.
+  - Al massimo 4 ricerche testuali alla volta per processo `web` e 2 per utente (`RONDA_LOG_SEARCHES`,
+    `RONDA_LOG_SEARCHES_PER_USER`, dalla 4A): una ricerca può tenere una connessione per 5 s, e il pool
+    è di tutte le pagine. Oltre, la pagina risponde subito "Too many searches running, try again in a
+    moment" senza cercare né prendere una connessione. Le ricerche senza testo non hanno il limite.
   - La ricerca gira in una transazione `READ ONLY` con `SET LOCAL statement_timeout = 5s`; se scade
     (`57014`) la pagina dice "Search took too long, narrow the period or the filters", non è un errore.
     La transazione finisce sempre con un rollback: non ha scritto nulla, e dentro una transazione
@@ -1143,9 +1147,8 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   o i log di un altro progetto sono `404` o "nessun dato" (`TestAnotherProjectsMonitorsJobsAndLogs`).
   Mute e delete richiedono `ManageProjects`; `web` scrive su `monitors` solo `muted` e la cancellazione,
   lo stato resta del worker. Body, attributi, slug e frase dello schedule si mostrano come testo.
-- **Aperto (review 3B):** la ricerca testuale nei log costa fino a 5 s di una connessione del pool: un
-  membro con molte schede aperte può occupare il pool della dashboard per qualche secondo. Accettato
-  finché i membri sono persone fidate; un limite di ricerche per utente se serve.
+- Ricerca testuale nei log (punto aperto della review 3B, **chiuso nella 4A**): costa fino a 5 s di una
+  connessione del pool, quindi al massimo 2 per utente e 4 per processo, e oltre la risposta è immediata.
 
 ### Dati personali
 - Binding SQL disattivati di default e scrubbing lato server delle chiavi sensibili (`password`,

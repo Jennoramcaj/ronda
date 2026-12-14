@@ -18,6 +18,7 @@ import (
 
 	"app/actions"
 	"app/models"
+	"app/services"
 	"app/telemetry"
 	"app/tests"
 	"ronda/telemetry/envelope"
@@ -509,4 +510,47 @@ func TestAlertRuleWithMonitorTriggers(t *testing.T) {
 	}
 	as.Post("/orgs/acme/projects/shop/alerts", form("name", "Bad", "triggers[]", "monitor_exploded", "channel_ids[]", channel)).AssertInvalid("triggers.0")
 	client.AssertDatabaseMissing("alert_rules", map[string]any{"name": "Bad"})
+}
+
+// Past the text searches allowed at once, the page says so without searching;
+// searches without text aren't limited.
+func TestLogSearchesRunningAtOnce(t *testing.T) {
+	client := tests.New(t)
+	org := organization(t, client, "Acme")
+	alice := member(t, client, &org, models.Member)
+	bob := member(t, client, &org, models.Member)
+	carol := member(t, client, &org, models.Member)
+	project(t, client, &org, "Shop")
+	slots := services.From(client.Context()).LogSearches
+	busy := func(user *models.User, query string) bool {
+		t.Helper()
+		page := client.ActingAs(user).Get("/orgs/acme/projects/shop/logs" + query).AssertOK()
+		return page.Prop[bool]("busy")
+	}
+	hold := func(user *models.User) func() {
+		t.Helper()
+		release, ok := slots.Acquire(user.ID)
+		if !ok {
+			t.Fatalf("no slot for %s", user.Name)
+		}
+		return release
+	}
+
+	a1, a2 := hold(&alice), hold(&alice) // two of alice's searches running
+	if !busy(&alice, "?query=checkout") {
+		t.Error("alice's third search ran")
+	}
+	if busy(&bob, "?query=checkout") || busy(&alice, "?level=error") {
+		t.Error("bob's search, or alice's without text, was refused")
+	}
+	c1, c2 := hold(&carol), hold(&carol) // four running: the instance's cap
+	if !busy(&bob, "?query=checkout") {
+		t.Error("a fifth search ran")
+	}
+	for _, release := range []func(){a1, a2, c1, c2} {
+		release()
+	}
+	if busy(&bob, "?query=checkout") {
+		t.Error("slots not given back")
+	}
 }

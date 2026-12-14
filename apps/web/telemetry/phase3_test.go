@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -96,5 +97,50 @@ func TestLogFilterNormalize(t *testing.T) {
 		BeforeTS: "2026-12-14T10:00:00Z", BeforeID: "not-a-uuid", Value: "x"}.Normalize()
 	if f.Period != "1h" || f.Level != "error,warn" || f.Trace != "551a2d277976493292612be7aaaef7a2" || f.BeforeTS != "" || f.Value != "" {
 		t.Errorf("normalized: %+v", f)
+	}
+}
+
+// Concurrent searches never run past the caps: 4 in all, 2 per user.
+func TestSearchSlots(t *testing.T) {
+	s := NewSearchSlots(4, 2)
+	var mu sync.Mutex
+	running, byUser, peak, refused := 0, map[int64]int{}, 0, 0
+	var wg sync.WaitGroup
+	for i := range 100 {
+		wg.Add(1)
+		go func(user int64) {
+			defer wg.Done()
+			release, ok := s.Acquire(user)
+			mu.Lock()
+			if !ok {
+				refused++
+				mu.Unlock()
+				return
+			}
+			running++
+			byUser[user]++
+			peak = max(peak, running)
+			if byUser[user] > 2 {
+				t.Errorf("user %d runs %d searches", user, byUser[user])
+			}
+			mu.Unlock()
+			time.Sleep(time.Millisecond)
+			mu.Lock()
+			running--
+			byUser[user]--
+			mu.Unlock()
+			release()
+			release() // twice: the slot comes back once
+		}(int64(i % 3))
+	}
+	wg.Wait()
+	if peak > 4 || refused == 0 {
+		t.Errorf("peak %d (cap 4), refused %d", peak, refused)
+	}
+	for range 4 {
+		if _, ok := s.Acquire(int64(10 + len(byUser))); !ok {
+			t.Fatal("slots not given back")
+		}
+		byUser[int64(10+len(byUser))] = 0
 	}
 }

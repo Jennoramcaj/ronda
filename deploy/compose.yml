@@ -42,6 +42,8 @@ x-web-environment: &web-environment
   MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Ronda}
   RONDA_WEBHOOK_ALLOW_PRIVATE: "false"
   RONDA_WEBHOOK_ALLOW_HTTP: "false"
+  RONDA_LOG_SEARCHES: ${RONDA_LOG_SEARCHES:-4}
+  RONDA_LOG_SEARCHES_PER_USER: ${RONDA_LOG_SEARCHES_PER_USER:-2}
 
 services:
   ingest:

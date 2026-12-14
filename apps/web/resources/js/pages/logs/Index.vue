@@ -23,6 +23,7 @@ const props = defineProps<{
     logs: LogRow[];
     older: boolean;
     timedOut: boolean;
+    busy: boolean;
 }>();
 
 const page = usePage();
@@ -70,7 +71,7 @@ function loadOlder() {
     loading.value = true;
     router.reload({
         data: { before_ts: last.ts, before_id: last.id },
-        only: ['logs', 'older', 'timedOut'],
+        only: ['logs', 'older', 'timedOut', 'busy'],
         preserveUrl: true,
         onFinish: () => (loading.value = false),
     });
@@ -196,6 +197,14 @@ const legend = computed(() =>
     >
         <TriangleAlert class="size-4 shrink-0 text-data-warn" />
         Search took too long, narrow the period or the filters.
+    </p>
+    <p
+        v-if="busy"
+        role="alert"
+        class="flex items-center gap-2 rounded-lg border border-data-warn/30 bg-data-warn/10 px-3 py-2 text-sm"
+    >
+        <TriangleAlert class="size-4 shrink-0 text-data-warn" />
+        Too many searches running, try again in a moment.
     </p>
 
     <LogList :logs="logs">

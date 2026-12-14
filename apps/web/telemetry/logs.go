@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -276,4 +277,42 @@ func isHex(s string, n int) bool {
 
 func isUUID(s string) bool {
 	return len(s) == 36 && isHex(strings.ReplaceAll(s, "-", ""), 32) && s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-'
+}
+
+// SearchSlots bounds the log text searches running at once in this process,
+// in all and per user: a search may hold a database connection for up to
+// LogSearchTimeout, and the dashboard's pool is shared by every page.
+type SearchSlots struct {
+	mu             sync.Mutex
+	total, perUser int
+	running        int
+	byUser         map[int64]int
+}
+
+// NewSearchSlots allows total searches at once, perUser of them by one user.
+func NewSearchSlots(total, perUser int) *SearchSlots {
+	return &SearchSlots{total: max(1, total), perUser: max(1, perUser), byUser: map[int64]int{}}
+}
+
+// Acquire takes a slot for user, or reports false at once when none is free:
+// the caller answers without searching. release gives the slot back.
+func (s *SearchSlots) Acquire(user int64) (release func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running >= s.total || s.byUser[user] >= s.perUser {
+		return nil, false
+	}
+	s.running++
+	s.byUser[user]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.running--
+			if s.byUser[user]--; s.byUser[user] == 0 {
+				delete(s.byUser, user)
+			}
+		})
+	}, true
 }

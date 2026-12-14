@@ -10,6 +10,8 @@ import (
 
 	"app/handlers/projects"
 	"app/middleware"
+	"app/models"
+	"app/services"
 	"app/telemetry"
 )
 
@@ -38,10 +40,24 @@ func Index(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	page, err := telemetry.SearchLogs(r, project.ID, filter, rng)
-	timedOut := errors.Is(err, telemetry.ErrLogSearchTimeout)
-	if err != nil && !timedOut {
-		return web.Fail(err)
+	// A text search may read the whole period: a bounded number run at once, and
+	// one past them answers at once, without a connection.
+	var page telemetry.LogPage
+	busy, timedOut := false, false
+	if filter.Query != "" {
+		release, ok := services.From(r).LogSearches.Acquire(models.CurrentUser(r).ID)
+		if !ok {
+			busy = true
+		} else {
+			defer release()
+		}
+	}
+	if !busy {
+		page, err = telemetry.SearchLogs(r, project.ID, filter, rng)
+		timedOut = errors.Is(err, telemetry.ErrLogSearchTimeout)
+		if err != nil && !timedOut {
+			return web.Fail(err)
+		}
 	}
 	if page.Logs == nil {
 		page.Logs = []telemetry.LogRow{}
@@ -57,5 +73,6 @@ func Index(r *web.Request) *web.Response {
 		"logs":         inertia.Merge(page.Logs),
 		"older":        page.Older,
 		"timedOut":     timedOut,
+		"busy":         busy,
 	})
 }
