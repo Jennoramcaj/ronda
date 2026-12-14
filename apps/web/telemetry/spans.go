@@ -91,10 +91,10 @@ type RouteSpans struct {
 	Cache        []SpanGroup `json:"cache"`
 }
 
-func RouteSpanGroups(ctx context.Context, projectID int64, environment string, r Range, route Route) (RouteSpans, error) {
+func RouteSpanGroups(ctx context.Context, k Kind, projectID int64, environment string, r Range, route Route) (RouteSpans, error) {
 	out := RouteSpans{Queries: []SpanGroup{}, OutgoingHTTP: []SpanGroup{}, Cache: []SpanGroup{}}
 	groups, err := r.spanGroups(ctx, projectID, environment,
-		`segment_op = 'http.server' and segment_name = ? and (`+isQuery+` or op = 'http.client' or op like 'cache.%')`,
+		k.segments+` and segment_name = ? and (`+isQuery+` or op = 'http.client' or op like 'cache.%')`,
 		"total_time", 1000, route.SegmentName())
 	if err != nil {
 		return out, err

@@ -122,6 +122,7 @@ export interface SlowTransaction {
     trace_id: string;
     duration_ms: number;
     http_status: number | null;
+    status: string;
     environment: string;
 }
 

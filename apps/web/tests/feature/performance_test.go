@@ -212,7 +212,7 @@ func TestPerformanceDetails(t *testing.T) {
 	stats := page.Prop[telemetry.Stats]("stats")
 	r := page.Prop[telemetry.Range]("range")
 	near(t, "route requests", stats.Count, rawFloat(t, c, `select count(*) from transactions where project_id = ? and http_method = 'GET' and name = '/scenarios/n-plus-one' and ts >= ? and ts < ?`, p, r.Start, r.End))
-	slowest := page.Prop[[]telemetry.SlowTransaction]("slowest")
+	slowest := page.Prop[[]telemetry.SlowTransaction]("transactions")
 	if len(slowest) != 3 || slowest[0].DurationMS < slowest[2].DurationMS {
 		t.Errorf("slowest = %+v", slowest)
 	}
@@ -314,7 +314,7 @@ func TestPerformanceTabsAndOtherProjects(t *testing.T) {
 	if got := other.Prop[telemetry.Stats]("stats"); got.Count != 0 {
 		t.Errorf("another project's route: %+v", got)
 	}
-	if got := other.Prop[[]telemetry.SlowTransaction]("slowest"); len(got) != 0 {
+	if got := other.Prop[[]telemetry.SlowTransaction]("transactions"); len(got) != 0 {
 		t.Errorf("another project's transactions: %+v", got)
 	}
 	group := trace.Tx.Repeats[0].GroupHash

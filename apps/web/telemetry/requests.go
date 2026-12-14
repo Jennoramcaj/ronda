@@ -13,20 +13,38 @@ import (
 // name (sentry-laravel names a transaction after the route's path only).
 const isRequest = `op = 'http.server'`
 
-// RequestsOverview is the requests of a project over a range, or of one of
-// its users when user is set.
-func RequestsOverview(ctx context.Context, projectID int64, environment, user string, r Range) (Stats, error) {
-	return r.statsOf(ctx, r.requests(projectID, user), projectID, environment, requestErrors, isRequest)
+// Kind is the family of transactions a requests view shows: HTTP requests,
+// whose errors are 5xx responses, or console commands, run by hand or by the
+// scheduler, whose errors are their failed runs. A command is a "route"
+// without a method.
+type Kind struct {
+	Name     string
+	where    string // the transactions, in transaction_stats
+	segments string // their spans, in span_stats
+	errors   string // the weighted errors
+	order    string // of the transactions listed on a route's page
+}
+
+var (
+	Requests = Kind{"requests", isRequest, `segment_op = 'http.server'`, requestErrors, "duration_ms desc"}
+	Commands = Kind{"commands", `op in ('console.command', 'console.command.scheduled')`,
+		`segment_op in ('console.command', 'console.command.scheduled')`, `sum(errors * weighted_count / count)`, "ts desc"}
+)
+
+// RequestsOverview is the requests (or commands) of a project over a range,
+// or of one of its users when user is set.
+func RequestsOverview(ctx context.Context, k Kind, projectID int64, environment, user string, r Range) (Stats, error) {
+	return r.statsOf(ctx, r.requests(projectID, user), projectID, environment, k.errors, k.where)
 }
 
 // RequestsSeries charts the requests of a project, or of one route when route is set.
-func RequestsSeries(ctx context.Context, projectID int64, environment, user string, r Range, route *Route) ([]StatPoint, error) {
+func RequestsSeries(ctx context.Context, k Kind, projectID int64, environment, user string, r Range, route *Route) ([]StatPoint, error) {
 	src := r.requests(projectID, user)
 	if route == nil {
-		return r.seriesOf(ctx, src, projectID, environment, requestErrors, true, isRequest)
+		return r.seriesOf(ctx, src, projectID, environment, k.errors, true, k.where)
 	}
-	return r.seriesOf(ctx, src, projectID, environment, requestErrors, true,
-		isRequest+` and coalesce(http_method, '') = ? and name = ?`, route.Method, route.Name)
+	return r.seriesOf(ctx, src, projectID, environment, k.errors, true,
+		k.where+` and coalesce(http_method, '') = ? and name = ?`, route.Method, route.Name)
 }
 
 // Route is a route of the requests views.
@@ -73,10 +91,10 @@ var RouteSorts = keys(routeSorts)
 
 // Routes lists the routes of a project, or of one of its users, whose method
 // and path contain query, slowest in total first, at most 100.
-func Routes(ctx context.Context, projectID int64, environment, user, query string, r Range, sort string) ([]RouteRow, error) {
+func Routes(ctx context.Context, k Kind, projectID int64, environment, user, query string, r Range, sort string) ([]RouteRow, error) {
 	src := r.requests(projectID, user)
 	filter, args := r.within("bucket", projectID, environment)
-	where := isRequest
+	where := k.where
 	if query != "" {
 		where += ` and coalesce(http_method, '') || ' ' || name ilike ?`
 		args = append(args, "%"+escapeLike(query)+"%")
@@ -86,7 +104,7 @@ func Routes(ctx context.Context, projectID int64, environment, user, query strin
 			errors / nullif(count, 0) as error_rate, count - status_4xx - status_5xx as status_ok, status_4xx, status_5xx,
 			`+percentiles+`
 		from (
-			select coalesce(http_method, '') as method, name, `+weightedCount+` as count, `+requestErrors+` as errors,
+			select coalesce(http_method, '') as method, name, `+weightedCount+` as count, `+k.errors+` as errors,
 				`+totalTime+` as total_time, sum(status_4xx) as status_4xx, sum(status_5xx) as status_5xx,
 				rollup(durations) as sketch
 			from `+src.totals+` where`+filter+` and `+where+`
@@ -96,32 +114,35 @@ func Routes(ctx context.Context, projectID int64, environment, user, query strin
 }
 
 // RouteStats totals one route.
-func RouteStats(ctx context.Context, projectID int64, environment, user string, r Range, route Route) (Stats, error) {
-	return r.statsOf(ctx, r.requests(projectID, user), projectID, environment, requestErrors,
-		isRequest+` and coalesce(http_method, '') = ? and name = ?`, route.Method, route.Name)
+func RouteStats(ctx context.Context, k Kind, projectID int64, environment, user string, r Range, route Route) (Stats, error) {
+	return r.statsOf(ctx, r.requests(projectID, user), projectID, environment, k.errors,
+		k.where+` and coalesce(http_method, '') = ? and name = ?`, route.Method, route.Name)
 }
 
-// SlowTransaction is one of the slowest transactions of a route, from the raw rows.
+// SlowTransaction is one of the transactions of a route, from the raw rows.
 type SlowTransaction struct {
 	TS          time.Time `json:"ts"`
 	TraceID     string    `json:"trace_id"`
 	DurationMS  float64   `json:"duration_ms"`
 	HTTPStatus  *int64    `json:"http_status"`
+	Status      string    `json:"status"`
 	Environment string    `json:"environment"`
 }
 
-// SlowestTransactions are the 20 slowest requests of a route in the range.
-func SlowestTransactions(ctx context.Context, projectID int64, environment, user string, r Range, route Route) ([]SlowTransaction, error) {
+// RouteTransactions are 20 transactions of a route in the range: the
+// slowest requests, the latest runs of a command.
+func RouteTransactions(ctx context.Context, k Kind, projectID int64, environment, user string, r Range, route Route) ([]SlowTransaction, error) {
 	filter, args := r.within("ts", projectID, environment)
 	if user != "" {
 		filter += ` and "user"->>'id' = ?`
 		args = append(args, user)
 	}
 	return db.Select[SlowTransaction](ctx, `
-		select ts, trace_id::text as trace_id, duration_ms, http_status, coalesce(environment, '') as environment
+		select ts, trace_id::text as trace_id, duration_ms, http_status, coalesce(status, '') as status,
+			coalesce(environment, '') as environment
 		from transactions
-		where`+filter+` and `+isRequest+` and coalesce(http_method, '') = ? and name = ?
-		order by duration_ms desc limit 20`, append(args, route.Method, route.Name)...)
+		where`+filter+` and `+k.where+` and coalesce(http_method, '') = ? and name = ?
+		order by `+k.order+` limit 20`, append(args, route.Method, route.Name)...)
 }
 
 func keys(m map[string]string) []string {

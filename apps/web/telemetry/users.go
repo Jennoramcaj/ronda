@@ -129,10 +129,10 @@ func TopIssues(ctx context.Context, projectID int64, environment string, r Range
 		order by e.events desc, i.id limit ?`, append(args, projectID, limit)...)
 }
 
-// JobStats are the queued jobs of a project over a range, or one chart
+// JobsTotal are the queued jobs of a project over a range, or one chart
 // bucket of them: first attempts, every attempt, the failed ones, and the
 // durations of the attempts (docs/architecture.md, "Job, monitor e log").
-type JobStats struct {
+type JobsTotal struct {
 	T        time.Time `json:"t"`
 	Jobs     float64   `json:"jobs"`
 	Attempts float64   `json:"attempts"`
@@ -141,28 +141,28 @@ type JobStats struct {
 	P95      *float64  `json:"p95" db:"p95"`
 }
 
-const jobMeasures = `sum(jobs) as jobs, sum(attempts) as attempts, sum(failed_attempts) as failed,
+const jobsOverviewMeasures = `sum(jobs) as jobs, sum(attempts) as attempts, sum(failed_attempts) as failed,
 	sum(duration_sum * attempts / count) / nullif(sum(attempts), 0) as avg,
 	approx_percentile(0.95, rollup(durations)) as p95`
 
-// Jobs totals the jobs of a project over a range and charts them.
-func Jobs(ctx context.Context, projectID int64, environment string, r Range) (JobStats, []JobStats, error) {
+// JobsOverview totals the jobs of a project over a range and charts them.
+func JobsOverview(ctx context.Context, projectID int64, environment string, r Range) (JobsTotal, []JobsTotal, error) {
 	filter, args := r.within("bucket", projectID, environment)
-	total, err := db.SelectOne[JobStats](ctx, `
+	total, err := db.SelectOne[JobsTotal](ctx, `
 		select coalesce(sum(jobs), 0) as jobs, coalesce(sum(attempts), 0) as attempts, coalesce(sum(failed_attempts), 0) as failed,
 			sum(duration_sum * attempts / count) / nullif(sum(attempts), 0) as avg,
 			approx_percentile(0.95, rollup(durations)) as p95
 		from `+r.totals("job_stats")+` where`+filter, args...)
 	if err != nil {
-		return JobStats{}, nil, err
+		return JobsTotal{}, nil, err
 	}
 	bucket, bargs := r.bucketOf("bucket")
-	rows, err := db.Select[JobStats](ctx, `
-		select `+bucket+` as t, `+jobMeasures+`
+	rows, err := db.Select[JobsTotal](ctx, `
+		select `+bucket+` as t, `+jobsOverviewMeasures+`
 		from `+r.series("job_stats")+` where`+filter+`
 		group by 1`, append(bargs, args...)...)
 	if err != nil {
-		return JobStats{}, nil, err
+		return JobsTotal{}, nil, err
 	}
-	return total, fillBuckets(r, rows, func(p *JobStats) *time.Time { return &p.T }), nil
+	return total, fillBuckets(r, rows, func(p *JobsTotal) *time.Time { return &p.T }), nil
 }

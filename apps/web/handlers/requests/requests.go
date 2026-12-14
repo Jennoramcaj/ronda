@@ -1,5 +1,6 @@
 // Package requests shows the requests of a project: the overview with its
-// routes, and one route.
+// routes, and one route. The commands views are the same pages, for another
+// telemetry.Kind.
 package requests
 
 import (
@@ -10,29 +11,34 @@ import (
 	"app/telemetry"
 )
 
-func Index(r *web.Request) *web.Response {
+func Index(r *web.Request) *web.Response { return IndexOf(r, telemetry.Requests) }
+
+func Show(r *web.Request) *web.Response { return ShowOf(r, telemetry.Requests) }
+
+// IndexOf is the overview of a kind of transactions. Commands have no users:
+// the user filter is the requests'.
+func IndexOf(r *web.Request, k telemetry.Kind) *web.Response {
 	v, err := projects.LoadView(r)
 	if err != nil {
 		return web.Fail(err)
 	}
-	p, env, user := v.Project.ID, v.Filter.Environment, v.Filter.User
-	overview, err := telemetry.RequestsOverview(r, p, env, user, v.Range)
+	p, env, user := v.Project.ID, v.Filter.Environment, userOf(v, k)
+	overview, err := telemetry.RequestsOverview(r, k, p, env, user, v.Range)
 	if err != nil {
 		return web.Fail(err)
 	}
-	series, err := telemetry.RequestsSeries(r, p, env, user, v.Range, nil)
+	series, err := telemetry.RequestsSeries(r, k, p, env, user, v.Range, nil)
 	if err != nil {
 		return web.Fail(err)
 	}
-	routes, err := telemetry.Routes(r, p, env, user, v.Filter.Query, v.Range, v.Filter.Sort)
+	routes, err := telemetry.Routes(r, k, p, env, user, v.Filter.Query, v.Range, v.Filter.Sort)
 	if err != nil {
 		return web.Fail(err)
 	}
-	users, err := telemetry.Users(r, p, env, "", v.Range, "requests", 200, false)
-	if err != nil {
+	if err := withUsers(r, v, k); err != nil {
 		return web.Fail(err)
 	}
-	v.Props["users"] = users
+	v.Props["kind"] = k.Name
 	v.Props["overview"] = overview
 	v.Props["series"] = series
 	v.Props["routes"] = routes
@@ -46,7 +52,8 @@ type RouteQuery struct {
 	Name   string `json:"name"`
 }
 
-func Show(r *web.Request) *web.Response {
+// ShowOf is one route, or one command.
+func ShowOf(r *web.Request, k telemetry.Kind) *web.Response {
 	v, err := projects.LoadView(r)
 	if err != nil {
 		return web.Fail(err)
@@ -56,20 +63,20 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	route := telemetry.Route{Method: limit(q.Method, 16), Name: limit(q.Name, 500)}
-	p, env, user := v.Project.ID, v.Filter.Environment, v.Filter.User
-	stats, err := telemetry.RouteStats(r, p, env, user, v.Range, route)
+	p, env, user := v.Project.ID, v.Filter.Environment, userOf(v, k)
+	stats, err := telemetry.RouteStats(r, k, p, env, user, v.Range, route)
 	if err != nil {
 		return web.Fail(err)
 	}
-	series, err := telemetry.RequestsSeries(r, p, env, user, v.Range, &route)
+	series, err := telemetry.RequestsSeries(r, k, p, env, user, v.Range, &route)
 	if err != nil {
 		return web.Fail(err)
 	}
-	spans, err := telemetry.RouteSpanGroups(r, p, env, v.Range, route)
+	spans, err := telemetry.RouteSpanGroups(r, k, p, env, v.Range, route)
 	if err != nil {
 		return web.Fail(err)
 	}
-	slowest, err := telemetry.SlowestTransactions(r, p, env, user, v.Range, route)
+	transactions, err := telemetry.RouteTransactions(r, k, p, env, user, v.Range, route)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -77,18 +84,36 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	users, err := telemetry.Users(r, p, env, "", v.Range, "requests", 200, false)
-	if err != nil {
+	if err := withUsers(r, v, k); err != nil {
 		return web.Fail(err)
 	}
-	v.Props["users"] = users
+	v.Props["kind"] = k.Name
 	v.Props["route"] = route
 	v.Props["stats"] = stats
 	v.Props["series"] = series
 	v.Props["spans"] = spans
-	v.Props["slowest"] = slowest
+	v.Props["transactions"] = transactions
 	v.Props["issues"] = routeIssues
 	return inertia.Render("performance/Route", v.Props)
+}
+
+func userOf(v projects.View, k telemetry.Kind) string {
+	if k != telemetry.Requests {
+		return ""
+	}
+	return v.Filter.User
+}
+
+func withUsers(r *web.Request, v projects.View, k telemetry.Kind) error {
+	users := []telemetry.UserRow{}
+	if k == telemetry.Requests {
+		var err error
+		if users, err = telemetry.Users(r, v.Project.ID, v.Filter.Environment, "", v.Range, "requests", 200, false); err != nil {
+			return err
+		}
+	}
+	v.Props["users"] = users
+	return nil
 }
 
 func limit(s string, n int) string {

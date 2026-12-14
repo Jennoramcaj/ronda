@@ -211,21 +211,29 @@ func orderBy(sorts map[string]string, sort, fallback string) string {
 // the hourly aggregates (real-time, so up to now) and of query_repeats.
 type Tabs struct {
 	Requests     bool `json:"requests"`
+	Jobs         bool `json:"jobs"`
+	Commands     bool `json:"commands"`
+	Scheduler    bool `json:"scheduler"`
 	Queries      bool `json:"queries"`
 	NPlusOne     bool `json:"n_plus_one" db:"n_plus_one"`
 	OutgoingHTTP bool `json:"outgoing_http" db:"outgoing_http"`
 	Cache        bool `json:"cache"`
+	Logs         bool `json:"logs"`
 }
 
 func ProjectTabs(ctx context.Context, projectID int64, threshold int64) (Tabs, error) {
 	return db.SelectOne[Tabs](ctx, `
 		select
-			exists(select 1 from aggregates.transaction_stats_1h where project_id = ? and op = 'http.server') as requests,
+			exists(select 1 from aggregates.transaction_stats_1h where project_id = ? and `+isRequest+`) as requests,
+			exists(select 1 from aggregates.job_stats_1h where project_id = ?) as jobs,
+			exists(select 1 from aggregates.transaction_stats_1h where project_id = ? and `+Commands.where+`) as commands,
+			exists(select 1 from monitors where project_id = ?) as scheduler,
 			exists(select 1 from aggregates.span_stats_1h where project_id = ? and `+isQuery+`) as queries,
 			exists(select 1 from query_repeats where project_id = ? and repeats >= ?) as n_plus_one,
 			exists(select 1 from aggregates.span_stats_1h where project_id = ? and op = 'http.client') as outgoing_http,
-			exists(select 1 from aggregates.span_stats_1h where project_id = ? and op like 'cache.%') as cache`,
-		projectID, projectID, projectID, threshold, projectID, projectID)
+			exists(select 1 from aggregates.span_stats_1h where project_id = ? and op like 'cache.%') as cache,
+			exists(select 1 from aggregates.log_counts_1m where project_id = ?) as logs`,
+		projectID, projectID, projectID, projectID, projectID, projectID, threshold, projectID, projectID, projectID)
 }
 
 // PerformanceEnvironments are the environments of a project's transactions

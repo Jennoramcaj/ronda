@@ -16,15 +16,15 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	p, env, rng := v.Project.ID, v.Filter.Environment, v.Range
-	overview, err := telemetry.RequestsOverview(r, p, env, "", rng)
+	overview, err := telemetry.RequestsOverview(r, telemetry.Requests, p, env, "", rng)
 	if err != nil {
 		return web.Fail(err)
 	}
-	series, err := telemetry.RequestsSeries(r, p, env, "", rng, nil)
+	series, err := telemetry.RequestsSeries(r, telemetry.Requests, p, env, "", rng, nil)
 	if err != nil {
 		return web.Fail(err)
 	}
-	routes, err := telemetry.Routes(r, p, env, "", "", rng, "p95")
+	routes, err := telemetry.Routes(r, telemetry.Requests, p, env, "", "", rng, "p95")
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -32,7 +32,7 @@ func Index(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	jobs, jobSeries, err := telemetry.Jobs(r, p, env, rng)
+	jobs, jobSeries, err := telemetry.JobsOverview(r, p, env, rng)
 	if err != nil {
 		return web.Fail(err)
 	}

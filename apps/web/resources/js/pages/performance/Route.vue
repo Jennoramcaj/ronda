@@ -41,7 +41,7 @@ const props = defineProps<{
     stats: Stats;
     series: StatPoint[];
     spans: RouteSpans;
-    slowest: SlowTransaction[];
+    transactions: SlowTransaction[];
     users: UserRow[];
 }>();
 
@@ -118,7 +118,7 @@ const tiles = computed(() => [
         <section class="flex flex-col gap-2">
             <h2 class="text-base font-semibold">Slowest requests</h2>
             <DataTable :columns="['When', 'Duration', 'Status', 'Environment', 'Trace']">
-                <tr v-for="s in slowest" :key="s.trace_id + s.ts">
+                <tr v-for="s in transactions" :key="s.trace_id + s.ts">
                     <td class="px-4 py-2 text-xs whitespace-nowrap"><RelativeTime :at="s.ts" /></td>
                     <td class="px-4 py-2"><DurationBadge :ms="s.duration_ms" :slow="300" :very-slow="1000" /></td>
                     <td class="px-4 py-2 tabular-nums">{{ s.http_status ?? '—' }}</td>
