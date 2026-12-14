@@ -190,9 +190,24 @@ dei chunk o `compress_after` cambiano senza rivedere la soglia. Un evento sposta
 `ts` nuovo a ogni retry, e l'indice unico non lo riconosce più: prima dell'insert si cercano le sue copie
 tra gli eventi delle ultime 24 ore (limite costante, così i chunk compressi restano fuori), e un retry
 arrivato più di 24 ore dopo la prima copia si salva di nuovo. I `client_report` vanno sempre nel bucket
-del minuto di ricezione, qualunque timestamp portino. Transaction, span e ripetizioni seguono la stessa
-regola sull'inizio della trace, e si spostano tutti della stessa correzione, così la trace mantiene la sua
-forma; il retry di una trace spostata non si riconosce e si salva di nuovo.
+del minuto di ricezione, qualunque timestamp portino.
+
+**Timestamp vecchi nelle altre tabelle (3B).** Solo gli eventi si spostano alla ricezione: sono pochi e
+diventano issue, che non devono perdersi. Le righe di `transactions`, `spans`, `query_repeats`, `logs` e
+`check_ins` più vecchie di 24 ore si **scartano** e si contano in `client_outcomes` con reason `too_old`
+e la loro categoria (`transaction`, `span`, `log_item`, `monitor`): spostarle alla ricezione
+falserebbe durate, aggregati e run degli scheduler, e il loro retry non si riconoscerebbe. Una
+transaction scartata porta via i suoi span e le sue ripetizioni.
+- **Trace:** prima la correzione dell'orologio della 2A, poi la regola. Una trace con l'inizio mancante o
+  più di 1 minuto nel futuro si sposta tutta della stessa correzione, così mantiene la sua forma; dopo lo
+  spostamento, se il suo inizio (il primo tra segmenti e span dell'item) è più vecchio di 24 ore, l'item
+  si scarta intero. Una trace spostata non è mai vecchia; una trace di un host con l'orologio indietro di
+  più di un giorno si perde, e lo dice `too_old` in `client_outcomes`.
+- **Log:** log per log, sul timestamp di ciascuno. Un log senza timestamp o nel futuro prende la ricezione.
+- **Check-in:** sul `sent_at` dell'envelope, che è il loro `ts`; senza `sent_at`, la ricezione. Un
+  check-in arrivato con più di un giorno di ritardo non cambierebbe comunque lo stato del monitor.
+- Le righe scartate non consumano il rate limit, e un envelope di soli item vecchi risponde `200`: un
+  retry non li renderebbe più giovani.
 
 **Chiavi DSN.** L'ingestion tiene le chiavi in una cache in memoria ricaricata ogni 30 secondi
 (configurabile): una chiave revocata smette di funzionare entro quell'intervallo.
@@ -911,7 +926,8 @@ nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, no
   [Elaborazione nell'ingestion](#elaborazione-nellingestion)): `TestIntegrationLateEventsKeepTheThroughput`
   manda eventi di due giorni prima, uno per batch compresso, e li vuole veloci almeno la metà di quelli
   recenti (misurati: ~14.000/s contro ~40.000 senza la regola, ~32.000 contro ~34.000 con la regola).
-  `logs` e `check_ins` (3A) non hanno ancora la regola: vedi la 3B.
+  Le altre hypertable scartano le righe più vecchie di 24 ore (vedi **Timestamp vecchi nelle altre
+  tabelle**); il benchmark manda anche transaction e log di due giorni prima.
 
 ### Dashboard
 - Pensata per stare dietro una rete privata (nel deploy di riferimento, solo Tailscale), ma sicura
