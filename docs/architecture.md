@@ -184,16 +184,23 @@ dell'host che ha mandato l'envelope, come fa Relay di Sentry (`ClockDriftProcess
 `relay-event-normalization`, attivo solo se l'header ha `sent_at`): `sent_at` è l'ora dell'SDK all'invio,
 quindi `ricezione − sent_at` è di quanto sbaglia il suo orologio, e tutti i timestamp degli item (eventi,
 transaction e span, log, il `ts` dei check-in, che è `sent_at`) si spostano di quella differenza.
-- Si corregge oltre **60 secondi** di differenza, in tutte e due le direzioni (Relay corregge da 55
-  minuti: sotto, la differenza la fanno il ritardo di rete e i retry). La correzione si arrotonda al
-  secondo, così il retry di un envelope, rimandato con un `sent_at` nuovo, riceve gli stessi timestamp
-  salvo che il ritardo di rete attraversi un secondo, e la deduplica tiene.
+- Si corregge oltre **55 minuti** di differenza, in tutte e due le direzioni, come Relay (dalla 4B; nella
+  4A erano 60 secondi). Sotto, la differenza la fanno il ritardo di rete, i retry e gli envelope tenuti
+  offline: con 60 secondi un crash mobile tenuto in coda per un'ora sarebbe stato preso per un orologio
+  sbagliato e spostato all'arrivo. Gli SDK scrivono `sent_at` al momento dell'invio anche quando
+  rimandano un envelope salvato su disco (sentry-javascript lo riscrive nel trasporto offline,
+  sentry-cocoa e sentry-java lo impostano prima della richiesta; la specifica degli envelope chiede di
+  non salvarlo su disco), quindi un envelope in ritardo ha un `sent_at` giusto e timestamp vecchi, e
+  passa dalle regole delle righe vecchie, non dalla correzione. La correzione si arrotonda al secondo,
+  così il retry di un envelope, rimandato con un `sent_at` nuovo, riceve gli stessi timestamp salvo che
+  il ritardo di rete attraversi un secondo, e la deduplica tiene.
 - Oltre **30 giorni** la correzione non si applica: `sent_at` viene dall'SDK, ed è un dato ostile.
 - Senza `sent_at` (o non leggibile) nessuna correzione.
 - Il payload di un evento tiene il timestamp dell'SDK; `ts` e la regressione usano quello corretto.
-- Un envelope rimandato tale e quale più di un minuto dopo (stesso `sent_at`) è indistinguibile da un
-  orologio indietro: le sue righe si spostano del ritardo. Un check-in non ha un timestamp suo, quindi
-  dopo la correzione il suo `ts` è sempre l'ora di arrivo quando `sent_at` si discosta di più di un minuto.
+- Un envelope rimandato tale e quale più di 55 minuti dopo (stesso `sent_at`, contro la specifica) è
+  indistinguibile da un orologio indietro: le sue righe si spostano del ritardo. Un check-in non ha un
+  timestamp suo: dopo la correzione il suo `ts` è l'ora di arrivo quando `sent_at` si discosta di più di
+  55 minuti.
 
 **Timestamp.** `ts` è il timestamp dell'evento, dopo la correzione dell'orologio. Se manca, è più vecchio di **24 ore** rispetto alla
 ricezione o più di 1 minuto nel futuro, si usa l'orario di ricezione; l'originale resta nel `payload`, e
@@ -299,20 +306,38 @@ Le viste della dashboard non leggono mai le tabelle grezze per i grafici, ma con
 I percentili (p50, p95, p99) usano `uddsketch` di `timescaledb_toolkit`, quindi l'immagine di
 riferimento è `timescale/timescaledb-ha`, che include il toolkit.
 
-### Retention (valori di default)
+### Retention (4B: a livello di istanza)
 
-In fase 1 vale solo la policy globale di TimescaleDB (eventi: 30 giorni). La retention per progetto,
-più corta di quella globale, arriva in fase 4.
+La retention si imposta per tipo di dato, per tutta l'istanza, dall'admin dell'istanza (area `/admin`),
+entro questi limiti:
 
-| Dato                              | Conservazione |
-|-----------------------------------|---------------|
-| Span                              | 7 giorni |
-| Eventi, transaction, log, check-in| 30 giorni |
-| Aggregati a 1 minuto              | 30 giorni |
-| Aggregati orari                   | 13 mesi |
+| Dato | Default | Minimo | Massimo |
+|---|---|---|---|
+| Span | 7 giorni | 1 | 30 |
+| Eventi (e aggiornamenti delle sessioni) | 30 giorni | 7 | 90 |
+| Transaction (e ripetizioni delle query) | 30 giorni | 7 | 90 |
+| Log | 30 giorni | 7 | 90 |
+| Check-in | 30 giorni | 7 | 90 |
+| Aggregati al minuto | 30 giorni | 7 | 90 |
+| Aggregati orari | 395 giorni | 30 | 400 |
+| Aggregati giornalieri | 395 giorni | 90 | 800 |
 
-I chunk più vecchi di 1 giorno vengono compressi; la retention elimina chunk interi, senza `DELETE`
-riga per riga.
+- Ogni livello di aggregato dura almeno quanto quello sotto: orari ≥ al minuto, giornalieri ≥ orari (i
+  grafici lunghi leggono il livello sopra).
+- I valori stanno in `instance_settings` (una riga, con chi li ha cambiati e quando) e si applicano
+  cambiando le policy di retention di TimescaleDB nella stessa transazione: la retention elimina chunk
+  interi, senza `DELETE` riga per riga. Abbassarla chiede la password confermata e dice quanto spazio
+  libererà la prossima esecuzione della policy (stima dalla dimensione dei chunk che usciranno).
+- Ingest legge la retention degli eventi dal database quando ricarica le chiavi (ogni 30 secondi), non più
+  da `RONDA_EVENTS_RETENTION`.
+- **Niente retention per progetto:** su chunk compressi sarebbe una cancellazione riga per riga, che
+  decomprime; la retention per progetto resta fuori.
+- `client_outcomes` resta a 30 giorni (la pagina Usage arriva a 30 giorni).
+- Con gli span a 1 giorno, un aggregato al minuto rinfrescato fino a 25 ore indietro può ricalcolare un
+  bucket dell'ultima ora di retention i cui span sono già stati tolti, se una riga in ritardo lo
+  invalida: il caso è raro e costa al più quel bucket.
+
+I chunk più vecchi di 1 giorno vengono compressi (gli aggregati al minuto dopo 2, gli orari dopo 7).
 
 ## Multi-utente e multi-progetto
 
@@ -963,6 +988,60 @@ di `requests.go`), le frasi e i run attesi dei monitor in `actions/schedule.go`.
     pagina lo dice;
   - job 105 ms, un job 271 ms; comandi 75 ms, un comando 46 ms; scheduler 13 ms, un monitor 12 ms.
 
+
+### Release health (4B)
+
+- **Item.** `session` (un aggiornamento di una sessione) e `sessions` (aggregati che l'SDK ha già contato)
+  vanno nella hypertable `session_updates` (chunk giornalieri, compressione dopo 1 giorno, retention degli
+  eventi): un aggiornamento è una riga con `sid`, stato, `errors`, `init`; un gruppo di un item `sessions`
+  è una riga con i suoi conteggi. Il `did` (utente o dispositivo) si salva solo come sha256 di
+  `project_id` e `did`, mai in chiaro.
+- **Regole del protocollo** (specifica delle sessioni, develop.sentry.dev/sdk/telemetry/sessions, v1.7):
+  ogni aggiornamento porta lo stato **intero** della sessione e l'ultimo vale; il primo ha `init: true`;
+  gli stati sono `ok`, `exited`, `crashed`, `abnormal`, `unhandled` (dalla 1.6), e i quattro diversi da
+  `ok` sono terminali: dopo, l'SDK non manda altro; `errors` è un contatore che sale, e un crash lo
+  incrementa; "errored" non è uno stato: "una sessione `ok` con `errors > 0` è considerata errored", e
+  crashed e abnormal "sono anche errored, ma si sottraggono dal conteggio finale"; in un item `sessions`
+  `exited` sono le uscite senza errori ed `errored` le uscite con errori.
+- **Come si contano gli aggiornamenti multipli** (decisione di Ronda, dove la specifica non dice):
+  - **avviata:** l'aggiornamento con `init: true`, uno per sessione; per un gruppo di `sessions`, la somma
+    di tutti i suoi conteggi (sono sessioni già chiuse);
+  - **terminata normalmente / crash / anomala / unhandled:** l'aggiornamento con quello stato, che è
+    terminale e quindi unico; per un gruppo, `exited` + `errored`, `crashed`, `abnormal`, `unhandled`;
+  - **con errori:** le sessioni distinte (`hyperloglog` del toolkit su `sid`) con un aggiornamento con
+    `errors > 0` o in uno stato terminale diverso da `exited`, meno crash, anomale e unhandled, come dice
+    la specifica; per un gruppo, `errored`;
+  - **utenti avviati e con crash:** `hyperloglog` sul `did` hashato degli aggiornamenti `init` e di quelli
+    `crashed` (per un gruppo, del suo `did` se ha avviate o crash);
+  - un aggiornamento rimandato uguale (stesso `sid`, stato, `errors`, `timestamp`) si scarta con la chiave
+    unica, quindi i retry non contano due volte; un aggiornamento `ok` successivo all'`init` non conta come
+    avvio. Una sessione senza `sid` (consentito se nasce già `exited`) si conta così com'è.
+- **Bucket:** l'ora dell'aggiornamento (`timestamp`, o la ricezione); per un gruppo, il suo `started`. Un
+  aggiornamento più vecchio di 24 ore **si salva all'arrivo**, come un evento, invece di scartarsi: un crash
+  nativo arriva al riavvio dell'app, anche giorni dopo, e perderlo alzerebbe il crash-free.
+- **Aggregati** `session_stats_1m`/`_1h`/`_1d` per (project_id, environment, release), con le stesse
+  policy degli altri: avviate, uscite, crash, anomale, unhandled, sketch delle sessioni con errori e degli
+  utenti avviati e con crash.
+- **Crash-free sessions** = 1 − crash / avviate; **crash-free users** = 1 − utenti con crash / utenti
+  avviati, come le definisce Sentry ("percentuale di sessioni non terminate da un crash", "percentuale di
+  utenti distinti che non hanno avuto un crash"): anomale e unhandled non sono crash.
+- Rate limit: categoria `session`, un gettone per aggiornamento o gruppo, nel limite degli errori del
+  progetto.
+
+### Unione delle issue (4B)
+
+- `issue_aliases` (project_id, fingerprint → issue_id): unire B in A sposta su A il fingerprint di B e
+  quelli già alias di B, somma i contatori (`times_seen`, primi e ultimi visti), unisce
+  `issue_environments`, scrive `issue_history` su A e cancella B. Resta la più vecchia per `first_seen`.
+- Una transazione sola, con lock sulle issue coinvolte presi in ordine di id: due unioni concorrenti che
+  si incrociano si serializzano, e la seconda non trova più la issue cancellata (nessun alias verso
+  issue cancellate).
+- L'upsert di ingest risolve il fingerprint tramite gli alias nella stessa query: un evento con il
+  fingerprint di B finisce in A. Gli eventi tengono il loro fingerprint; le viste di A leggono gli eventi
+  di tutti i fingerprint di A (il suo e i suoi alias): lista, dettaglio, navigazione tra eventi, grafici
+  da `issue_counts`, utenti colpiti.
+- Solo admin e owner, solo issue dello stesso progetto. Nessuna divisione.
+
 ## Funzionalità per fasi
 
 Cinque fasi. Le fasi 1, 2 e 3 sono su `main`; **Ronda non è ancora in produzione**: il primo deploy
@@ -998,8 +1077,8 @@ fase (`fase-2`, `fase-3`) sono stati riuniti in `main` all'inizio della 4A.
 
 **Fase 4 · Rifiniture** (prima del primo deploy)
 - 4A: debito tecnico delle fasi 1–3 (vedi [Debito tecnico](#debito-tecnico-delle-fasi-13)).
-- 4B: release health, unione manuale delle issue.
-- Retention e compressione configurabili dalla UI.
+- 4B: release health, unione manuale delle issue, retention e spazio a livello di istanza (area admin),
+  soglia della correzione dell'orologio a 55 minuti.
 - 4C: pubblicazione: README, documentazione, template Coolify.
 
 
@@ -1052,7 +1131,8 @@ L'elenco chiuso dalla 3B, con la decisione della 4A per ogni voce.
     l'orologio dei processi Go, non quello di Postgres in Docker, con cui i test confrontano i tempi;
     l'equivalente è invecchiare di un anno tutte le fixture (lo script sposta indietro di 365 giorni ogni
     timestamp degli envelope) e far girare la suite intera: verde.
-13. **Retention configurabile dalla UI.** Nella **4B**.
+13. **Retention configurabile dalla UI.** **Risolto in 4B**, a livello di istanza (vedi
+    [Retention](#retention-4b-a-livello-di-istanza)).
 14. **Check-in orfani di un monitor cancellato.** **Risolto in 4A:** cancellare un monitor mette in coda
     il job `monitors.delete_check_ins`, che cancella i suoi `check_ins` (dal worker: `web` non scrive la
     telemetria).
