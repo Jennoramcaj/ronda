@@ -68,14 +68,14 @@ for check in COUNTS HYPERTABLES COMPRESSED POLICIES GRANTS; do
 	[ "$before" = "$after" ] || fail "$check differs: $before / $after"
 	echo "    $check: $after"
 done
-[ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "check_ins,client_outcomes,events,logs,query_repeats,spans,transactions" ] \
+[ "$(value $TARGET "select string_agg(hypertable_name::text, ',' order by hypertable_name) from timescaledb_information.hypertables")" = "check_ins,client_outcomes,events,logs,query_repeats,session_updates,spans,transactions" ] \
 	|| fail "hypertables missing"
-# Compression and retention: events, transactions, spans, query_repeats, check_ins, logs and the 12
-# aggregates; retention of client_outcomes.
-[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 37 ] \
+# Compression and retention: events, transactions, spans, query_repeats, check_ins, logs,
+# session_updates and the 15 aggregates; retention of client_outcomes.
+[ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name in ('policy_compression', 'policy_retention')")" = 45 ] \
 	|| fail "compression and retention policies missing"
-[ "$(value $TARGET "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'")" = 12 ] \
-	&& [ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name = 'policy_refresh_continuous_aggregate' and scheduled")" = 12 ] \
+[ "$(value $TARGET "select count(*) from timescaledb_information.continuous_aggregates where view_schema = 'aggregates'")" = 15 ] \
+	&& [ "$(value $TARGET "select count(*) from timescaledb_information.jobs where proc_name = 'policy_refresh_continuous_aggregate' and scheduled")" = 15 ] \
 	|| fail "continuous aggregates or their refresh policies missing"
 [ "$(value $TARGET "select rolcanlogin and has_database_privilege('ronda_ingest', current_database(), 'CONNECT, TEMPORARY') from pg_roles where rolname = 'ronda_ingest'")" = t ] \
 	|| fail "ronda_ingest can't log in to $TARGET"
@@ -121,5 +121,12 @@ sleep 2
 	&& [ "$(value $TARGET "select count(*) from logs where project_id = $PROJECT")" -ge 3 ] \
 	|| fail "no monitor, check-in or logs"
 echo "    monitor, check-in and logs written"
+before=$(value $TARGET "select count(*) from session_updates")
+fresh fixtures/envelopes/sentry.javascript.vue/11.23.0/pageload-session.envelope |
+	curl -sf -o /dev/null -X POST --data-binary @- "http://127.0.0.1:18091/api/$PROJECT/envelope/?sentry_key=$KEY" || fail "ingest refused the session"
+sleep 2
+after=$(value $TARGET "select count(*) from session_updates")
+[ "$after" -gt "$before" ] || fail "session updates $before -> $after, want more"
+echo "    session updates $before -> $after"
 
 echo "OK: $TARGET is a working copy of $SOURCE"

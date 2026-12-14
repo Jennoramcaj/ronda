@@ -6,14 +6,15 @@ import (
 	"go.laravel.com/db"
 )
 
-// addMonitorTables stores the scheduler monitors and their check-ins
-// (docs/architecture.md, "Job, monitor e log"). Ingest creates a monitor on
-// its first check-in and writes its configuration and last check-in; the
-// state, the next expected run and muted are the worker's and the
-// dashboard's, and the column grants keep ingest from writing them.
-// check_ins is unique per (check_in_id, status, ts): a run has a row per
-// status, and a resent envelope repeats its sent_at, so its ts.
-func addMonitorTables(ctx context.Context) error {
+// createMonitorTables stores the scheduler monitors and their check-ins
+// (docs/architecture.md, "Job, monitor e log"; the jobs are transactions,
+// in the trace tables). Ingest creates a monitor on its first check-in and
+// writes its configuration and last check-in; the state, the next expected
+// run and muted are the worker's and the dashboard's, and the column grants
+// keep ingest from writing them. check_ins is unique per (check_in_id,
+// status, ts): a run has a row per status, and a resent envelope repeats its
+// sent_at, so its ts.
+func createMonitorTables(ctx context.Context) error {
 	_, err := db.Exec(ctx, `
 		create table monitors (
 			id               bigserial   primary key,
@@ -70,14 +71,6 @@ func addMonitorTables(ctx context.Context) error {
 			next_expected_at timestamptz,
 			created_at       timestamptz not null default now()
 		);
-
-		grant insert (project_id, environment, slug) on monitors to ronda_ingest;
-		grant update (schedule_type, schedule_value, schedule_unit, timezone, checkin_margin, max_runtime,
-			last_checkin_at, last_status, updated_at) on monitors to ronda_ingest;
-		grant select (id, project_id, environment, slug, last_checkin_at) on monitors to ronda_ingest;
-		grant usage on sequence monitors_id_seq to ronda_ingest;
-		grant insert on check_ins to ronda_ingest;
-		grant select (project_id, check_in_id, status, ts) on check_ins to ronda_ingest;
 	`)
 	return err
 }

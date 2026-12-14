@@ -361,8 +361,8 @@ vecchio gira sullo schema nuovo. Funziona quando la release ha solo aggiunto tab
 (la regola per ogni migrazione); se una release ha tolto o rinominato qualcosa, il rollback del codice
 non basta e serve il ripristino di un backup precedente (sezione 8), perdendo i dati ricevuti dopo.
 
-Le migrazioni si possono correggere solo **fino al primo deploy**; da lì sono solo additive tra due
-release, ed è questo che rende possibile il rollback del codice.
+Le migrazioni sono solo additive tra due release (la catena è stata riscritta l'ultima volta prima del
+primo deploy), ed è questo che rende possibile il rollback del codice.
 
 ## 9b. Progetti, SDK e spazio
 

@@ -1,0 +1,1692 @@
+== pg_dump --schema-only -n public
+ALTER SCHEMA public OWNER TO pg_database_owner;
+
+ALTER SEQUENCE public.alert_channels_id_seq OWNED BY public.alert_channels.id;
+
+ALTER SEQUENCE public.alert_channels_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.alert_deliveries_id_seq OWNED BY public.alert_deliveries.id;
+
+ALTER SEQUENCE public.alert_deliveries_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.alert_rules_id_seq OWNED BY public.alert_rules.id;
+
+ALTER SEQUENCE public.alert_rules_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.email_changes_id_seq OWNED BY public.email_changes.id;
+
+ALTER SEQUENCE public.email_changes_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.failed_jobs_id_seq OWNED BY public.failed_jobs.id;
+
+ALTER SEQUENCE public.failed_jobs_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.invitations_id_seq OWNED BY public.invitations.id;
+
+ALTER SEQUENCE public.invitations_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.issue_activity_id_seq OWNED BY public.issue_activity.id;
+
+ALTER SEQUENCE public.issue_activity_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.issue_history_id_seq OWNED BY public.issue_history.id;
+
+ALTER SEQUENCE public.issue_history_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.issues_id_seq OWNED BY public.issues.id;
+
+ALTER SEQUENCE public.issues_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.jobs_id_seq OWNED BY public.jobs.id;
+
+ALTER SEQUENCE public.jobs_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.migrations_id_seq OWNED BY public.migrations.id;
+
+ALTER SEQUENCE public.migrations_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.monitor_activity_id_seq OWNED BY public.monitor_activity.id;
+
+ALTER SEQUENCE public.monitor_activity_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.monitors_id_seq OWNED BY public.monitors.id;
+
+ALTER SEQUENCE public.monitors_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.organizations_id_seq OWNED BY public.organizations.id;
+
+ALTER SEQUENCE public.organizations_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.project_keys_id_seq OWNED BY public.project_keys.id;
+
+ALTER SEQUENCE public.project_keys_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.projects_id_seq OWNED BY public.projects.id;
+
+ALTER SEQUENCE public.projects_id_seq OWNER TO postgres;
+
+ALTER SEQUENCE public.users_id_seq OWNED BY public.users.id;
+
+ALTER SEQUENCE public.users_id_seq OWNER TO postgres;
+
+ALTER TABLE ONLY public.alert_channels
+    ADD CONSTRAINT alert_channels_organization_id_foreign FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.alert_channels
+    ADD CONSTRAINT alert_channels_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.alert_channels ALTER COLUMN id SET DEFAULT nextval('public.alert_channels_id_seq'::regclass);
+
+ALTER TABLE ONLY public.alert_deliveries
+    ADD CONSTRAINT alert_deliveries_channel_id_foreign FOREIGN KEY (channel_id) REFERENCES public.alert_channels(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.alert_deliveries
+    ADD CONSTRAINT alert_deliveries_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.alert_deliveries
+    ADD CONSTRAINT alert_deliveries_project_id_foreign FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.alert_deliveries ALTER COLUMN id SET DEFAULT nextval('public.alert_deliveries_id_seq'::regclass);
+
+ALTER TABLE ONLY public.alert_rule_channel
+    ADD CONSTRAINT alert_rule_channel_alert_channel_id_foreign FOREIGN KEY (alert_channel_id) REFERENCES public.alert_channels(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.alert_rule_channel
+    ADD CONSTRAINT alert_rule_channel_alert_rule_id_foreign FOREIGN KEY (alert_rule_id) REFERENCES public.alert_rules(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.alert_rule_channel
+    ADD CONSTRAINT alert_rule_channel_pkey PRIMARY KEY (alert_rule_id, alert_channel_id);
+
+ALTER TABLE ONLY public.alert_rules
+    ADD CONSTRAINT alert_rules_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.alert_rules
+    ADD CONSTRAINT alert_rules_project_id_foreign FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.alert_rules ALTER COLUMN id SET DEFAULT nextval('public.alert_rules_id_seq'::regclass);
+
+ALTER TABLE ONLY public.cache
+    ADD CONSTRAINT cache_pkey PRIMARY KEY (key);
+
+ALTER TABLE ONLY public.cache_locks
+    ADD CONSTRAINT cache_locks_pkey PRIMARY KEY (key);
+
+ALTER TABLE ONLY public.email_changes
+    ADD CONSTRAINT email_changes_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.email_changes
+    ADD CONSTRAINT email_changes_token_hash_unique UNIQUE (token_hash);
+
+ALTER TABLE ONLY public.email_changes
+    ADD CONSTRAINT email_changes_user_id_foreign FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.email_changes ALTER COLUMN id SET DEFAULT nextval('public.email_changes_id_seq'::regclass);
+
+ALTER TABLE ONLY public.failed_jobs
+    ADD CONSTRAINT failed_jobs_job_id_unique UNIQUE (job_id);
+
+ALTER TABLE ONLY public.failed_jobs
+    ADD CONSTRAINT failed_jobs_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.failed_jobs ALTER COLUMN id SET DEFAULT nextval('public.failed_jobs_id_seq'::regclass);
+
+ALTER TABLE ONLY public.instance_settings
+    ADD CONSTRAINT instance_settings_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.instance_settings
+    ADD CONSTRAINT instance_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.invitations
+    ADD CONSTRAINT invitations_invited_by_foreign FOREIGN KEY (invited_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.invitations
+    ADD CONSTRAINT invitations_organization_id_foreign FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.invitations
+    ADD CONSTRAINT invitations_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.invitations
+    ADD CONSTRAINT invitations_token_hash_unique UNIQUE (token_hash);
+
+ALTER TABLE ONLY public.invitations ALTER COLUMN id SET DEFAULT nextval('public.invitations_id_seq'::regclass);
+
+ALTER TABLE ONLY public.issue_activity
+    ADD CONSTRAINT issue_activity_issue_id_foreign FOREIGN KEY (issue_id) REFERENCES public.issues(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.issue_activity
+    ADD CONSTRAINT issue_activity_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.issue_activity ALTER COLUMN id SET DEFAULT nextval('public.issue_activity_id_seq'::regclass);
+
+ALTER TABLE ONLY public.issue_aliases
+    ADD CONSTRAINT issue_aliases_issue_id_fkey FOREIGN KEY (issue_id) REFERENCES public.issues(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.issue_aliases
+    ADD CONSTRAINT issue_aliases_pkey PRIMARY KEY (project_id, fingerprint);
+
+ALTER TABLE ONLY public.issue_aliases
+    ADD CONSTRAINT issue_aliases_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.issue_environments
+    ADD CONSTRAINT issue_environments_issue_id_foreign FOREIGN KEY (issue_id) REFERENCES public.issues(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.issue_environments
+    ADD CONSTRAINT issue_environments_pkey PRIMARY KEY (issue_id, environment);
+
+ALTER TABLE ONLY public.issue_history
+    ADD CONSTRAINT issue_history_issue_id_foreign FOREIGN KEY (issue_id) REFERENCES public.issues(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.issue_history
+    ADD CONSTRAINT issue_history_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.issue_history
+    ADD CONSTRAINT issue_history_user_id_foreign FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.issue_history ALTER COLUMN id SET DEFAULT nextval('public.issue_history_id_seq'::regclass);
+
+ALTER TABLE ONLY public.issues
+    ADD CONSTRAINT issues_assignee_id_foreign FOREIGN KEY (assignee_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.issues
+    ADD CONSTRAINT issues_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.issues
+    ADD CONSTRAINT issues_project_id_fingerprint_unique UNIQUE (project_id, fingerprint);
+
+ALTER TABLE ONLY public.issues
+    ADD CONSTRAINT issues_project_id_foreign FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.issues ALTER COLUMN id SET DEFAULT nextval('public.issues_id_seq'::regclass);
+
+ALTER TABLE ONLY public.job_batch_jobs
+    ADD CONSTRAINT job_batch_jobs_pkey PRIMARY KEY (batch_id, job_id);
+
+ALTER TABLE ONLY public.job_batches
+    ADD CONSTRAINT job_batches_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.jobs
+    ADD CONSTRAINT jobs_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.jobs ALTER COLUMN id SET DEFAULT nextval('public.jobs_id_seq'::regclass);
+
+ALTER TABLE ONLY public.migrations
+    ADD CONSTRAINT migrations_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.migrations ALTER COLUMN id SET DEFAULT nextval('public.migrations_id_seq'::regclass);
+
+ALTER TABLE ONLY public.monitor_activity
+    ADD CONSTRAINT monitor_activity_monitor_id_fkey FOREIGN KEY (monitor_id) REFERENCES public.monitors(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.monitor_activity
+    ADD CONSTRAINT monitor_activity_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.monitor_activity ALTER COLUMN id SET DEFAULT nextval('public.monitor_activity_id_seq'::regclass);
+
+ALTER TABLE ONLY public.monitors
+    ADD CONSTRAINT monitors_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.monitors
+    ADD CONSTRAINT monitors_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.monitors ALTER COLUMN id SET DEFAULT nextval('public.monitors_id_seq'::regclass);
+
+ALTER TABLE ONLY public.organization_user
+    ADD CONSTRAINT organization_user_organization_id_foreign FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.organization_user
+    ADD CONSTRAINT organization_user_pkey PRIMARY KEY (organization_id, user_id);
+
+ALTER TABLE ONLY public.organization_user
+    ADD CONSTRAINT organization_user_user_id_foreign FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.organizations
+    ADD CONSTRAINT organizations_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.organizations
+    ADD CONSTRAINT organizations_slug_unique UNIQUE (slug);
+
+ALTER TABLE ONLY public.organizations ALTER COLUMN id SET DEFAULT nextval('public.organizations_id_seq'::regclass);
+
+ALTER TABLE ONLY public.project_keys
+    ADD CONSTRAINT project_keys_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.project_keys
+    ADD CONSTRAINT project_keys_project_id_foreign FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.project_keys
+    ADD CONSTRAINT project_keys_public_key_unique UNIQUE (public_key);
+
+ALTER TABLE ONLY public.project_keys ALTER COLUMN id SET DEFAULT nextval('public.project_keys_id_seq'::regclass);
+
+ALTER TABLE ONLY public.projects
+    ADD CONSTRAINT projects_organization_id_foreign FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.projects
+    ADD CONSTRAINT projects_organization_id_slug_unique UNIQUE (organization_id, slug);
+
+ALTER TABLE ONLY public.projects
+    ADD CONSTRAINT projects_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.projects ALTER COLUMN id SET DEFAULT nextval('public.projects_id_seq'::regclass);
+
+ALTER TABLE ONLY public.sessions
+    ADD CONSTRAINT sessions_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.span_groups
+    ADD CONSTRAINT span_groups_pkey PRIMARY KEY (project_id, group_hash);
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT users_email_unique UNIQUE (email);
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_id_seq'::regclass);
+
+ALTER TABLE public.alert_channels OWNER TO postgres;
+
+ALTER TABLE public.alert_deliveries OWNER TO postgres;
+
+ALTER TABLE public.alert_rule_channel OWNER TO postgres;
+
+ALTER TABLE public.alert_rules OWNER TO postgres;
+
+ALTER TABLE public.cache OWNER TO postgres;
+
+ALTER TABLE public.cache_locks OWNER TO postgres;
+
+ALTER TABLE public.check_ins OWNER TO postgres;
+
+ALTER TABLE public.client_outcomes OWNER TO postgres;
+
+ALTER TABLE public.email_changes OWNER TO postgres;
+
+ALTER TABLE public.events OWNER TO postgres;
+
+ALTER TABLE public.failed_jobs OWNER TO postgres;
+
+ALTER TABLE public.instance_settings OWNER TO postgres;
+
+ALTER TABLE public.invitations OWNER TO postgres;
+
+ALTER TABLE public.issue_activity OWNER TO postgres;
+
+ALTER TABLE public.issue_aliases OWNER TO postgres;
+
+ALTER TABLE public.issue_environments OWNER TO postgres;
+
+ALTER TABLE public.issue_history OWNER TO postgres;
+
+ALTER TABLE public.issues OWNER TO postgres;
+
+ALTER TABLE public.job_batch_jobs OWNER TO postgres;
+
+ALTER TABLE public.job_batches OWNER TO postgres;
+
+ALTER TABLE public.jobs OWNER TO postgres;
+
+ALTER TABLE public.logs OWNER TO postgres;
+
+ALTER TABLE public.migrations OWNER TO postgres;
+
+ALTER TABLE public.monitor_activity OWNER TO postgres;
+
+ALTER TABLE public.monitors OWNER TO postgres;
+
+ALTER TABLE public.organization_user OWNER TO postgres;
+
+ALTER TABLE public.organizations OWNER TO postgres;
+
+ALTER TABLE public.project_keys OWNER TO postgres;
+
+ALTER TABLE public.projects OWNER TO postgres;
+
+ALTER TABLE public.query_repeats OWNER TO postgres;
+
+ALTER TABLE public.session_updates OWNER TO postgres;
+
+ALTER TABLE public.sessions OWNER TO postgres;
+
+ALTER TABLE public.span_groups OWNER TO postgres;
+
+ALTER TABLE public.spans OWNER TO postgres;
+
+ALTER TABLE public.transactions OWNER TO postgres;
+
+ALTER TABLE public.users OWNER TO postgres;
+
+CREATE INDEX alert_channels_organization_id_index ON public.alert_channels USING btree (organization_id);
+
+CREATE INDEX alert_deliveries_channel_id_created_at_index ON public.alert_deliveries USING btree (channel_id, created_at);
+
+CREATE INDEX alert_deliveries_status_next_attempt_at_index ON public.alert_deliveries USING btree (status, next_attempt_at);
+
+CREATE INDEX alert_rules_project_id_index ON public.alert_rules USING btree (project_id);
+
+CREATE INDEX cache_expiration_index ON public.cache USING btree (expiration);
+
+CREATE INDEX cache_locks_expiration_index ON public.cache_locks USING btree (expiration);
+
+CREATE INDEX check_ins_project_id_monitor_id_ts_index ON public.check_ins USING btree (project_id, monitor_id, ts DESC);
+
+CREATE INDEX client_outcomes_bucket_idx ON public.client_outcomes USING btree (bucket DESC);
+
+CREATE INDEX events_project_id_fingerprint_ts_index ON public.events USING btree (project_id, fingerprint, ts DESC);
+
+CREATE INDEX events_project_id_trace_id_index ON public.events USING btree (project_id, trace_id) WHERE (trace_id IS NOT NULL);
+
+CREATE INDEX events_project_id_transaction_ts_index ON public.events USING btree (project_id, transaction, ts DESC) WHERE (transaction IS NOT NULL);
+
+CREATE INDEX events_ts_idx ON public.events USING btree (ts DESC);
+
+CREATE INDEX failed_jobs_connection_queue_failed_at_index ON public.failed_jobs USING btree (connection, queue, failed_at);
+
+CREATE INDEX invitations_organization_id_accepted_at_revoked_at_index ON public.invitations USING btree (organization_id, accepted_at, revoked_at);
+
+CREATE INDEX issue_aliases_issue_id_index ON public.issue_aliases USING btree (issue_id);
+
+CREATE INDEX issue_history_issue_id_created_at_index ON public.issue_history USING btree (issue_id, created_at);
+
+CREATE INDEX issues_project_id_status_first_seen_index ON public.issues USING btree (project_id, status, first_seen);
+
+CREATE INDEX issues_project_id_status_last_seen_index ON public.issues USING btree (project_id, status, last_seen);
+
+CREATE INDEX issues_project_id_status_times_seen_index ON public.issues USING btree (project_id, status, times_seen);
+
+CREATE INDEX jobs_queue_id_index ON public.jobs USING btree (queue, id);
+
+CREATE INDEX logs_project_id_trace_id_index ON public.logs USING btree (project_id, trace_id) WHERE (trace_id IS NOT NULL);
+
+CREATE INDEX logs_project_id_ts_index ON public.logs USING btree (project_id, ts DESC);
+
+CREATE INDEX query_repeats_project_id_group_hash_segment_name_ts_index ON public.query_repeats USING btree (project_id, group_hash, segment_name, ts DESC);
+
+CREATE INDEX query_repeats_ts_idx ON public.query_repeats USING btree (ts DESC);
+
+CREATE INDEX sessions_last_activity_index ON public.sessions USING btree (last_activity);
+
+CREATE INDEX sessions_user_id_index ON public.sessions USING btree (user_id);
+
+CREATE INDEX spans_project_id_group_hash_ts_index ON public.spans USING btree (project_id, group_hash, ts DESC);
+
+CREATE INDEX spans_ts_idx ON public.spans USING btree (ts DESC);
+
+CREATE INDEX transactions_project_id_message_id_index ON public.transactions USING btree (project_id, message_id) WHERE (message_id IS NOT NULL);
+
+CREATE INDEX transactions_project_id_op_name_ts_index ON public.transactions USING btree (project_id, op, name, ts DESC);
+
+CREATE INDEX transactions_project_id_user_id_ts_index ON public.transactions USING btree (project_id, (("user" ->> 'id'::text)), ts DESC) WHERE (("user" ->> 'id'::text) IS NOT NULL);
+
+CREATE INDEX transactions_ts_idx ON public.transactions USING btree (ts DESC);
+
+CREATE SCHEMA public;
+
+CREATE SEQUENCE public.alert_channels_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.alert_deliveries_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.alert_rules_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.email_changes_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.failed_jobs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.invitations_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.issue_activity_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.issue_history_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.issues_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.jobs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.migrations_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.monitor_activity_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.monitors_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.organizations_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.project_keys_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.projects_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE SEQUENCE public.users_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE TABLE public.alert_channels (
+    id bigint NOT NULL,
+    organization_id bigint NOT NULL,
+    name character varying(100) NOT NULL,
+    type character varying(255) NOT NULL,
+    config text NOT NULL,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone,
+    CONSTRAINT alert_channels_type_check CHECK (((type)::text = ANY ((ARRAY['email'::character varying, 'webhook'::character varying])::text[])))
+);
+
+CREATE TABLE public.alert_deliveries (
+    id bigint NOT NULL,
+    channel_id bigint,
+    project_id bigint,
+    payload jsonb NOT NULL,
+    test boolean DEFAULT false NOT NULL,
+    status character varying(255) DEFAULT 'pending'::character varying NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone NOT NULL,
+    last_error text,
+    sent_at timestamp with time zone,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone,
+    CONSTRAINT alert_deliveries_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'sent'::character varying, 'failed'::character varying])::text[])))
+);
+
+CREATE TABLE public.alert_rule_channel (
+    alert_rule_id bigint NOT NULL,
+    alert_channel_id bigint NOT NULL
+);
+
+CREATE TABLE public.alert_rules (
+    id bigint NOT NULL,
+    project_id bigint NOT NULL,
+    name character varying(100) NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone,
+    triggers text[] DEFAULT '{}'::text[] NOT NULL,
+    environments text[] DEFAULT '{}'::text[] NOT NULL
+);
+
+CREATE TABLE public.cache (
+    key character varying(255) NOT NULL,
+    value text NOT NULL,
+    expiration timestamp(6) without time zone NOT NULL
+);
+
+CREATE TABLE public.cache_locks (
+    key character varying(255) NOT NULL,
+    owner character varying(255) NOT NULL,
+    expiration timestamp(6) without time zone NOT NULL
+);
+
+CREATE TABLE public.check_ins (
+    ts timestamp with time zone NOT NULL,
+    project_id bigint NOT NULL,
+    environment text DEFAULT ''::text NOT NULL,
+    monitor_id bigint NOT NULL,
+    check_in_id uuid NOT NULL,
+    status text NOT NULL,
+    duration_ms double precision,
+    trace_id uuid
+);
+
+CREATE TABLE public.client_outcomes (
+    bucket timestamp with time zone NOT NULL,
+    project_id bigint NOT NULL,
+    source text NOT NULL,
+    category text NOT NULL,
+    reason text NOT NULL,
+    quantity bigint NOT NULL
+);
+
+CREATE TABLE public.email_changes (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    email character varying(255) NOT NULL,
+    token_hash character(64) NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone
+);
+
+CREATE TABLE public.events (
+    ts timestamp with time zone NOT NULL,
+    received_at timestamp with time zone NOT NULL,
+    project_id bigint NOT NULL,
+    event_id uuid NOT NULL,
+    fingerprint character(32) NOT NULL,
+    level text NOT NULL,
+    platform text NOT NULL,
+    environment text,
+    release text,
+    title text NOT NULL,
+    culprit text NOT NULL,
+    "user" jsonb,
+    tags jsonb DEFAULT '{}'::jsonb NOT NULL,
+    payload jsonb NOT NULL,
+    trace_id uuid,
+    transaction text
+);
+
+CREATE TABLE public.failed_jobs (
+    id bigint NOT NULL,
+    job_id character varying(36) NOT NULL,
+    connection character varying(255) NOT NULL,
+    queue character varying(255) NOT NULL,
+    payload text NOT NULL,
+    error text NOT NULL,
+    failed_at timestamp(6) without time zone NOT NULL
+);
+
+CREATE TABLE public.instance_settings (
+    id smallint DEFAULT 1 NOT NULL,
+    spans_days integer DEFAULT 7 NOT NULL,
+    events_days integer DEFAULT 30 NOT NULL,
+    transactions_days integer DEFAULT 30 NOT NULL,
+    logs_days integer DEFAULT 30 NOT NULL,
+    check_ins_days integer DEFAULT 30 NOT NULL,
+    minute_days integer DEFAULT 30 NOT NULL,
+    hour_days integer DEFAULT 395 NOT NULL,
+    day_days integer DEFAULT 395 NOT NULL,
+    updated_by bigint,
+    updated_at timestamp with time zone,
+    CONSTRAINT instance_settings_check CHECK (((hour_days >= minute_days) AND (day_days >= hour_days))),
+    CONSTRAINT instance_settings_check_ins_days_check CHECK (((check_ins_days >= 7) AND (check_ins_days <= 90))),
+    CONSTRAINT instance_settings_day_days_check CHECK (((day_days >= 90) AND (day_days <= 800))),
+    CONSTRAINT instance_settings_events_days_check CHECK (((events_days >= 7) AND (events_days <= 90))),
+    CONSTRAINT instance_settings_hour_days_check CHECK (((hour_days >= 30) AND (hour_days <= 400))),
+    CONSTRAINT instance_settings_id_check CHECK ((id = 1)),
+    CONSTRAINT instance_settings_logs_days_check CHECK (((logs_days >= 7) AND (logs_days <= 90))),
+    CONSTRAINT instance_settings_minute_days_check CHECK (((minute_days >= 7) AND (minute_days <= 90))),
+    CONSTRAINT instance_settings_spans_days_check CHECK (((spans_days >= 1) AND (spans_days <= 30))),
+    CONSTRAINT instance_settings_transactions_days_check CHECK (((transactions_days >= 7) AND (transactions_days <= 90)))
+);
+
+CREATE TABLE public.invitations (
+    id bigint NOT NULL,
+    organization_id bigint NOT NULL,
+    email character varying(255) NOT NULL,
+    role character varying(255) NOT NULL,
+    token_hash character(64) NOT NULL,
+    invited_by bigint,
+    expires_at timestamp with time zone NOT NULL,
+    accepted_at timestamp with time zone,
+    revoked_at timestamp with time zone,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone,
+    CONSTRAINT invitations_role_check CHECK (((role)::text = ANY ((ARRAY['owner'::character varying, 'admin'::character varying, 'member'::character varying])::text[])))
+);
+
+CREATE TABLE public.issue_activity (
+    id bigint NOT NULL,
+    issue_id bigint NOT NULL,
+    kind character varying(255) NOT NULL,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    environments text[] DEFAULT '{}'::text[] NOT NULL,
+    CONSTRAINT issue_activity_kind_check CHECK (((kind)::text = ANY ((ARRAY['new'::character varying, 'regressed'::character varying])::text[])))
+);
+
+CREATE TABLE public.issue_aliases (
+    project_id bigint NOT NULL,
+    fingerprint character(32) NOT NULL,
+    issue_id bigint NOT NULL,
+    fingerprint_parts jsonb DEFAULT '[]'::jsonb NOT NULL,
+    title text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE public.issue_environments (
+    issue_id bigint NOT NULL,
+    environment character varying(200) DEFAULT ''::character varying NOT NULL,
+    first_seen timestamp with time zone NOT NULL,
+    last_seen timestamp with time zone NOT NULL,
+    times_seen bigint NOT NULL
+);
+
+CREATE TABLE public.issue_history (
+    id bigint NOT NULL,
+    issue_id bigint NOT NULL,
+    user_id bigint,
+    action character varying(255) NOT NULL,
+    data jsonb,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT issue_history_action_check CHECK (((action)::text = ANY ((ARRAY['resolved'::character varying, 'ignored'::character varying, 'reopened'::character varying, 'assigned'::character varying, 'merged'::character varying])::text[])))
+);
+
+CREATE TABLE public.issues (
+    id bigint NOT NULL,
+    project_id bigint NOT NULL,
+    fingerprint character(32) NOT NULL,
+    fingerprint_parts jsonb NOT NULL,
+    title character varying(255) NOT NULL,
+    culprit text NOT NULL,
+    level character varying(16) NOT NULL,
+    platform character varying(32) NOT NULL,
+    status character varying(255) DEFAULT 'unresolved'::character varying NOT NULL,
+    first_seen timestamp with time zone NOT NULL,
+    last_seen timestamp with time zone NOT NULL,
+    times_seen bigint NOT NULL,
+    first_release character varying(255),
+    last_release character varying(255),
+    assignee_id bigint,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone,
+    resolved_at timestamp with time zone,
+    regressed_at timestamp with time zone,
+    CONSTRAINT issues_status_check CHECK (((status)::text = ANY ((ARRAY['unresolved'::character varying, 'resolved'::character varying, 'ignored'::character varying])::text[])))
+);
+
+CREATE TABLE public.job_batch_jobs (
+    batch_id character varying(36) NOT NULL,
+    job_id character varying(36) NOT NULL,
+    status character varying(16) NOT NULL
+);
+
+CREATE TABLE public.job_batches (
+    id character varying(36) NOT NULL,
+    name character varying(255),
+    total_jobs integer NOT NULL,
+    pending_jobs integer NOT NULL,
+    failed_jobs integer NOT NULL,
+    options text NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    cancelled_at timestamp(6) without time zone,
+    finished_at timestamp(6) without time zone
+);
+
+CREATE TABLE public.jobs (
+    id bigint NOT NULL,
+    queue character varying(255) NOT NULL,
+    payload text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    reserved_at timestamp(6) without time zone,
+    available_at timestamp(6) without time zone NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL
+);
+
+CREATE TABLE public.logs (
+    id uuid NOT NULL,
+    ts timestamp with time zone NOT NULL,
+    project_id bigint NOT NULL,
+    environment text,
+    release text,
+    level text NOT NULL,
+    body text NOT NULL,
+    template text,
+    trace_id uuid,
+    span_id bigint,
+    attributes jsonb DEFAULT '{}'::jsonb NOT NULL
+);
+
+CREATE TABLE public.migrations (
+    id integer NOT NULL,
+    migration character varying(255) NOT NULL,
+    batch integer NOT NULL
+);
+
+CREATE TABLE public.monitor_activity (
+    id bigint NOT NULL,
+    monitor_id bigint NOT NULL,
+    kind text NOT NULL,
+    state text NOT NULL,
+    previous_state text NOT NULL,
+    last_checkin_at timestamp with time zone,
+    last_status text,
+    next_expected_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE public.monitors (
+    id bigint NOT NULL,
+    project_id bigint NOT NULL,
+    environment text DEFAULT ''::text NOT NULL,
+    slug text NOT NULL,
+    schedule_type text,
+    schedule_value text,
+    schedule_unit text,
+    timezone text DEFAULT 'UTC'::text NOT NULL,
+    checkin_margin integer DEFAULT 1 NOT NULL,
+    max_runtime integer DEFAULT 30 NOT NULL,
+    state text DEFAULT 'unknown'::text NOT NULL,
+    last_checkin_at timestamp with time zone,
+    last_status text,
+    next_expected_at timestamp with time zone,
+    evaluated_at timestamp with time zone,
+    muted boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE public.organization_user (
+    organization_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    role character varying(255) NOT NULL,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone,
+    alerts_muted boolean DEFAULT false NOT NULL,
+    CONSTRAINT organization_user_role_check CHECK (((role)::text = ANY ((ARRAY['owner'::character varying, 'admin'::character varying, 'member'::character varying])::text[])))
+);
+
+CREATE TABLE public.organizations (
+    id bigint NOT NULL,
+    name character varying(255) NOT NULL,
+    slug character varying(255) NOT NULL,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone
+);
+
+CREATE TABLE public.project_keys (
+    id bigint NOT NULL,
+    project_id bigint NOT NULL,
+    public_key character(32) NOT NULL,
+    label character varying(255) NOT NULL,
+    revoked_at timestamp with time zone,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone
+);
+
+CREATE TABLE public.projects (
+    id bigint NOT NULL,
+    organization_id bigint NOT NULL,
+    name character varying(255) NOT NULL,
+    slug character varying(255) NOT NULL,
+    platform character varying(255) NOT NULL,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone,
+    allowed_origins text[] DEFAULT '{}'::text[] NOT NULL,
+    deletion_requested_at timestamp with time zone,
+    n_plus_one_threshold integer DEFAULT 5 NOT NULL,
+    errors_per_minute integer DEFAULT 1000 NOT NULL,
+    transactions_per_minute integer DEFAULT 60000 NOT NULL,
+    logs_per_minute integer DEFAULT 120000 NOT NULL,
+    CONSTRAINT projects_n_plus_one_threshold_check CHECK (((n_plus_one_threshold >= 2) AND (n_plus_one_threshold <= 100))),
+    CONSTRAINT projects_platform_check CHECK (((platform)::text = ANY ((ARRAY['laravel'::character varying, 'javascript'::character varying, 'react-native'::character varying, 'other'::character varying])::text[])))
+);
+
+CREATE TABLE public.query_repeats (
+    ts timestamp with time zone NOT NULL,
+    project_id bigint NOT NULL,
+    environment text,
+    segment_op text NOT NULL,
+    segment_name text NOT NULL,
+    trace_id uuid NOT NULL,
+    segment_id bigint NOT NULL,
+    group_hash bigint NOT NULL,
+    repeats integer NOT NULL,
+    total_duration_ms double precision NOT NULL,
+    sample_rate double precision NOT NULL
+);
+
+CREATE TABLE public.session_updates (
+    ts timestamp with time zone NOT NULL,
+    project_id bigint NOT NULL,
+    key uuid NOT NULL,
+    environment text,
+    release text NOT NULL,
+    sid uuid,
+    did_hash text,
+    aggregate boolean DEFAULT false NOT NULL,
+    started integer DEFAULT 0 NOT NULL,
+    exited integer DEFAULT 0 NOT NULL,
+    crashed integer DEFAULT 0 NOT NULL,
+    abnormal integer DEFAULT 0 NOT NULL,
+    unhandled integer DEFAULT 0 NOT NULL,
+    errored_count integer DEFAULT 0 NOT NULL,
+    errored boolean DEFAULT false NOT NULL
+);
+
+CREATE TABLE public.sessions (
+    id character varying(255) NOT NULL,
+    user_id bigint,
+    ip_address character varying(45),
+    user_agent text,
+    payload text NOT NULL,
+    last_activity timestamp(6) without time zone NOT NULL
+);
+
+CREATE TABLE public.span_groups (
+    project_id bigint NOT NULL,
+    group_hash bigint NOT NULL,
+    op text NOT NULL,
+    description text NOT NULL,
+    first_seen timestamp with time zone NOT NULL
+);
+
+CREATE TABLE public.spans (
+    ts timestamp with time zone NOT NULL,
+    project_id bigint NOT NULL,
+    environment text,
+    trace_id uuid NOT NULL,
+    segment_id bigint NOT NULL,
+    span_id bigint NOT NULL,
+    parent_span_id bigint,
+    op text NOT NULL,
+    group_hash bigint NOT NULL,
+    segment_name text,
+    segment_op text,
+    status text,
+    duration_ms double precision NOT NULL,
+    sample_rate double precision NOT NULL,
+    http_status smallint,
+    cache_hit boolean
+);
+
+CREATE TABLE public.transactions (
+    ts timestamp with time zone NOT NULL,
+    received_at timestamp with time zone NOT NULL,
+    project_id bigint NOT NULL,
+    environment text,
+    release text,
+    trace_id uuid NOT NULL,
+    segment_id bigint NOT NULL,
+    name text NOT NULL,
+    source text,
+    op text NOT NULL,
+    status text,
+    http_method text,
+    http_status smallint,
+    duration_ms double precision NOT NULL,
+    sample_rate double precision NOT NULL,
+    spans_dropped integer DEFAULT 0 NOT NULL,
+    "user" jsonb,
+    payload jsonb NOT NULL,
+    message_id text,
+    retry_count integer,
+    queue text,
+    queue_latency_ms double precision
+);
+
+CREATE TABLE public.users (
+    id bigint NOT NULL,
+    name character varying(255) NOT NULL,
+    email character varying(255) NOT NULL,
+    email_verified_at timestamp with time zone,
+    password character varying(255) NOT NULL,
+    remember_token character varying(100),
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone,
+    is_admin boolean DEFAULT false NOT NULL,
+    two_factor_secret text,
+    two_factor_confirmed_at timestamp with time zone,
+    two_factor_last_counter bigint,
+    two_factor_recovery_codes jsonb,
+    last_login_at timestamp with time zone
+);
+
+CREATE UNIQUE INDEX check_ins_project_id_check_in_id_status_ts_unique ON public.check_ins USING btree (project_id, check_in_id, status, ts);
+
+CREATE UNIQUE INDEX client_outcomes_key_unique ON public.client_outcomes USING btree (project_id, bucket, source, category, reason);
+
+CREATE UNIQUE INDEX events_project_id_event_id_ts_unique ON public.events USING btree (project_id, event_id, ts);
+
+CREATE UNIQUE INDEX logs_project_id_id_ts_unique ON public.logs USING btree (project_id, id, ts);
+
+CREATE UNIQUE INDEX monitors_project_id_environment_slug_unique ON public.monitors USING btree (project_id, environment, slug);
+
+CREATE UNIQUE INDEX query_repeats_project_id_segment_id_group_hash_ts_unique ON public.query_repeats USING btree (project_id, segment_id, group_hash, ts);
+
+CREATE UNIQUE INDEX session_updates_project_id_key_ts_unique ON public.session_updates USING btree (project_id, key, ts);
+
+CREATE UNIQUE INDEX spans_project_id_segment_id_span_id_ts_unique ON public.spans USING btree (project_id, segment_id, span_id, ts);
+
+CREATE UNIQUE INDEX transactions_project_id_trace_id_segment_id_ts_unique ON public.transactions USING btree (project_id, trace_id, segment_id, ts);
+
+CREATE UNIQUE INDEX users_single_admin_unique ON public.users USING btree ((true)) WHERE is_admin;
+
+GRANT INSERT ON TABLE public.check_ins TO ronda_ingest;
+
+GRANT INSERT ON TABLE public.client_outcomes TO ronda_ingest;
+
+GRANT INSERT ON TABLE public.events TO ronda_ingest;
+
+GRANT INSERT ON TABLE public.logs TO ronda_ingest;
+
+GRANT INSERT ON TABLE public.query_repeats TO ronda_ingest;
+
+GRANT INSERT ON TABLE public.session_updates TO ronda_ingest;
+
+GRANT INSERT ON TABLE public.span_groups TO ronda_ingest;
+
+GRANT INSERT ON TABLE public.spans TO ronda_ingest;
+
+GRANT INSERT ON TABLE public.transactions TO ronda_ingest;
+
+GRANT INSERT(culprit) ON TABLE public.issues TO ronda_ingest;
+
+GRANT INSERT(environments) ON TABLE public.issue_activity TO ronda_ingest;
+
+GRANT INSERT(fingerprint_parts) ON TABLE public.issues TO ronda_ingest;
+
+GRANT INSERT(first_release) ON TABLE public.issues TO ronda_ingest;
+
+GRANT INSERT(first_seen) ON TABLE public.issues TO ronda_ingest;
+
+GRANT INSERT(issue_id) ON TABLE public.issue_activity TO ronda_ingest;
+
+GRANT INSERT(kind) ON TABLE public.issue_activity TO ronda_ingest;
+
+GRANT INSERT(level) ON TABLE public.issues TO ronda_ingest;
+
+GRANT INSERT(platform) ON TABLE public.issues TO ronda_ingest;
+
+GRANT INSERT(title) ON TABLE public.issues TO ronda_ingest;
+
+GRANT INSERT(updated_at),UPDATE(updated_at) ON TABLE public.issues TO ronda_ingest;
+
+GRANT SELECT(allowed_origins) ON TABLE public.projects TO ronda_ingest;
+
+GRANT SELECT(bucket) ON TABLE public.client_outcomes TO ronda_ingest;
+
+GRANT SELECT(category) ON TABLE public.client_outcomes TO ronda_ingest;
+
+GRANT SELECT(check_in_id) ON TABLE public.check_ins TO ronda_ingest;
+
+GRANT SELECT(created_at),INSERT(created_at) ON TABLE public.issues TO ronda_ingest;
+
+GRANT SELECT(environment),INSERT(environment) ON TABLE public.issue_environments TO ronda_ingest;
+
+GRANT SELECT(environment),INSERT(environment) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT SELECT(errors_per_minute) ON TABLE public.projects TO ronda_ingest;
+
+GRANT SELECT(event_id) ON TABLE public.events TO ronda_ingest;
+
+GRANT SELECT(events_days) ON TABLE public.instance_settings TO ronda_ingest;
+
+GRANT SELECT(fingerprint) ON TABLE public.issue_aliases TO ronda_ingest;
+
+GRANT SELECT(fingerprint),INSERT(fingerprint) ON TABLE public.issues TO ronda_ingest;
+
+GRANT SELECT(first_seen),INSERT(first_seen),UPDATE(first_seen) ON TABLE public.issue_environments TO ronda_ingest;
+
+GRANT SELECT(group_hash) ON TABLE public.query_repeats TO ronda_ingest;
+
+GRANT SELECT(group_hash) ON TABLE public.span_groups TO ronda_ingest;
+
+GRANT SELECT(id) ON TABLE public.issues TO ronda_ingest;
+
+GRANT SELECT(id) ON TABLE public.logs TO ronda_ingest;
+
+GRANT SELECT(id) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT SELECT(id) ON TABLE public.projects TO ronda_ingest;
+
+GRANT SELECT(issue_id) ON TABLE public.issue_aliases TO ronda_ingest;
+
+GRANT SELECT(issue_id),INSERT(issue_id) ON TABLE public.issue_environments TO ronda_ingest;
+
+GRANT SELECT(key) ON TABLE public.session_updates TO ronda_ingest;
+
+GRANT SELECT(last_checkin_at),UPDATE(last_checkin_at) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT SELECT(last_release),INSERT(last_release),UPDATE(last_release) ON TABLE public.issues TO ronda_ingest;
+
+GRANT SELECT(last_seen),INSERT(last_seen),UPDATE(last_seen) ON TABLE public.issue_environments TO ronda_ingest;
+
+GRANT SELECT(last_seen),INSERT(last_seen),UPDATE(last_seen) ON TABLE public.issues TO ronda_ingest;
+
+GRANT SELECT(logs_per_minute) ON TABLE public.projects TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.check_ins TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.client_outcomes TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.events TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.issue_aliases TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.logs TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.project_keys TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.query_repeats TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.session_updates TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.span_groups TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.spans TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.transactions TO ronda_ingest;
+
+GRANT SELECT(project_id),INSERT(project_id) ON TABLE public.issues TO ronda_ingest;
+
+GRANT SELECT(project_id),INSERT(project_id) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT SELECT(public_key) ON TABLE public.project_keys TO ronda_ingest;
+
+GRANT SELECT(quantity),UPDATE(quantity) ON TABLE public.client_outcomes TO ronda_ingest;
+
+GRANT SELECT(reason) ON TABLE public.client_outcomes TO ronda_ingest;
+
+GRANT SELECT(resolved_at),UPDATE(resolved_at) ON TABLE public.issues TO ronda_ingest;
+
+GRANT SELECT(revoked_at) ON TABLE public.project_keys TO ronda_ingest;
+
+GRANT SELECT(segment_id) ON TABLE public.query_repeats TO ronda_ingest;
+
+GRANT SELECT(segment_id) ON TABLE public.spans TO ronda_ingest;
+
+GRANT SELECT(segment_id) ON TABLE public.transactions TO ronda_ingest;
+
+GRANT SELECT(slug),INSERT(slug) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT SELECT(source) ON TABLE public.client_outcomes TO ronda_ingest;
+
+GRANT SELECT(span_id) ON TABLE public.spans TO ronda_ingest;
+
+GRANT SELECT(status) ON TABLE public.check_ins TO ronda_ingest;
+
+GRANT SELECT(status),UPDATE(status) ON TABLE public.issues TO ronda_ingest;
+
+GRANT SELECT(times_seen),INSERT(times_seen),UPDATE(times_seen) ON TABLE public.issue_environments TO ronda_ingest;
+
+GRANT SELECT(times_seen),INSERT(times_seen),UPDATE(times_seen) ON TABLE public.issues TO ronda_ingest;
+
+GRANT SELECT(trace_id) ON TABLE public.transactions TO ronda_ingest;
+
+GRANT SELECT(transactions_per_minute) ON TABLE public.projects TO ronda_ingest;
+
+GRANT SELECT(ts) ON TABLE public.check_ins TO ronda_ingest;
+
+GRANT SELECT(ts) ON TABLE public.events TO ronda_ingest;
+
+GRANT SELECT(ts) ON TABLE public.logs TO ronda_ingest;
+
+GRANT SELECT(ts) ON TABLE public.query_repeats TO ronda_ingest;
+
+GRANT SELECT(ts) ON TABLE public.session_updates TO ronda_ingest;
+
+GRANT SELECT(ts) ON TABLE public.spans TO ronda_ingest;
+
+GRANT SELECT(ts) ON TABLE public.transactions TO ronda_ingest;
+
+GRANT UPDATE(checkin_margin) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT UPDATE(last_status) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT UPDATE(max_runtime) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT UPDATE(regressed_at) ON TABLE public.issues TO ronda_ingest;
+
+GRANT UPDATE(schedule_type) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT UPDATE(schedule_unit) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT UPDATE(schedule_value) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT UPDATE(timezone) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT UPDATE(updated_at) ON TABLE public.monitors TO ronda_ingest;
+
+GRANT USAGE ON SCHEMA public TO ronda_ingest;
+
+GRANT USAGE ON SEQUENCE public.issue_activity_id_seq TO ronda_ingest;
+
+GRANT USAGE ON SEQUENCE public.issues_id_seq TO ronda_ingest;
+
+GRANT USAGE ON SEQUENCE public.monitors_id_seq TO ronda_ingest;
+
+== hypertables
+public | check_ins | 1 | t
+public | client_outcomes | 1 | f
+public | events | 1 | t
+public | logs | 1 | t
+public | query_repeats | 1 | t
+public | session_updates | 1 | t
+public | spans | 1 | t
+public | transactions | 1 | t
+== dimensions
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+_timescaledb_internal | _materialized_hypertable_N | bucket | timestamp with time zone | Time | 10 days
+public | check_ins | ts | timestamp with time zone | Time | 1 day
+public | client_outcomes | bucket | timestamp with time zone | Time | 7 days
+public | events | ts | timestamp with time zone | Time | 1 day
+public | logs | ts | timestamp with time zone | Time | 1 day
+public | query_repeats | ts | timestamp with time zone | Time | 1 day
+public | session_updates | ts | timestamp with time zone | Time | 1 day
+public | spans | ts | timestamp with time zone | Time | 1 day
+public | transactions | ts | timestamp with time zone | Time | 1 day
+== compression settings
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+_timescaledb_internal | _materialized_hypertable_N | bucket |  | 1 | f | t
+_timescaledb_internal | _materialized_hypertable_N | project_id | 1 |  |  | 
+public | check_ins | monitor_id |  | 1 | t | f
+public | check_ins | project_id | 1 |  |  | 
+public | check_ins | ts |  | 2 | f | t
+public | events | event_id |  | 2 | t | f
+public | events | project_id | 1 |  |  | 
+public | events | ts |  | 1 | f | t
+public | logs | project_id | 1 |  |  | 
+public | logs | ts |  | 1 | f | t
+public | query_repeats | project_id | 1 |  |  | 
+public | query_repeats | segment_id |  | 2 | t | f
+public | query_repeats | ts |  | 1 | f | t
+public | session_updates | project_id | 1 |  |  | 
+public | session_updates | ts |  | 1 | f | t
+public | spans | project_id | 1 |  |  | 
+public | spans | segment_id |  | 1 | t | f
+public | spans | span_id |  | 2 | t | f
+public | spans | ts |  | 3 | f | t
+public | transactions | project_id | 1 |  |  | 
+public | transactions | segment_id |  | 2 | t | f
+public | transactions | ts |  | 1 | f | t
+== continuous aggregates
+aggregates | issue_counts_1h | f | t |  SELECT time_bucket('01:00:00'::interval, bucket) AS bucket, project_id, fingerprint, sum(count) AS count FROM aggregates.issue_counts_1m GROUP BY (time_bucket('01:00:00'::interval, bucket)), project_id, fingerprint;
+aggregates | issue_counts_1m | f | t |  SELECT time_bucket('00:01:00'::interval, ts) AS bucket, project_id, fingerprint, count(*) AS count FROM events GROUP BY (time_bucket('00:01:00'::interval, ts)), project_id, fingerprint;
+aggregates | job_stats_1d | f | t |  SELECT time_bucket('1 day'::interval, bucket) AS bucket, project_id, environment, name, queue, sum(jobs) AS jobs, sum(attempts) AS attempts, sum(count) AS count, sum(failed_attempts) AS failed_attempts, sum(duration_sum) AS duration_sum, rollup(durations) AS durations, sum(latency_sum) AS latency_sum, sum(latency_count) AS latency_count, rollup(latencies) AS latencies FROM aggregates.job_stats_1h GROUP BY (time_bucket('1 day'::interval, bucket)), project_id, environment, name, queue;
+aggregates | job_stats_1h | f | t |  SELECT time_bucket('01:00:00'::interval, bucket) AS bucket, project_id, environment, name, queue, sum(jobs) AS jobs, sum(attempts) AS attempts, sum(count) AS count, sum(failed_attempts) AS failed_attempts, sum(duration_sum) AS duration_sum, rollup(durations) AS durations, sum(latency_sum) AS latency_sum, sum(latency_count) AS latency_count, rollup(latencies) AS latencies FROM aggregates.job_stats_1m GROUP BY (time_bucket('01:00:00'::interval, bucket)), project_id, environment, name, queue;
+aggregates | job_stats_1m | f | t |  SELECT time_bucket('00:01:00'::interval, ts) AS bucket, project_id, environment, name, queue, COALESCE(sum(((1)::double precision / sample_rate)) FILTER (WHERE (COALESCE(retry_count, 0) = 0)), (0)::double precision) AS jobs, sum(((1)::double precision / sample_rate)) AS attempts, count(*) AS count, COALESCE(sum(((1)::double precision / sample_rate)) FILTER (WHERE (COALESCE(status, ''::text) <> ALL (ARRAY[''::text, 'ok'::text]))), (0)::double precision) AS failed_attempts, sum(duration_ms) AS duration_sum, uddsketch(200, (0.001)::double precision, duration_ms) AS durations, COALESCE(sum(queue_latency_ms) FILTER (WHERE (COALESCE(retry_count, 0) = 0)), (0)::double precision) AS latency_sum, count(queue_latency_ms) FILTER (WHERE (COALESCE(retry_count, 0) = 0)) AS latency_count, uddsketch(200, (0.001)::double precision, queue_latency_ms) FILTER (WHERE ((COALESCE(retry_count, 0) = 0) AND (queue_latency_ms IS NOT NULL))) AS latencies FROM transactions WHERE (op = 'queue.process'::text) GROUP BY (time_bucket('00:01:00'::interval, ts)), project_id, environment, name, queue;
+aggregates | log_counts_1m | f | t |  SELECT time_bucket('00:01:00'::interval, ts) AS bucket, project_id, environment, level, count(*) AS count FROM logs GROUP BY (time_bucket('00:01:00'::interval, ts)), project_id, environment, level;
+aggregates | session_stats_1d | f | t |  SELECT time_bucket('1 day'::interval, bucket) AS bucket, project_id, environment, release, sum(started) AS started, sum(exited) AS exited, sum(crashed) AS crashed, sum(abnormal) AS abnormal, sum(unhandled) AS unhandled, sum(errored_groups) AS errored_groups, sum(terminal_updates) AS terminal_updates, rollup(errored_sessions) AS errored_sessions, rollup(users) AS users, rollup(crashed_users) AS crashed_users FROM aggregates.session_stats_1h GROUP BY (time_bucket('1 day'::interval, bucket)), project_id, environment, release;
+aggregates | session_stats_1h | f | t |  SELECT time_bucket('01:00:00'::interval, bucket) AS bucket, project_id, environment, release, sum(started) AS started, sum(exited) AS exited, sum(crashed) AS crashed, sum(abnormal) AS abnormal, sum(unhandled) AS unhandled, sum(errored_groups) AS errored_groups, sum(terminal_updates) AS terminal_updates, rollup(errored_sessions) AS errored_sessions, rollup(users) AS users, rollup(crashed_users) AS crashed_users FROM aggregates.session_stats_1m GROUP BY (time_bucket('01:00:00'::interval, bucket)), project_id, environment, release;
+aggregates | session_stats_1m | f | t |  SELECT time_bucket('00:01:00'::interval, ts) AS bucket, project_id, environment, release, sum(started) AS started, sum(exited) AS exited, sum(crashed) AS crashed, sum(abnormal) AS abnormal, sum(unhandled) AS unhandled, sum(errored_count) AS errored_groups, COALESCE(sum(((crashed + abnormal) + unhandled)) FILTER (WHERE (NOT aggregate)), (0)::bigint) AS terminal_updates, hyperloglog(4096, sid) FILTER (WHERE (errored AND (sid IS NOT NULL))) AS errored_sessions, hyperloglog(4096, did_hash) FILTER (WHERE ((started > 0) AND (did_hash IS NOT NULL))) AS users, hyperloglog(4096, did_hash) FILTER (WHERE ((crashed > 0) AND (did_hash IS NOT NULL))) AS crashed_users FROM session_updates GROUP BY (time_bucket('00:01:00'::interval, ts)), project_id, environment, release;
+aggregates | span_stats_1d | f | t |  SELECT time_bucket('1 day'::interval, bucket) AS bucket, project_id, environment, op, group_hash, segment_op, segment_name, sum(weighted_count) AS weighted_count, sum(count) AS count, sum(errors) AS errors, sum(duration_sum) AS duration_sum, rollup(durations) AS durations, sum(cache_hits) AS cache_hits, sum(cache_lookups) AS cache_lookups FROM aggregates.span_stats_1h GROUP BY (time_bucket('1 day'::interval, bucket)), project_id, environment, op, group_hash, segment_op, segment_name;
+aggregates | span_stats_1h | f | t |  SELECT time_bucket('01:00:00'::interval, bucket) AS bucket, project_id, environment, op, group_hash, segment_op, segment_name, sum(weighted_count) AS weighted_count, sum(count) AS count, sum(errors) AS errors, sum(duration_sum) AS duration_sum, rollup(durations) AS durations, sum(cache_hits) AS cache_hits, sum(cache_lookups) AS cache_lookups FROM aggregates.span_stats_1m GROUP BY (time_bucket('01:00:00'::interval, bucket)), project_id, environment, op, group_hash, segment_op, segment_name;
+aggregates | span_stats_1m | f | t |  SELECT time_bucket('00:01:00'::interval, ts) AS bucket, project_id, environment, op, group_hash, segment_op, segment_name, sum(((1)::double precision / sample_rate)) AS weighted_count, count(*) AS count, count(*) FILTER (WHERE CASE WHEN (http_status > 0) THEN (http_status >= 500) ELSE (COALESCE(status, ''::text) <> ALL (ARRAY[''::text, 'ok'::text])) END) AS errors, sum(duration_ms) AS duration_sum, uddsketch(200, (0.001)::double precision, duration_ms) AS durations, count(*) FILTER (WHERE cache_hit) AS cache_hits, count(cache_hit) AS cache_lookups FROM spans GROUP BY (time_bucket('00:01:00'::interval, ts)), project_id, environment, op, group_hash, segment_op, segment_name;
+aggregates | transaction_stats_1d | f | t |  SELECT time_bucket('1 day'::interval, bucket) AS bucket, project_id, environment, op, http_method, name, sum(weighted_count) AS weighted_count, sum(count) AS count, sum(errors) AS errors, sum(status_2xx) AS status_2xx, sum(status_3xx) AS status_3xx, sum(status_4xx) AS status_4xx, sum(status_5xx) AS status_5xx, sum(duration_sum) AS duration_sum, rollup(durations) AS durations FROM aggregates.transaction_stats_1h GROUP BY (time_bucket('1 day'::interval, bucket)), project_id, environment, op, http_method, name;
+aggregates | transaction_stats_1h | f | t |  SELECT time_bucket('01:00:00'::interval, bucket) AS bucket, project_id, environment, op, http_method, name, sum(weighted_count) AS weighted_count, sum(count) AS count, sum(errors) AS errors, sum(status_2xx) AS status_2xx, sum(status_3xx) AS status_3xx, sum(status_4xx) AS status_4xx, sum(status_5xx) AS status_5xx, sum(duration_sum) AS duration_sum, rollup(durations) AS durations FROM aggregates.transaction_stats_1m GROUP BY (time_bucket('01:00:00'::interval, bucket)), project_id, environment, op, http_method, name;
+aggregates | transaction_stats_1m | f | t |  SELECT time_bucket('00:01:00'::interval, ts) AS bucket, project_id, environment, op, http_method, name, sum(((1)::double precision / sample_rate)) AS weighted_count, count(*) AS count, count(*) FILTER (WHERE CASE WHEN (http_status > 0) THEN (http_status >= 500) ELSE (COALESCE(status, ''::text) <> ALL (ARRAY[''::text, 'ok'::text])) END) AS errors, COALESCE(sum(((1)::double precision / sample_rate)) FILTER (WHERE ((http_status >= 200) AND (http_status <= 299))), (0)::double precision) AS status_2xx, COALESCE(sum(((1)::double precision / sample_rate)) FILTER (WHERE ((http_status >= 300) AND (http_status <= 399))), (0)::double precision) AS status_3xx, COALESCE(sum(((1)::double precision / sample_rate)) FILTER (WHERE ((http_status >= 400) AND (http_status <= 499))), (0)::double precision) AS status_4xx, COALESCE(sum(((1)::double precision / sample_rate)) FILTER (WHERE ((http_status >= 500) AND (http_status <= 599))), (0)::double precision) AS status_5xx, sum(duration_ms) AS duration_sum, uddsketch(200, (0.001)::double precision, duration_ms) AS durations FROM transactions GROUP BY (time_bucket('00:01:00'::interval, ts)), project_id, environment, op, http_method, name;
+== jobs
+_timescaledb_functions | policy_compression | aggregates | issue_counts_1h | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "7 days"}
+_timescaledb_functions | policy_compression | aggregates | issue_counts_1m | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "2 days"}
+_timescaledb_functions | policy_compression | aggregates | job_stats_1d | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "7 days"}
+_timescaledb_functions | policy_compression | aggregates | job_stats_1h | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "7 days"}
+_timescaledb_functions | policy_compression | aggregates | job_stats_1m | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "2 days"}
+_timescaledb_functions | policy_compression | aggregates | log_counts_1m | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "2 days"}
+_timescaledb_functions | policy_compression | aggregates | session_stats_1d | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "7 days"}
+_timescaledb_functions | policy_compression | aggregates | session_stats_1h | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "7 days"}
+_timescaledb_functions | policy_compression | aggregates | session_stats_1m | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "2 days"}
+_timescaledb_functions | policy_compression | aggregates | span_stats_1d | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "7 days"}
+_timescaledb_functions | policy_compression | aggregates | span_stats_1h | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "7 days"}
+_timescaledb_functions | policy_compression | aggregates | span_stats_1m | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "2 days"}
+_timescaledb_functions | policy_compression | aggregates | transaction_stats_1d | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "7 days"}
+_timescaledb_functions | policy_compression | aggregates | transaction_stats_1h | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "7 days"}
+_timescaledb_functions | policy_compression | aggregates | transaction_stats_1m | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "2 days"}
+_timescaledb_functions | policy_compression | public | check_ins | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | f | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "1 day"}
+_timescaledb_functions | policy_compression | public | events | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | f | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "1 day"}
+_timescaledb_functions | policy_compression | public | logs | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | f | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "1 day"}
+_timescaledb_functions | policy_compression | public | query_repeats | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | f | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "1 day"}
+_timescaledb_functions | policy_compression | public | session_updates | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | f | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "1 day"}
+_timescaledb_functions | policy_compression | public | spans | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | f | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "1 day"}
+_timescaledb_functions | policy_compression | public | transactions | 12:00:00 | 00:00:00 | -1 | 01:00:00 | t | f | postgres | policy_compression_check | {"hypertable_id": N, "compress_after": "1 day"}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | issue_counts_1h | 01:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "01:00:00", "start_offset": "3 days", "mat_hypertable_id": N}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | issue_counts_1m | 00:01:00 | 00:00:00 | -1 | 00:01:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "00:01:00", "start_offset": "25:00:00", "buckets_per_batch": 60, "mat_hypertable_id": N, "refresh_newest_first": true, "max_batches_per_execution": 3}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | job_stats_1d | 01:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "01:00:00", "start_offset": "3 days", "mat_hypertable_id": N}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | job_stats_1h | 01:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "01:00:00", "start_offset": "3 days", "mat_hypertable_id": N}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | job_stats_1m | 00:01:00 | 00:00:00 | -1 | 00:01:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "00:01:00", "start_offset": "25:00:00", "buckets_per_batch": 60, "mat_hypertable_id": N, "refresh_newest_first": true, "max_batches_per_execution": 3}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | log_counts_1m | 00:01:00 | 00:00:00 | -1 | 00:01:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "00:01:00", "start_offset": "25:00:00", "buckets_per_batch": 60, "mat_hypertable_id": N, "refresh_newest_first": true, "max_batches_per_execution": 3}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | session_stats_1d | 01:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "01:00:00", "start_offset": "3 days", "mat_hypertable_id": N}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | session_stats_1h | 01:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "01:00:00", "start_offset": "3 days", "mat_hypertable_id": N}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | session_stats_1m | 00:01:00 | 00:00:00 | -1 | 00:01:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "00:01:00", "start_offset": "25:00:00", "buckets_per_batch": 60, "mat_hypertable_id": N, "refresh_newest_first": true, "max_batches_per_execution": 3}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | span_stats_1d | 01:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "01:00:00", "start_offset": "3 days", "mat_hypertable_id": N}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | span_stats_1h | 01:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "01:00:00", "start_offset": "3 days", "mat_hypertable_id": N}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | span_stats_1m | 00:01:00 | 00:00:00 | -1 | 00:01:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "00:01:00", "start_offset": "25:00:00", "buckets_per_batch": 60, "mat_hypertable_id": N, "refresh_newest_first": true, "max_batches_per_execution": 3}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | transaction_stats_1d | 01:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "01:00:00", "start_offset": "3 days", "mat_hypertable_id": N}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | transaction_stats_1h | 01:00:00 | 00:00:00 | -1 | 01:00:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "01:00:00", "start_offset": "3 days", "mat_hypertable_id": N}
+_timescaledb_functions | policy_refresh_continuous_aggregate | aggregates | transaction_stats_1m | 00:01:00 | 00:00:00 | -1 | 00:01:00 | t | t | postgres | policy_refresh_continuous_aggregate_check | {"end_offset": "00:01:00", "start_offset": "25:00:00", "buckets_per_batch": 60, "mat_hypertable_id": N, "refresh_newest_first": true, "max_batches_per_execution": 3}
+_timescaledb_functions | policy_retention | aggregates | issue_counts_1h | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "395 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | issue_counts_1m | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | job_stats_1d | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "395 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | job_stats_1h | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "395 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | job_stats_1m | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | log_counts_1m | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | session_stats_1d | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "395 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | session_stats_1h | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "395 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | session_stats_1m | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | span_stats_1d | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "395 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | span_stats_1h | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "395 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | span_stats_1m | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | transaction_stats_1d | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "395 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | transaction_stats_1h | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "395 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | aggregates | transaction_stats_1m | 1 day | 00:05:00 | -1 | 00:05:00 | t | t | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | public | check_ins | 1 day | 00:05:00 | -1 | 00:05:00 | t | f | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | public | client_outcomes | 1 day | 00:05:00 | -1 | 00:05:00 | t | f | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | public | events | 1 day | 00:05:00 | -1 | 00:05:00 | t | f | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | public | logs | 1 day | 00:05:00 | -1 | 00:05:00 | t | f | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | public | query_repeats | 1 day | 00:05:00 | -1 | 00:05:00 | t | f | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | public | session_updates | 1 day | 00:05:00 | -1 | 00:05:00 | t | f | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | public | spans | 1 day | 00:05:00 | -1 | 00:05:00 | t | f | postgres | policy_retention_check | {"drop_after": "7 days", "hypertable_id": N}
+_timescaledb_functions | policy_retention | public | transactions | 1 day | 00:05:00 | -1 | 00:05:00 | t | f | postgres | policy_retention_check | {"drop_after": "30 days", "hypertable_id": N}
+== indexes of the aggregates' materialization hypertables
+issue_counts_1h | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+issue_counts_1h | CREATE INDEX _materialized_hypertable_N_fingerprint_bucket_idx ON <mat> USING btree (fingerprint, bucket DESC)
+issue_counts_1h | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+issue_counts_1m | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+issue_counts_1m | CREATE INDEX _materialized_hypertable_N_fingerprint_bucket_idx ON <mat> USING btree (fingerprint, bucket DESC)
+issue_counts_1m | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+job_stats_1d | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+job_stats_1d | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+job_stats_1d | CREATE INDEX _materialized_hypertable_N_name_bucket_idx ON <mat> USING btree (name, bucket DESC)
+job_stats_1d | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+job_stats_1d | CREATE INDEX _materialized_hypertable_N_queue_bucket_idx ON <mat> USING btree (queue, bucket DESC)
+job_stats_1h | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+job_stats_1h | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+job_stats_1h | CREATE INDEX _materialized_hypertable_N_name_bucket_idx ON <mat> USING btree (name, bucket DESC)
+job_stats_1h | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+job_stats_1h | CREATE INDEX _materialized_hypertable_N_queue_bucket_idx ON <mat> USING btree (queue, bucket DESC)
+job_stats_1m | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+job_stats_1m | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+job_stats_1m | CREATE INDEX _materialized_hypertable_N_name_bucket_idx ON <mat> USING btree (name, bucket DESC)
+job_stats_1m | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+job_stats_1m | CREATE INDEX _materialized_hypertable_N_queue_bucket_idx ON <mat> USING btree (queue, bucket DESC)
+log_counts_1m | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+log_counts_1m | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+log_counts_1m | CREATE INDEX _materialized_hypertable_N_level_bucket_idx ON <mat> USING btree (level, bucket DESC)
+log_counts_1m | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+session_stats_1d | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+session_stats_1d | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+session_stats_1d | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+session_stats_1d | CREATE INDEX _materialized_hypertable_N_release_bucket_idx ON <mat> USING btree (release, bucket DESC)
+session_stats_1h | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+session_stats_1h | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+session_stats_1h | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+session_stats_1h | CREATE INDEX _materialized_hypertable_N_release_bucket_idx ON <mat> USING btree (release, bucket DESC)
+session_stats_1m | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+session_stats_1m | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+session_stats_1m | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+session_stats_1m | CREATE INDEX _materialized_hypertable_N_release_bucket_idx ON <mat> USING btree (release, bucket DESC)
+span_stats_1d | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+span_stats_1d | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+span_stats_1d | CREATE INDEX _materialized_hypertable_N_group_hash_bucket_idx ON <mat> USING btree (group_hash, bucket DESC)
+span_stats_1d | CREATE INDEX _materialized_hypertable_N_op_bucket_idx ON <mat> USING btree (op, bucket DESC)
+span_stats_1d | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+span_stats_1d | CREATE INDEX _materialized_hypertable_N_segment_name_bucket_idx ON <mat> USING btree (segment_name, bucket DESC)
+span_stats_1d | CREATE INDEX _materialized_hypertable_N_segment_op_bucket_idx ON <mat> USING btree (segment_op, bucket DESC)
+span_stats_1h | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+span_stats_1h | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+span_stats_1h | CREATE INDEX _materialized_hypertable_N_group_hash_bucket_idx ON <mat> USING btree (group_hash, bucket DESC)
+span_stats_1h | CREATE INDEX _materialized_hypertable_N_op_bucket_idx ON <mat> USING btree (op, bucket DESC)
+span_stats_1h | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+span_stats_1h | CREATE INDEX _materialized_hypertable_N_segment_name_bucket_idx ON <mat> USING btree (segment_name, bucket DESC)
+span_stats_1h | CREATE INDEX _materialized_hypertable_N_segment_op_bucket_idx ON <mat> USING btree (segment_op, bucket DESC)
+span_stats_1m | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+span_stats_1m | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+span_stats_1m | CREATE INDEX _materialized_hypertable_N_group_hash_bucket_idx ON <mat> USING btree (group_hash, bucket DESC)
+span_stats_1m | CREATE INDEX _materialized_hypertable_N_op_bucket_idx ON <mat> USING btree (op, bucket DESC)
+span_stats_1m | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+span_stats_1m | CREATE INDEX _materialized_hypertable_N_segment_name_bucket_idx ON <mat> USING btree (segment_name, bucket DESC)
+span_stats_1m | CREATE INDEX _materialized_hypertable_N_segment_op_bucket_idx ON <mat> USING btree (segment_op, bucket DESC)
+transaction_stats_1d | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+transaction_stats_1d | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+transaction_stats_1d | CREATE INDEX _materialized_hypertable_N_http_method_bucket_idx ON <mat> USING btree (http_method, bucket DESC)
+transaction_stats_1d | CREATE INDEX _materialized_hypertable_N_name_bucket_idx ON <mat> USING btree (name, bucket DESC)
+transaction_stats_1d | CREATE INDEX _materialized_hypertable_N_op_bucket_idx ON <mat> USING btree (op, bucket DESC)
+transaction_stats_1d | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+transaction_stats_1h | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+transaction_stats_1h | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+transaction_stats_1h | CREATE INDEX _materialized_hypertable_N_http_method_bucket_idx ON <mat> USING btree (http_method, bucket DESC)
+transaction_stats_1h | CREATE INDEX _materialized_hypertable_N_name_bucket_idx ON <mat> USING btree (name, bucket DESC)
+transaction_stats_1h | CREATE INDEX _materialized_hypertable_N_op_bucket_idx ON <mat> USING btree (op, bucket DESC)
+transaction_stats_1h | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+transaction_stats_1m | CREATE INDEX _materialized_hypertable_N_bucket_idx ON <mat> USING btree (bucket DESC)
+transaction_stats_1m | CREATE INDEX _materialized_hypertable_N_environment_bucket_idx ON <mat> USING btree (environment, bucket DESC)
+transaction_stats_1m | CREATE INDEX _materialized_hypertable_N_http_method_bucket_idx ON <mat> USING btree (http_method, bucket DESC)
+transaction_stats_1m | CREATE INDEX _materialized_hypertable_N_name_bucket_idx ON <mat> USING btree (name, bucket DESC)
+transaction_stats_1m | CREATE INDEX _materialized_hypertable_N_op_bucket_idx ON <mat> USING btree (op, bucket DESC)
+transaction_stats_1m | CREATE INDEX _materialized_hypertable_N_project_id_bucket_idx ON <mat> USING btree (project_id, bucket DESC)
+== roles
+ronda_ingest | f | t | f | f | t | f | f
+== database and schema privileges of ronda_ingest
+connect | t
+temporary | t
+usage on public | t
+usage on aggregates | f
+== table grants of ronda_ingest (every schema)
+public | check_ins | INSERT
+public | client_outcomes | INSERT
+public | events | INSERT
+public | logs | INSERT
+public | query_repeats | INSERT
+public | session_updates | INSERT
+public | span_groups | INSERT
+public | spans | INSERT
+public | transactions | INSERT
+== column grants of ronda_ingest (every schema)
+public | check_ins | check_in_id | INSERT
+public | check_ins | check_in_id | SELECT
+public | check_ins | duration_ms | INSERT
+public | check_ins | environment | INSERT
+public | check_ins | monitor_id | INSERT
+public | check_ins | project_id | INSERT
+public | check_ins | project_id | SELECT
+public | check_ins | status | INSERT
+public | check_ins | status | SELECT
+public | check_ins | trace_id | INSERT
+public | check_ins | ts | INSERT
+public | check_ins | ts | SELECT
+public | client_outcomes | bucket | INSERT
+public | client_outcomes | bucket | SELECT
+public | client_outcomes | category | INSERT
+public | client_outcomes | category | SELECT
+public | client_outcomes | project_id | INSERT
+public | client_outcomes | project_id | SELECT
+public | client_outcomes | quantity | INSERT
+public | client_outcomes | quantity | SELECT
+public | client_outcomes | quantity | UPDATE
+public | client_outcomes | reason | INSERT
+public | client_outcomes | reason | SELECT
+public | client_outcomes | source | INSERT
+public | client_outcomes | source | SELECT
+public | events | culprit | INSERT
+public | events | environment | INSERT
+public | events | event_id | INSERT
+public | events | event_id | SELECT
+public | events | fingerprint | INSERT
+public | events | level | INSERT
+public | events | payload | INSERT
+public | events | platform | INSERT
+public | events | project_id | INSERT
+public | events | project_id | SELECT
+public | events | received_at | INSERT
+public | events | release | INSERT
+public | events | tags | INSERT
+public | events | title | INSERT
+public | events | trace_id | INSERT
+public | events | transaction | INSERT
+public | events | ts | INSERT
+public | events | ts | SELECT
+public | events | user | INSERT
+public | instance_settings | events_days | SELECT
+public | issue_activity | environments | INSERT
+public | issue_activity | issue_id | INSERT
+public | issue_activity | kind | INSERT
+public | issue_aliases | fingerprint | SELECT
+public | issue_aliases | issue_id | SELECT
+public | issue_aliases | project_id | SELECT
+public | issue_environments | environment | INSERT
+public | issue_environments | environment | SELECT
+public | issue_environments | first_seen | INSERT
+public | issue_environments | first_seen | SELECT
+public | issue_environments | first_seen | UPDATE
+public | issue_environments | issue_id | INSERT
+public | issue_environments | issue_id | SELECT
+public | issue_environments | last_seen | INSERT
+public | issue_environments | last_seen | SELECT
+public | issue_environments | last_seen | UPDATE
+public | issue_environments | times_seen | INSERT
+public | issue_environments | times_seen | SELECT
+public | issue_environments | times_seen | UPDATE
+public | issues | created_at | INSERT
+public | issues | created_at | SELECT
+public | issues | culprit | INSERT
+public | issues | fingerprint | INSERT
+public | issues | fingerprint | SELECT
+public | issues | fingerprint_parts | INSERT
+public | issues | first_release | INSERT
+public | issues | first_seen | INSERT
+public | issues | id | SELECT
+public | issues | last_release | INSERT
+public | issues | last_release | SELECT
+public | issues | last_release | UPDATE
+public | issues | last_seen | INSERT
+public | issues | last_seen | SELECT
+public | issues | last_seen | UPDATE
+public | issues | level | INSERT
+public | issues | platform | INSERT
+public | issues | project_id | INSERT
+public | issues | project_id | SELECT
+public | issues | regressed_at | UPDATE
+public | issues | resolved_at | SELECT
+public | issues | resolved_at | UPDATE
+public | issues | status | SELECT
+public | issues | status | UPDATE
+public | issues | times_seen | INSERT
+public | issues | times_seen | SELECT
+public | issues | times_seen | UPDATE
+public | issues | title | INSERT
+public | issues | updated_at | INSERT
+public | issues | updated_at | UPDATE
+public | logs | attributes | INSERT
+public | logs | body | INSERT
+public | logs | environment | INSERT
+public | logs | id | INSERT
+public | logs | id | SELECT
+public | logs | level | INSERT
+public | logs | project_id | INSERT
+public | logs | project_id | SELECT
+public | logs | release | INSERT
+public | logs | span_id | INSERT
+public | logs | template | INSERT
+public | logs | trace_id | INSERT
+public | logs | ts | INSERT
+public | logs | ts | SELECT
+public | monitors | checkin_margin | UPDATE
+public | monitors | environment | INSERT
+public | monitors | environment | SELECT
+public | monitors | id | SELECT
+public | monitors | last_checkin_at | SELECT
+public | monitors | last_checkin_at | UPDATE
+public | monitors | last_status | UPDATE
+public | monitors | max_runtime | UPDATE
+public | monitors | project_id | INSERT
+public | monitors | project_id | SELECT
+public | monitors | schedule_type | UPDATE
+public | monitors | schedule_unit | UPDATE
+public | monitors | schedule_value | UPDATE
+public | monitors | slug | INSERT
+public | monitors | slug | SELECT
+public | monitors | timezone | UPDATE
+public | monitors | updated_at | UPDATE
+public | project_keys | project_id | SELECT
+public | project_keys | public_key | SELECT
+public | project_keys | revoked_at | SELECT
+public | projects | allowed_origins | SELECT
+public | projects | errors_per_minute | SELECT
+public | projects | id | SELECT
+public | projects | logs_per_minute | SELECT
+public | projects | transactions_per_minute | SELECT
+public | query_repeats | environment | INSERT
+public | query_repeats | group_hash | INSERT
+public | query_repeats | group_hash | SELECT
+public | query_repeats | project_id | INSERT
+public | query_repeats | project_id | SELECT
+public | query_repeats | repeats | INSERT
+public | query_repeats | sample_rate | INSERT
+public | query_repeats | segment_id | INSERT
+public | query_repeats | segment_id | SELECT
+public | query_repeats | segment_name | INSERT
+public | query_repeats | segment_op | INSERT
+public | query_repeats | total_duration_ms | INSERT
+public | query_repeats | trace_id | INSERT
+public | query_repeats | ts | INSERT
+public | query_repeats | ts | SELECT
+public | session_updates | abnormal | INSERT
+public | session_updates | aggregate | INSERT
+public | session_updates | crashed | INSERT
+public | session_updates | did_hash | INSERT
+public | session_updates | environment | INSERT
+public | session_updates | errored | INSERT
+public | session_updates | errored_count | INSERT
+public | session_updates | exited | INSERT
+public | session_updates | key | INSERT
+public | session_updates | key | SELECT
+public | session_updates | project_id | INSERT
+public | session_updates | project_id | SELECT
+public | session_updates | release | INSERT
+public | session_updates | sid | INSERT
+public | session_updates | started | INSERT
+public | session_updates | ts | INSERT
+public | session_updates | ts | SELECT
+public | session_updates | unhandled | INSERT
+public | span_groups | description | INSERT
+public | span_groups | first_seen | INSERT
+public | span_groups | group_hash | INSERT
+public | span_groups | group_hash | SELECT
+public | span_groups | op | INSERT
+public | span_groups | project_id | INSERT
+public | span_groups | project_id | SELECT
+public | spans | cache_hit | INSERT
+public | spans | duration_ms | INSERT
+public | spans | environment | INSERT
+public | spans | group_hash | INSERT
+public | spans | http_status | INSERT
+public | spans | op | INSERT
+public | spans | parent_span_id | INSERT
+public | spans | project_id | INSERT
+public | spans | project_id | SELECT
+public | spans | sample_rate | INSERT
+public | spans | segment_id | INSERT
+public | spans | segment_id | SELECT
+public | spans | segment_name | INSERT
+public | spans | segment_op | INSERT
+public | spans | span_id | INSERT
+public | spans | span_id | SELECT
+public | spans | status | INSERT
+public | spans | trace_id | INSERT
+public | spans | ts | INSERT
+public | spans | ts | SELECT
+public | transactions | duration_ms | INSERT
+public | transactions | environment | INSERT
+public | transactions | http_method | INSERT
+public | transactions | http_status | INSERT
+public | transactions | message_id | INSERT
+public | transactions | name | INSERT
+public | transactions | op | INSERT
+public | transactions | payload | INSERT
+public | transactions | project_id | INSERT
+public | transactions | project_id | SELECT
+public | transactions | queue | INSERT
+public | transactions | queue_latency_ms | INSERT
+public | transactions | received_at | INSERT
+public | transactions | release | INSERT
+public | transactions | retry_count | INSERT
+public | transactions | sample_rate | INSERT
+public | transactions | segment_id | INSERT
+public | transactions | segment_id | SELECT
+public | transactions | source | INSERT
+public | transactions | spans_dropped | INSERT
+public | transactions | status | INSERT
+public | transactions | trace_id | INSERT
+public | transactions | trace_id | SELECT
+public | transactions | ts | INSERT
+public | transactions | ts | SELECT
+public | transactions | user | INSERT
+== sequence grants of ronda_ingest
+public | issue_activity_id_seq | USAGE
+public | issues_id_seq | USAGE
+public | monitors_id_seq | USAGE
+== extensions
+plpgsql | 1.0
+timescaledb | 2.32.2
+timescaledb_toolkit | 1.30.0
+== instance_settings
+1 | 7 | 30 | 30 | 30 | 30 | 30 | 395 | 395 |  | 

@@ -6,13 +6,13 @@ import (
 	"go.laravel.com/db"
 )
 
-// addSessionUpdates stores release health (docs/architecture.md, "Release
+// createSessionTables stores release health (docs/architecture.md, "Release
 // health"): one row per update of a session or per group of a `sessions`
 // item, already in the counts the aggregates sum. key is a hash ingest makes
 // of the item and the group, so a resent item repeats it and the unique key
 // drops the copy. did_hash is sha256 of project and did: the did itself is
 // never stored.
-func addSessionUpdates(ctx context.Context) error {
+func createSessionTables(ctx context.Context) error {
 	_, err := db.Exec(ctx, `
 		create table session_updates (
 			ts            timestamptz not null,
@@ -40,9 +40,6 @@ func addSessionUpdates(ctx context.Context) error {
 		);
 		select add_compression_policy('session_updates', interval '1 day');
 		select add_retention_policy('session_updates', interval '30 days');
-
-		grant insert on session_updates to ronda_ingest;
-		grant select (project_id, key, ts) on session_updates to ronda_ingest;
 	`)
 	return err
 }

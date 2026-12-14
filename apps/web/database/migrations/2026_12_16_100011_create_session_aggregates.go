@@ -2,14 +2,14 @@ package migrations
 
 import "context"
 
-// addSessionAggregates counts release health per project, environment and
+// createSessionAggregates counts release health per project, environment and
 // release (docs/architecture.md, "Release health"): sessions started,
 // exited, crashed, abnormal and unhandled are sums, since each counts once
 // per session; errored sessions and users are distinct counts, as
 // hyperloglog sketches that roll up across buckets. terminal_updates are
 // the crashed, abnormal and unhandled updates, which the errored count
 // leaves out, as the protocol says.
-func addSessionAggregates(ctx context.Context) error {
+func createSessionAggregates(ctx context.Context) error {
 	const totals = `sum(started) as started, sum(exited) as exited, sum(crashed) as crashed,
 		sum(abnormal) as abnormal, sum(unhandled) as unhandled, sum(errored_count) as errored_groups`
 	const rolled = `sum(started) as started, sum(exited) as exited, sum(crashed) as crashed,

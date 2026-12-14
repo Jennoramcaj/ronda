@@ -2,9 +2,9 @@ package migrations
 
 import "context"
 
-// addLogAggregates counts logs per minute and level, for the histograms of
+// createLogAggregates counts logs per minute and level, for the histograms of
 // the log view. It runs without a transaction, each statement idempotent.
-func addLogAggregates(ctx context.Context) error {
+func createLogAggregates(ctx context.Context) error {
 	return withoutJobs(ctx, []string{"log_counts_1m"},
 		`create materialized view if not exists aggregates.log_counts_1m
 		with (timescaledb.continuous, timescaledb.materialized_only = false) as

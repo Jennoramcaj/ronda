@@ -74,6 +74,10 @@ cd apps/web && go run . ronda:project:create --org=Acme --owner=tu@example.com -
 #   alter role ronda_ingest login password 'ronda_ingest';
 RONDA_DATABASE_URL=postgres://ronda_ingest:ronda_ingest@127.0.0.1:5433/ronda go run ./apps/ingest/cmd/ingest
 
+# Fotografia dello schema prodotto dalle migrazioni su un database vuoto (lo ricrea), da confrontare con
+# docs/notes/schema-snapshot.txt dopo una migrazione nuova
+tools/schema-snapshot.sh ronda_snapshot > /tmp/schema.txt && diff docs/notes/schema-snapshot.txt /tmp/schema.txt
+
 # Normalizzatore degli eventi della dashboard: fuzzing
 cd apps/web && go test ./telemetry -run '^$' -fuzz FuzzEventView -fuzztime 30s
 
@@ -144,10 +148,12 @@ go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chi
 - L'immagine resta distroless, nonroot e senza shell: healthcheck e avvio sono sottocomandi dei binari
   (`ronda:web`, `ronda:worker`, `ronda:healthcheck`, `ronda-ingest healthcheck`). Ogni nuova variabile
   di produzione va in `deploy/ronda.env.example` e in `deploy/compose.yml`.
-- Migrazioni: **fino al primo deploy** si possono correggere quelle esistenti (nessun database da
-  proteggere); **dal primo deploy** solo additive tra due release (tabelle e colonne nuove, mai tolte o
-  rinominate insieme al codice che smette di usarle), perché il rollback all'immagine precedente deve
-  restare possibile.
+- Migrazioni **solo additive**, da qui in poi: la catena è stata riscritta pulita nella 4C, prima del
+  primo deploy, e non si correggono più quelle esistenti. Una migrazione nuova aggiunge tabelle e colonne,
+  mai le toglie o le rinomina insieme al codice che smette di usarle (si tolgono in una release
+  successiva), perché il rollback all'immagine precedente deve restare possibile. Una colonna nuova letta
+  o scritta da ingest porta il suo `GRANT` nella stessa migrazione. `tools/schema-snapshot.sh` fotografa
+  lo schema prodotto dalla catena (confronto in `docs/notes/migrations-4c.md`).
 - Commit in stile Conventional Commits.
 
 ## Convenzioni della dashboard (`apps/web`)

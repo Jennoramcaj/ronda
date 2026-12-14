@@ -1167,10 +1167,16 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` a tag fiss
 - La CI GitLab esegue i test, costruisce e pubblica l'immagine nel registry del progetto con tag = sha
   del commit (più `latest` su `main`), poi, su richiesta manuale, chiama il webhook di deploy di Coolify.
   Coolify non compila: scarica l'immagine `RONDA_IMAGE`.
-- Le migrazioni sono solo in avanti e, dal primo deploy, **solo additive** tra due release: tabelle e
-  colonne nuove, mai tolte o rinominate insieme al codice che smette di usarle. Così il rollback
-  all'immagine precedente funziona, perché il codice vecchio non tocca ciò che le migrazioni nuove hanno
-  aggiunto. Una colonna da togliere si toglie in una release successiva a quella che smette di usarla.
+- **Migrazioni.** Prima del primo deploy la catena è stata riscritta una volta (4C): una migrazione per
+  dominio nell'ordine di dipendenza (framework, account e organizzazioni, progetti e chiavi, issue, alert,
+  telemetria degli errori, trace, aggregati delle trace, monitor, log, sessioni, `GRANT` di
+  `ronda_ingest`), ogni oggetto creato una volta nella sua forma finale, con lo schema identico a quello
+  della catena precedente (`docs/notes/migrations-4c.md`, `tools/schema-snapshot.sh`). **Da lì le
+  migrazioni sono solo additive**: tabelle e colonne nuove, mai tolte o rinominate insieme al codice che
+  smette di usarle. Così il rollback all'immagine precedente funziona, perché il codice vecchio non tocca
+  ciò che le migrazioni nuove hanno aggiunto. Una colonna da togliere si toglie in una release successiva
+  a quella che smette di usarla. Le migrazioni degli aggregati girano senza transazione, con istruzioni
+  idempotenti, e aggiungono le policy dopo gli `ALTER` (`withoutJobs`).
 - Backup: quelli programmati della risorsa database di Coolify verso S3. Il ripristino usa
   `timescaledb_pre_restore()` e `timescaledb_post_restore()`; `deploy/restore-test.sh` lo prova in locale.
 

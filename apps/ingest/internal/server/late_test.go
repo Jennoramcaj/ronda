@@ -325,13 +325,20 @@ func TestIntegrationLateEventsKeepTheThroughput(t *testing.T) {
 				return envelopes * perEnvelope / time.Since(start).Seconds()
 			}
 			send(time.Now(), time.Millisecond) // warm up
-			// Late rows 72 seconds, or 1,200 compressed rows, apart.
-			recent, late := send(time.Now(), 10*time.Millisecond), send(old, 72*time.Second)
-			t.Logf("%s per second: recent %.0f, two days old %.0f", k.table, recent, late)
+			// Late rows 72 seconds, or 1,200 compressed rows, apart. Rounds alternate
+			// and the best of each kind counts: other tests running at the same time
+			// (go test runs packages in parallel) slow a round, never speed one up.
+			const rounds = 3
+			var recent, late float64
+			for range rounds {
+				recent = max(recent, send(time.Now(), 10*time.Millisecond))
+				late = max(late, send(old, 72*time.Second))
+			}
+			t.Logf("%s per second, best of %d: recent %.0f, two days old %.0f", k.table, rounds, recent, late)
 
-			want := 2 * envelopes * perEnvelope // warm up and recent; late rows dropped
+			want := (1 + rounds) * envelopes * perEnvelope // warm up and recent; late rows dropped
 			if k.table == "events" {
-				want += envelopes * perEnvelope // or stored at their arrival
+				want += rounds * envelopes * perEnvelope // or stored at their arrival
 			}
 			if n := query[int64](t, admin, `select count(*) from `+k.table+` where ts > now() - interval '1 hour'`); n != int64(want) {
 				t.Errorf("%d rows stored in the last hour, want %d", n, want)
