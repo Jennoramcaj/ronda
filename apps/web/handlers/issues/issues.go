@@ -89,9 +89,7 @@ func Render(r *web.Request, eventID string) *web.Response {
 		return web.Fail(err)
 	}
 
-	members, err := db.Select[Member](r, `
-		select u.id, u.name from organization_user ou join users u on u.id = ou.user_id
-		where ou.organization_id = ? order by u.name, u.id`, org.ID)
+	members, err := actions.Assignees(r, org)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -125,12 +123,6 @@ func Render(r *web.Request, eventID string) *web.Response {
 
 // eventLogLimit is how many logs of its trace an event's page shows.
 const eventLogLimit = 100
-
-// Member is someone an issue can be assigned to.
-type Member struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
-}
 
 // Find is the {issue} of the route, looked up inside project.
 func Find(r *web.Request, project *models.Project) (models.Issue, error) {

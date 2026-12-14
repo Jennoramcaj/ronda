@@ -25,6 +25,7 @@ type Issue struct {
 	FirstRelease     *string           `json:"first_release"`
 	LastRelease      *string           `json:"last_release"`
 	AssigneeID       *int64            `json:"assignee_id"`
+	AssignedBy       *int64            `json:"assigned_by"`
 	ResolvedAt       *time.Time        `json:"resolved_at"`
 	RegressedAt      *time.Time        `json:"regressed_at"`
 	CreatedAt        time.Time         `json:"-"`

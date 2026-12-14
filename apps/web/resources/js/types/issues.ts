@@ -32,6 +32,7 @@ export interface IssueFilters {
     period: string;
     query: string;
     sort: string;
+    assignee: string;
 }
 
 export const levelTones: Record<string, 'gray' | 'indigo' | 'amber' | 'red'> = {

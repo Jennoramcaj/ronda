@@ -104,9 +104,26 @@ func ensureOwner(ctx context.Context, org *models.Organization) error {
 }
 
 // unassign gives back the issues of the organization's projects assigned to
-// someone who is leaving it.
+// someone who is leaving it, and forgets that they assigned the others.
 func unassign(ctx context.Context, org *models.Organization, userID int64) error {
-	_, err := db.Exec(ctx, `update issues set assignee_id = null, updated_at = now()
+	_, err := db.Exec(ctx, `update issues set assignee_id = null, assigned_by = null, updated_at = now()
 		where assignee_id = ? and project_id in (select id from projects where organization_id = ?)`, userID, org.ID)
+	if err == nil {
+		_, err = db.Exec(ctx, `update issues set assigned_by = null
+			where assigned_by = ? and project_id in (select id from projects where organization_id = ?)`, userID, org.ID)
+	}
 	return err
+}
+
+// Assignee is a member an issue can be assigned to.
+type Assignee struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// Assignees are the organization's members, by name.
+func Assignees(ctx context.Context, org *models.Organization) ([]Assignee, error) {
+	return db.Select[Assignee](ctx, `
+		select u.id, u.name from organization_user ou join users u on u.id = ou.user_id
+		where ou.organization_id = ? order by u.name, u.id`, org.ID)
 }

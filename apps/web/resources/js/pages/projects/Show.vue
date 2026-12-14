@@ -31,6 +31,7 @@ const props = defineProps<{
     filters?: IssueFilters;
     issues?: CursorPage<IssueRow>;
     environments?: string[];
+    members?: { id: number; name: string }[];
     sparklines?: Record<number, Point[]>;
 }>();
 
@@ -39,7 +40,14 @@ const org = page.props.organization!;
 const base = computed(() => `/orgs/${org.slug}/projects/${props.project.slug}`);
 
 const filters = ref<IssueFilters>({
-    ...(props.filters ?? { status: 'unresolved', environment: '', period: 'all', query: '', sort: 'last_seen' }),
+    ...(props.filters ?? {
+        status: 'unresolved',
+        environment: '',
+        period: 'all',
+        query: '',
+        sort: 'last_seen',
+        assignee: '',
+    }),
 });
 const search = ref(filters.value.query);
 
@@ -49,7 +57,16 @@ function apply() {
     );
     router.get(base.value, params, { preserveState: true, preserveScroll: true, replace: true });
 }
-watch(() => [filters.value.status, filters.value.environment, filters.value.period, filters.value.sort], apply);
+watch(
+    () => [
+        filters.value.status,
+        filters.value.environment,
+        filters.value.period,
+        filters.value.sort,
+        filters.value.assignee,
+    ],
+    apply,
+);
 
 if (props.started) {
     usePoll(15000, { only: ['issues'] }, { background: 'pause' });
@@ -101,6 +118,30 @@ function setStatus(status: IssueStatus) {
         { preserveScroll: true, onSuccess: () => (selected.value = new Set()) },
     );
 }
+
+// The select starts on its prompt and goes back to it after each assignment.
+const assignTo = ref('');
+watch(assignTo, (value) => {
+    if (value === '') {
+        return;
+    }
+    router.put(
+        `${base.value}/issues/assignee`,
+        { ids: [...selected.value], assignee_id: value === 'none' ? null : Number(value) },
+        { preserveScroll: true, onSuccess: () => (selected.value = new Set()), onFinish: () => (assignTo.value = '') },
+    );
+});
+const assignOptions = computed(() => [
+    { value: '', label: 'Assign…' },
+    { value: 'none', label: 'Nobody' },
+    ...(props.members ?? []).map((m) => ({ value: String(m.id), label: m.name })),
+]);
+const assigneeOptions = computed(() => [
+    { value: '', label: 'Anyone' },
+    { value: 'me', label: 'Assigned to me' },
+    { value: 'none', label: 'Unassigned' },
+    ...(props.members ?? []).map((m) => ({ value: String(m.id), label: `Assigned to ${m.name}` })),
+]);
 
 const statusOptions = [
     { value: 'unresolved', label: 'Unresolved' },
@@ -169,6 +210,13 @@ const environmentOptions = computed(() => [
                 hide-label
                 :options="environmentOptions"
             />
+            <SelectField
+                v-model="filters.assignee"
+                label="Assignee"
+                name="assignee"
+                hide-label
+                :options="assigneeOptions"
+            />
             <SelectField v-model="filters.period" label="Last seen" name="period" hide-label :options="periodOptions" />
             <SelectField v-model="filters.sort" label="Sort by" name="sort" hide-label :options="sortOptions" />
         </form>
@@ -178,6 +226,7 @@ const environmentOptions = computed(() => [
             <Button variant="secondary" @click="setStatus('resolved')">Resolve</Button>
             <Button variant="secondary" @click="setStatus('ignored')">Ignore</Button>
             <Button variant="secondary" @click="setStatus('unresolved')">Reopen</Button>
+            <SelectField v-model="assignTo" label="Assign" name="assign" hide-label :options="assignOptions" />
             <Button v-if="canMerge && selected.size >= 2" variant="secondary" @click="merge">Merge</Button>
         </div>
 

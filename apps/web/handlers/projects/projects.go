@@ -4,6 +4,7 @@ package projects
 import (
 	"context"
 	"slices"
+	"strconv"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
@@ -120,23 +121,29 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	filter = filter.Normalize()
+	members, err := actions.Assignees(r, org)
+	if err != nil {
+		return web.Fail(err)
+	}
+	filter = assigneeFilter(filter, members, models.CurrentUser(r).ID)
 	now, page := date.Now(r), r.Page(25)
-	var list *pagination.CursorPaginator[telemetry.IssueRow]
-	issues := func(ctx context.Context) (*pagination.CursorPaginator[telemetry.IssueRow], error) {
+	var rows *pagination.CursorPaginator[telemetry.IssueRow]
+	list := func(ctx context.Context) (*pagination.CursorPaginator[telemetry.IssueRow], error) {
 		var err error
-		if list == nil {
-			list, err = telemetry.Issues(ctx, project.ID, filter, now, page)
+		if rows == nil {
+			rows, err = telemetry.Issues(ctx, project.ID, filter, now, page)
 		}
-		return list, err
+		return rows, err
 	}
 
 	props["filters"] = filter
-	props["issues"] = inertia.Lazy(issues)
+	props["members"] = members
+	props["issues"] = inertia.Lazy(list)
 	props["environments"] = inertia.Lazy(func(ctx context.Context) ([]string, error) {
 		return telemetry.ProjectEnvironments(ctx, project.ID)
 	})
 	props["sparklines"] = inertia.Defer(func(ctx context.Context) (map[int64][]telemetry.Point, error) {
-		rows, err := issues(ctx)
+		rows, err := list(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -174,6 +181,25 @@ func Show(r *web.Request) *web.Response {
 		return out, nil
 	})
 	return inertia.Render("projects/Show", props)
+}
+
+// assigneeFilter resolves the assignee of the list's filter: "me" is the
+// user, an id must be a member's, and anything else means anyone.
+func assigneeFilter(f telemetry.IssueFilter, members []actions.Assignee, userID int64) telemetry.IssueFilter {
+	switch f.Assignee {
+	case "", "none":
+		return f
+	case "me":
+		f.AssigneeID = userID
+		return f
+	}
+	id, err := strconv.ParseInt(f.Assignee, 10, 64)
+	if err == nil && slices.ContainsFunc(members, func(m actions.Assignee) bool { return m.ID == id }) {
+		f.AssigneeID = id
+		return f
+	}
+	f.Assignee = ""
+	return f
 }
 
 func Edit(r *web.Request) *web.Response {

@@ -62,38 +62,56 @@ func SetIssueStatus(ctx context.Context, project *models.Project, ids []int64, s
 	})
 }
 
-// AssignIssue gives an issue to a member of the organization, or to nobody
-// when assigneeID is nil.
-func AssignIssue(ctx context.Context, org *models.Organization, issue *models.Issue, assigneeID *int64, userID int64) error {
-	var data models.HistoryData
-	if assigneeID != nil {
-		name, err := db.SelectOne[string](ctx, `
-			select u.name from users u join organization_user ou on ou.user_id = u.id
-			where ou.organization_id = ? and u.id = ?`, org.ID, *assigneeID)
-		if db.IsNotFound(err) {
-			return ErrNotMember
+// AssignIssues gives issues of a project to a member of the organization,
+// or to nobody when assigneeID is nil, all or none: an id outside the
+// project, or an assignee who isn't a member, changes nothing. assigned_by
+// is who did it, or nobody once the issue has no assignee. Each issue that
+// changes gets a line in its history.
+func AssignIssues(ctx context.Context, org *models.Organization, project *models.Project, ids []int64, assigneeID *int64, userID int64) error {
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		var data models.HistoryData
+		if assigneeID != nil {
+			name, err := db.SelectOne[string](ctx, `
+				select u.name from users u join organization_user ou on ou.user_id = u.id
+				where ou.organization_id = ? and u.id = ?`, org.ID, *assigneeID)
+			if db.IsNotFound(err) {
+				return ErrNotMember
+			}
+			if err != nil {
+				return err
+			}
+			data = models.HistoryData{AssigneeID: assigneeID, AssigneeName: &name}
 		}
+		found, err := db.Select[int64](ctx,
+			`select id from issues where project_id = ? and id in (?) order by id for update`, project.ID, db.In(ids))
 		if err != nil {
 			return err
 		}
-		data = models.HistoryData{AssigneeID: assigneeID, AssigneeName: &name}
-	}
-	if equal(issue.AssigneeID, assigneeID) {
-		return nil
-	}
-	encoded, err := json.Marshal(data)
-	if err != nil {
-		return err
-	}
+		if len(found) != len(ids) {
+			return ErrIssueNotInProject
+		}
 
-	return db.Transaction(ctx, func(ctx context.Context) error {
+		var assignedBy any
+		if assigneeID != nil {
+			assignedBy = userID
+		}
 		now := date.Now(ctx)
-		if _, err := db.Exec(ctx, `update issues set assignee_id = ?, updated_at = ? where project_id = ? and id = ?`,
-			assigneeID, now, issue.ProjectID, issue.ID); err != nil {
+		changed, err := db.Select[int64](ctx, `
+			update issues set assignee_id = ?, assigned_by = ?, updated_at = ?
+			where project_id = ? and id in (?) and assignee_id is distinct from ?
+			returning id`, assigneeID, assignedBy, now, project.ID, db.In(ids), assigneeID)
+		if err != nil || len(changed) == 0 {
 			return err
 		}
-		_, err := db.Exec(ctx, `insert into issue_history (issue_id, user_id, action, data, created_at)
-			values (?, ?, 'assigned', ?::jsonb, ?)`, issue.ID, userID, string(encoded), now)
+		encoded, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		_, err = db.Exec(ctx, `
+			insert into issue_history (issue_id, user_id, action, data, created_at)
+			select id, ?, 'assigned', ?::jsonb, ? from issues where project_id = ? and id in (?)`,
+			userID, string(encoded), now, project.ID, db.In(changed))
 		return err
 	})
 }
@@ -105,10 +123,6 @@ func IssueHistory(ctx context.Context, issue *models.Issue) ([]models.IssueHisto
 		from issue_history h join issues i on i.id = h.issue_id left join users u on u.id = h.user_id
 		where i.project_id = ? and h.issue_id = ?
 		order by h.created_at, h.id limit 200`, issue.ProjectID, issue.ID)
-}
-
-func equal(a, b *int64) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 // ErrMergeTooFew is returned when a merge names fewer than two issues of the project.

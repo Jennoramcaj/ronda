@@ -137,6 +137,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Put("/projects/{project}", projects.Update)
 		org.Delete("/projects/{project}", projects.Destroy).Middleware(middleware.RequirePassword{})
 		org.Put("/projects/{project}/issues", issuestatuses.Update)
+		org.Put("/projects/{project}/issues/assignee", issueassignees.Update)
 		org.Post("/projects/{project}/issues/merge", issuemerges.Store)
 		org.Get("/projects/{project}/issues/{issue}", issues.Show).Name("issues.show")
 		org.Get("/projects/{project}/issues/{issue}/events/{event}", issueevents.Show).Name("issues.events.show")

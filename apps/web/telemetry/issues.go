@@ -22,6 +22,10 @@ type IssueFilter struct {
 	Period      string `json:"period"`
 	Query       string `json:"query"`
 	Sort        string `json:"sort"`
+	// Assignee is "me", "none", a member's id, or empty for anyone; the
+	// handler resolves it to AssigneeID against the organization's members.
+	Assignee   string `json:"assignee"`
+	AssigneeID int64  `json:"-"`
 }
 
 var (
@@ -110,6 +114,13 @@ func Issues(ctx context.Context, projectID int64, f IssueFilter, now time.Time, 
 	if d := Periods[f.Period]; d > 0 {
 		sql.WriteString(` and i.last_seen >= ?`)
 		args = append(args, now.Add(-d))
+	}
+	switch {
+	case f.Assignee == "none":
+		sql.WriteString(` and i.assignee_id is null`)
+	case f.AssigneeID > 0:
+		sql.WriteString(` and i.assignee_id = ?`)
+		args = append(args, f.AssigneeID)
 	}
 	if f.Query != "" {
 		pattern := "%" + escapeLike(f.Query) + "%"

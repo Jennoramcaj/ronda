@@ -1,11 +1,14 @@
-// Package issueassignees gives an issue to a member of the organization.
+// Package issueassignees gives issues to a member of the organization, one
+// from its page or many from the list.
 package issueassignees
 
 import (
 	"errors"
+	"net/http"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"app/actions"
@@ -16,12 +19,17 @@ import (
 )
 
 type Assignment struct {
-	AssigneeID *int64 `json:"assignee_id"`
+	IDs        []int64 `json:"ids"`
+	AssigneeID *int64  `json:"assignee_id"`
 }
 
-func (f *Assignment) Rules() validation.Rules { return validation.For(f) }
+func (f *Assignment) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.IDs, rule.Max(100)))
+}
 
-// Update assigns the issue, or takes it back when assignee_id is empty.
+// Update assigns the issue of the route, or the issues of the request, all
+// in the project of the URL, or takes them back when assignee_id is empty.
+// An id from anywhere else changes nothing and answers 404.
 func Update(r *web.Request) *web.Response {
 	org, _ := middleware.CurrentOrganization(r)
 	if err := auth.Authorize(r, models.TriageIssues(org)); err != nil {
@@ -31,19 +39,28 @@ func Update(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	issue, err := issues.Find(r, &project)
-	if err != nil {
-		return web.Fail(err)
-	}
 	form, err := r.Validate[Assignment]()
 	if err != nil {
 		return web.Fail(err)
 	}
-	err = actions.AssignIssue(r, org, &issue, form.AssigneeID, models.CurrentUser(r).ID)
-	if errors.Is(err, actions.ErrNotMember) {
-		return web.Invalid("assignee_id", "Assign the issue to a member of this organization.")
+	ids := form.IDs
+	if r.PathValue("issue") != "" {
+		issue, err := issues.Find(r, &project)
+		if err != nil {
+			return web.Fail(err)
+		}
+		ids = []int64{issue.ID}
 	}
-	if err != nil {
+	if len(ids) == 0 {
+		return web.Invalid("ids", "Choose the issues to assign.")
+	}
+	err = actions.AssignIssues(r, org, &project, ids, form.AssigneeID, models.CurrentUser(r).ID)
+	switch {
+	case errors.Is(err, actions.ErrNotMember):
+		return web.Invalid("assignee_id", "Assign the issue to a member of this organization.")
+	case errors.Is(err, actions.ErrIssueNotInProject):
+		return web.Abort(http.StatusNotFound)
+	case err != nil:
 		return web.Fail(err)
 	}
 	return web.Back()
