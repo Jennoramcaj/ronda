@@ -407,7 +407,7 @@ docker exec $DB psql -U postgres -d ronda -Atc "select project_id, sum(quantity)
 ```
 
 **Spazio.** Uno span occupa circa 300 byte con i suoi indici finché il suo chunk non è compresso (il
-primo giorno), circa 30 dopo; gli aggregati al minuto, compressi dopo un giorno, sono dello stesso ordine
+primo giorno), circa 30 dopo; gli aggregati al minuto, compressi dopo due giorni, sono dello stesso ordine
 degli span compressi. Con 50 transaction al secondo da 30 span sono circa 40 GB per il giorno corrente e
 4 GB per ognuno dei 6 giorni successivi: tienine conto nel volume.
 

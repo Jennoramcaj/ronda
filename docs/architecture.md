@@ -558,14 +558,28 @@ dell'organizzazione o dell'account). `/` porta all'ultima organizzazione e all'u
   - `issue_counts_1m` per (project_id, fingerprint), dagli `events`;
   - gli orari (`_1h`) sono aggregati sopra quelli al minuto, con `rollup` degli sketch, e dalla 2B i
     giornalieri (`transaction_stats_1d`, `span_stats_1d`) sopra gli orari;
-  - real-time su tutti (gli orari dalla 2B); refresh ogni minuto (ultime 3 ore) e ogni ora (ultimi 3
-    giorni): la finestra resta dentro la retention degli span, o un refresh svuoterebbe bucket i cui
-    dati grezzi non ci sono più;
+  - real-time su tutti (gli orari dalla 2B); refresh ogni minuto (ultime **25 ore**, dalla 4A) e ogni
+    ora (ultimi 3 giorni). Le 25 ore coprono `store.LateAfter`: una riga accettata fino a 24 ore dopo il
+    suo bucket entra negli aggregati al primo refresh, che ricalcola solo gli intervalli invalidati; gli
+    orari e i giornalieri la ricevono dagli aggregati al minuto. La finestra resta dentro la retention
+    degli span, o un refresh svuoterebbe bucket i cui dati grezzi non ci sono più.
+    - Le invalidazioni sono intervalli di tempo di tutta la tabella, non di un progetto: righe in ritardo
+      sparse sul giorno fanno ricalcolare tutto il giorno, per tutti i progetti. Per questo un run di un
+      aggregato al minuto fa al massimo 3 lotti da 60 bucket, i più recenti prima
+      (`buckets_per_batch`, `max_batches_per_execution`, `refresh_newest_first` di TimescaleDB 2.19+):
+      3 ore, come la finestra di prima, e il resto passa ai run successivi.
+    - **Misure (4A)**, 15 milioni di log, 500.000 tentativi di job e 100.000 comandi nelle ultime 24 ore,
+      TimescaleDB di sviluppo su un Mac a 12 core: a regime (un minuto di righe nuove) il refresh a 25 ore
+      costa 214–221 ms per `log_counts_1m` (27 ms con la finestra di 3 ore), 6 ms per `job_stats_1m`,
+      4 ms per `transaction_stats_1m`. Dopo un'ondata di 100.000 log e 10.000 tentativi tra 3 e 24 ore
+      prima, un refresh senza lotti ricalcola il giorno intero: 55 s per i log, 1,4 s per i job; con i lotti
+      ogni run costa da 1,5 a 5,3 s e l'ondata è negli aggregati dopo 8 run (8 minuti). Gli orari, a 3
+      giorni, costano 50–60 ms anche dopo l'ondata;
   - retention: span 7 giorni, transaction 30, aggregati al minuto 30, orari 13 mesi; `span_groups`
     non scade (una riga per gruppo, serve agli orari), ma ha un tetto per progetto (vedi
     [Viste di performance](#viste-di-performance-2b));
   - compressione degli aggregati (segmentati per `project_id`) fuori dalla finestra di refresh: al
-    minuto dopo 1 giorno, orari dopo 7. Con traffico rado un bucket al minuto ha circa una riga per
+    minuto dopo 2 giorni (dalla 4A, oltre le 25 ore del refresh), orari dopo 7. Con traffico rado un bucket al minuto ha circa una riga per
     gruppo e route, e il suo sketch lo rende grande quanto gli span grezzi; compresso è circa un decimo;
   - gli aggregati stanno nello schema `aggregates`, fuori dal `search_path`: `migrate:fresh` del
     framework fa `DROP VIEW` sulle viste che trova, e TimescaleDB lo rifiuta sugli aggregati continui,
@@ -991,8 +1005,9 @@ L'elenco chiuso dalla 3B, con la decisione della 4A per ogni voce.
 2. **`span_groups` non scade.** **Risolto in 4A:** un tick settimanale del worker cancella i gruppi che non
    compaiono più negli aggregati degli span né negli `spans` grezzi.
 3. **Righe in ritardo fuori dagli aggregati:** il refresh al minuto copriva 3 ore, ingest accetta righe
-   fino a 24 ore. **Risolto in 4A:** `start_offset` degli aggregati al minuto a 25 ore (orari e
-   giornalieri di conseguenza); il refresh ricalcola solo gli intervalli invalidati.
+   fino a 24 ore. **Risolto in 4A:** `start_offset` degli aggregati al minuto a 25 ore (gli orari e i
+   giornalieri, a 3 giorni, la coprono già), con il lavoro di ogni run limitato a 3 ore di bucket: vedi
+   [Aggregati](#aggregati) per i costi misurati.
 4. **Nessuna correzione dell'orologio con `sent_at`.** **Risolto in 4A:** la correzione di Sentry (vedi
    [Elaborazione nell'ingestion](#elaborazione-nellingestion)), prima delle regole delle 24 ore e della
    retention.

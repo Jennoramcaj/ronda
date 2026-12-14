@@ -85,6 +85,31 @@ func TestIntegrationLateAfterFitsCompression(t *testing.T) {
 	if seen != len(reviewed) {
 		t.Errorf("%d compression policies, %d reviewed", seen, len(reviewed))
 	}
+
+	// A row accepted up to LateAfter late must still reach the aggregates: every
+	// refresh window reaches at least that far back.
+	windows, err := admin.Query(context.Background(), `
+		select hypertable_name::text, (config->>'start_offset')::interval
+		from timescaledb_information.jobs where proc_name = 'policy_refresh_continuous_aggregate'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.Close()
+	refreshes := 0
+	for windows.Next() {
+		var view string
+		var start time.Duration
+		if err := windows.Scan(&view, &start); err != nil {
+			t.Fatal(err)
+		}
+		refreshes++
+		if start < store.LateAfter+time.Hour {
+			t.Errorf("%s refreshes %s back: rows accepted up to %s late would miss it", view, start, store.LateAfter)
+		}
+	}
+	if err := windows.Err(); err != nil || refreshes == 0 {
+		t.Fatalf("refresh policies: %d, %v", refreshes, err)
+	}
 }
 
 func TestIntegrationLateEventIsStoredAtArrival(t *testing.T) {

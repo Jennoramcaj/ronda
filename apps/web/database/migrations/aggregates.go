@@ -11,11 +11,29 @@ import (
 
 // aggregatePolicy is how a continuous aggregate is kept: refresh window and
 // interval, retention, compression (docs/architecture.md, "Aggregati").
-type aggregatePolicy struct{ start, end, every, retention, compressAfter string }
+// batches, when set, caps the work of a run: buckets per batch and batches
+// per run, newest first; what is left waits for the next runs.
+type aggregatePolicy struct {
+	start, end, every, retention, compressAfter string
+	batchBuckets, maxBatches                    int
+}
 
+// The per-minute aggregates refresh 25 hours back: ingest accepts rows up to
+// a day old (store.LateAfter), and a refresh recomputes only the buckets
+// those rows invalidated. Compression must start past the refresh window.
+// The hourly and daily ones refresh 3 days back, which covers it; rows
+// reach them through the per-minute aggregates they read.
+// TestIntegrationLateAfterFitsCompression (ingest) checks the windows.
+//
+// Invalidations are time ranges of the whole table, not of a project: late
+// rows spread over the day make a refresh recompute the whole day, for every
+// project (55 s for 15 million logs). A run of a per-minute aggregate does at
+// most 3 batches of 60 buckets, the newest first: 3 hours, the window before
+// 4A, and late rows catch up over the next runs (docs/architecture.md,
+// "Aggregati").
 var (
-	minutePolicy = aggregatePolicy{"3 hours", "1 minute", "1 minute", "30 days", "1 day"}
-	hourPolicy   = aggregatePolicy{"3 days", "1 hour", "1 hour", "395 days", "7 days"}
+	minutePolicy = aggregatePolicy{"25 hours", "1 minute", "1 minute", "30 days", "2 days", 60, 3}
+	hourPolicy   = aggregatePolicy{"3 days", "1 hour", "1 hour", "395 days", "7 days", 0, 0}
 )
 
 // aggregatePolicies are the policies of every continuous aggregate, by view.
@@ -86,9 +104,13 @@ func addAggregatePolicies(ctx context.Context, view string) error {
 		return fmt.Errorf("no policies for aggregates.%s", view)
 	}
 	name := "aggregates." + view
+	batches := ""
+	if p.maxBatches > 0 {
+		batches = fmt.Sprintf(`, buckets_per_batch => %d, max_batches_per_execution => %d, refresh_newest_first => true`, p.batchBuckets, p.maxBatches)
+	}
 	for _, sql := range []string{
 		`select add_continuous_aggregate_policy('` + name + `', start_offset => interval '` + p.start + `', end_offset => interval '` + p.end + `',
-			schedule_interval => interval '` + p.every + `', initial_start => now() + interval '` + p.every + `', if_not_exists => true)`,
+			schedule_interval => interval '` + p.every + `', initial_start => now() + interval '` + p.every + `', if_not_exists => true` + batches + `)`,
 		`select add_retention_policy('` + name + `', interval '` + p.retention + `', initial_start => now() + interval '1 day', if_not_exists => true)`,
 		`select add_compression_policy('` + name + `', compress_after => interval '` + p.compressAfter + `', initial_start => now() + interval '1 hour', if_not_exists => true)`,
 	} {

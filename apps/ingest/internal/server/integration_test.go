@@ -420,17 +420,17 @@ func TestIntegrationFreshSchemaHasHypertablesAndPolicies(t *testing.T) {
 		) s`)
 	want := "check_ins 1 day compressed, client_outcomes 7 days, events 1 day compressed, logs 1 day compressed, " +
 		"policy_compression check_ins 1 day, " +
-		"policy_compression events 1 day, policy_compression issue_counts_1h 7 days, policy_compression issue_counts_1m 1 day, " +
-		"policy_compression job_stats_1d 7 days, policy_compression job_stats_1h 7 days, policy_compression job_stats_1m 1 day, " +
-		"policy_compression log_counts_1m 1 day, policy_compression logs 1 day, " +
+		"policy_compression events 1 day, policy_compression issue_counts_1h 7 days, policy_compression issue_counts_1m 2 days, " +
+		"policy_compression job_stats_1d 7 days, policy_compression job_stats_1h 7 days, policy_compression job_stats_1m 2 days, " +
+		"policy_compression log_counts_1m 2 days, policy_compression logs 1 day, " +
 		"policy_compression query_repeats 1 day, " +
-		"policy_compression span_stats_1d 7 days, policy_compression span_stats_1h 7 days, policy_compression span_stats_1m 1 day, policy_compression spans 1 day, " +
-		"policy_compression transaction_stats_1d 7 days, policy_compression transaction_stats_1h 7 days, policy_compression transaction_stats_1m 1 day, policy_compression transactions 1 day, " +
-		"policy_refresh_continuous_aggregate issue_counts_1h 3 days, policy_refresh_continuous_aggregate issue_counts_1m 03:00:00, " +
-		"policy_refresh_continuous_aggregate job_stats_1d 3 days, policy_refresh_continuous_aggregate job_stats_1h 3 days, policy_refresh_continuous_aggregate job_stats_1m 03:00:00, " +
-		"policy_refresh_continuous_aggregate log_counts_1m 03:00:00, " +
-		"policy_refresh_continuous_aggregate span_stats_1d 3 days, policy_refresh_continuous_aggregate span_stats_1h 3 days, policy_refresh_continuous_aggregate span_stats_1m 03:00:00, " +
-		"policy_refresh_continuous_aggregate transaction_stats_1d 3 days, policy_refresh_continuous_aggregate transaction_stats_1h 3 days, policy_refresh_continuous_aggregate transaction_stats_1m 03:00:00, " +
+		"policy_compression span_stats_1d 7 days, policy_compression span_stats_1h 7 days, policy_compression span_stats_1m 2 days, policy_compression spans 1 day, " +
+		"policy_compression transaction_stats_1d 7 days, policy_compression transaction_stats_1h 7 days, policy_compression transaction_stats_1m 2 days, policy_compression transactions 1 day, " +
+		"policy_refresh_continuous_aggregate issue_counts_1h 3 days, policy_refresh_continuous_aggregate issue_counts_1m 25:00:00, " +
+		"policy_refresh_continuous_aggregate job_stats_1d 3 days, policy_refresh_continuous_aggregate job_stats_1h 3 days, policy_refresh_continuous_aggregate job_stats_1m 25:00:00, " +
+		"policy_refresh_continuous_aggregate log_counts_1m 25:00:00, " +
+		"policy_refresh_continuous_aggregate span_stats_1d 3 days, policy_refresh_continuous_aggregate span_stats_1h 3 days, policy_refresh_continuous_aggregate span_stats_1m 25:00:00, " +
+		"policy_refresh_continuous_aggregate transaction_stats_1d 3 days, policy_refresh_continuous_aggregate transaction_stats_1h 3 days, policy_refresh_continuous_aggregate transaction_stats_1m 25:00:00, " +
 		"policy_retention check_ins 30 days, policy_retention client_outcomes 30 days, policy_retention events 30 days, " +
 		"policy_retention issue_counts_1h 395 days, policy_retention issue_counts_1m 30 days, " +
 		"policy_retention job_stats_1d 395 days, policy_retention job_stats_1h 395 days, policy_retention job_stats_1m 30 days, " +
