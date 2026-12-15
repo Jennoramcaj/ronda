@@ -10,14 +10,20 @@ export const opFamilies = [
     { name: 'Other', color: 'var(--op-other)' },
 ];
 
-/** The colour of a row's op family: db, http, cache, view, queue, other; transaction roots apart. */
-export function opColor(row: Pick<WaterfallRow, 'kind' | 'op'>): string {
+/** A row's op family: db, http, cache, view, queue, other; transaction roots apart. */
+export function opFamily(row: Pick<WaterfallRow, 'kind' | 'op'>): string {
     const op = row.op;
-    if (row.kind === 'transaction') return 'var(--primary)';
-    if (op.startsWith('db')) return 'var(--op-db)';
-    if (op.startsWith('http') || op.startsWith('resource')) return 'var(--op-http)';
-    if (op.startsWith('cache')) return 'var(--op-cache)';
-    if (op.startsWith('view') || op.startsWith('ui') || op.startsWith('render')) return 'var(--op-view)';
-    if (op.startsWith('queue')) return 'var(--op-queue)';
-    return 'var(--op-other)';
+    if (row.kind === 'transaction') return 'Transaction';
+    if (op.startsWith('db')) return 'Database';
+    if (op.startsWith('http') || op.startsWith('resource')) return 'HTTP';
+    if (op.startsWith('cache')) return 'Cache';
+    if (op.startsWith('view') || op.startsWith('ui') || op.startsWith('render')) return 'View';
+    if (op.startsWith('queue')) return 'Queue';
+    return 'Other';
+}
+
+/** The colour of a row's op family. */
+export function opColor(row: Pick<WaterfallRow, 'kind' | 'op'>): string {
+    const family = opFamily(row);
+    return opFamilies.find((f) => f.name === family)!.color;
 }

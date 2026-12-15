@@ -12,7 +12,7 @@ import SqlBlock from '@/components/SqlBlock.vue';
 import StatTiles from '@/components/StatTiles.vue';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import WaterfallRows from '@/components/WaterfallRows.vue';
-import { opColor, opFamilies } from '@/lib/ops';
+import { opColor, opFamilies, opFamily } from '@/lib/ops';
 import { absolute } from '@/lib/time';
 import type { LogRow } from '@/types/logs';
 import { duration, type TraceView, type WaterfallRow } from '@/types/performance';
@@ -69,6 +69,17 @@ const tiles = computed(() => [
         tone: props.trace.errors > 0 ? ('error' as const) : undefined,
     },
 ]);
+
+// The legend hides and shows a family of spans: its rows leave the waterfall, the others keep their place.
+const hidden = ref<Set<string>>(new Set());
+function toggleFamily(name: string) {
+    const next = new Set(hidden.value);
+    if (!next.delete(name)) next.add(name);
+    hidden.value = next;
+}
+const rows = computed(() =>
+    hidden.value.size ? props.trace.rows.filter((r) => !hidden.value.has(opFamily(r))) : props.trace.rows,
+);
 
 // A time scale over the waterfall: five ticks from the start of the trace.
 const ticks = computed(() =>
@@ -142,10 +153,19 @@ const fields = computed(() => {
 
     <section v-else aria-label="Waterfall" class="overflow-hidden rounded-xl border bg-card">
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-2.5 text-xs text-muted-foreground">
-            <span v-for="f in opFamilies" :key="f.name" class="inline-flex items-center gap-1.5">
+            <button
+                v-for="f in opFamilies"
+                :key="f.name"
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-muted hover:text-foreground"
+                :class="{ 'line-through opacity-50': hidden.has(f.name) }"
+                :aria-pressed="!hidden.has(f.name)"
+                :title="hidden.has(f.name) ? `Show ${f.name}` : `Hide ${f.name}`"
+                @click="toggleFamily(f.name)"
+            >
                 <span class="size-2 rounded-sm" :style="{ background: f.color }" />{{ f.name }}
-            </span>
-            <span class="ml-auto">Select a span for its details; × N rows expand.</span>
+            </button>
+            <span class="ml-auto">Click a family to hide it; select a span for its details; × N rows expand.</span>
         </div>
         <div
             class="grid grid-cols-[minmax(0,5fr)_minmax(0,7fr)_5.5rem] border-b bg-muted/40 text-xs text-muted-foreground"
@@ -166,7 +186,7 @@ const fields = computed(() => {
             <span class="px-4 py-2 text-right font-medium">Duration</span>
         </div>
         <WaterfallRows
-            :rows="trace.rows"
+            :rows="rows"
             :total="total"
             :selected="selected?.id ?? ''"
             :log-counts="logCounts"

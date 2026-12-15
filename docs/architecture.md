@@ -912,6 +912,10 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
   data, durata, environment, release e server (`server_name`), l'utente, gli eventi che ha fatto (query,
   richieste in uscita, cache, job in coda, mail, view: numero e durata, dagli span del suo progetto) e
   gli header, così come l'SDK li manda e lo scrubbing li lascia. Tutto da `TransactionView`, solo testo.
+  Il riquadro parte chiuso, solo la riga "metodo URL … stato", e si apre con un clic.
+- **Legenda della waterfall:** un clic su una famiglia (Transaction, Database, HTTP, Cache, View, Queue,
+  Other, la stessa regola dei colori in `lib/ops.ts`) ne toglie le righe dalla waterfall, un altro le
+  rimette; le altre restano al loro posto, sulla stessa scala.
 - **Indicazione temporale:** i link alle trace portano `?ts=<unix>`, e la ricerca guarda `ts ± 1 h`;
   senza `ts`, gli ultimi 7 giorni. Tutte le ricerche sono limitate nel tempo, così toccano pochi chunk.
 - **Waterfall costruito nel backend**, Vue disegna soltanto:
