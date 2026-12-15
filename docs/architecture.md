@@ -629,7 +629,10 @@ impostazioni.
 ### Registrazione e admin dell'istanza
 
 - La registrazione è aperta solo finché non esiste nessun utente. Il primo utente diventa admin
-  dell'istanza (`users.is_admin`). Un indice unico parziale (`on users ((true)) where is_admin`) ammette
+  dell'istanza (`users.is_admin`). In produzione, con la dashboard pubblica, chiede anche il **token di
+  setup** (`services.SetupToken`, `crypto/rand` per processo): `web` scrive il link con il token nel suo
+  log alla prima apertura di `/register`, e chi non vede i log non si registra anche se arriva prima.
+  In sviluppo e nei test non serve. Un indice unico parziale (`on users ((true)) where is_admin`) ammette
   un solo admin: se due registrazioni simultanee vedono entrambe `users` vuota, il secondo insert
   fallisce e quella registrazione risulta chiusa.
 - Solo l'admin dell'istanza crea organizzazioni; chi crea un'organizzazione ne diventa owner.
@@ -1263,8 +1266,12 @@ sotto.
 
 - Pubblica su internet, dietro il proxy di Coolify, senza VPN: sessioni con CSRF, cookie `Secure` e
   `HttpOnly` cifrati, `SESSION_SAME_SITE=lax`, header CSP e HSTS, `TrustHosts` sull'host di `APP_URL`.
-  Login e sfida 2FA limitati per IP, per email e per utente; registrazione aperta solo al primo utente,
-  poi solo inviti; 2FA TOTP facoltativa per ogni account.
+  Login falliti: 5 al minuto per email e indirizzo, 30 al minuto per indirizzo (per /64 in IPv6: ognuno
+  costa un bcrypt), 20 l'ora per email; il browser che ha già fatto login con l'email (cookie
+  `ronda_device`, cifrato, 400 giorni) salta il limite per email, così chi conosce l'email non chiude
+  fuori il proprietario. Sfida 2FA: 20 codici sbagliati l'ora per utente. Reset della password: 5 al
+  minuto per indirizzo, 3 l'ora per email. Registrazione solo per il primo utente, con il token di setup;
+  poi solo inviti. 2FA TOTP facoltativa per ogni account.
 - Messaggi, stack trace, SQL, body e attributi dei log, slug e frasi dello schedule mostrati sempre come
   testo: niente `v-html`, nessun evidenziatore di sintassi.
 - Le policy rispondono `404` (`auth.DenyAsNotFound`) a chi non è membro dell'organizzazione e `403` a un
@@ -1455,9 +1462,13 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` fissata pe
 - **`/mcp` con l'owner del database.** Il server MCP gira in `web` e ha i suoi permessi sul database. Un
   ruolo dedicato con i soli `SELECT` e le scritture delle azioni sulle issue vorrebbe un processo
   separato; oggi lo limitano le chiavi, i permessi ricalcolati a ogni richiesta e i test di isolamento.
-- **Prima registrazione.** Finché l'istanza non ha utenti, chi apre per primo `/register` diventa admin:
-  con la dashboard pubblica, il primo utente si registra subito dopo il primo deploy (`docs/deploy.md`).
-  Chi arrivasse prima troverebbe un'istanza vuota, e la registrazione chiusa lo direbbe al proprietario.
+- **`/mcp` nel processo della dashboard.** Le chiamate MCP usano la CPU e le connessioni al database di
+  `web`: una chiave che chiama in continuazione `get_performance_hotspots` (fino a 30 s ciascuna)
+  rallenta la dashboard. Lo limitano i 120 chiamate al minuto per chiave e i 5 s per query; un processo
+  separato tornerebbe se servisse isolarle.
+- **Sessioni senza durata assoluta** (7 giorni senza richieste) e **2FA facoltativa**: un cookie rubato
+  vale finché viene usato; chi ha la password ha 20 codici TOTP l'ora. La 2FA è consigliata a tutti
+  nella guida; renderla obbligatoria, o avvisare via mail dei codici sbagliati, è un miglioramento futuro.
 - **Limiti in memoria per processo:** il limite per IP sui tentativi falliti su `/mcp` e i posti delle
   ricerche nei log valgono per processo; con più repliche si moltiplicano.
 

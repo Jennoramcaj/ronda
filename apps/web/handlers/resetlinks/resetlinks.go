@@ -4,6 +4,7 @@ package resetlinks
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/inertia"
@@ -15,6 +16,7 @@ import (
 
 	"app/mails"
 	"app/models"
+	"app/support/clientip"
 )
 
 // Sent is the same message whether the email has an account or not.
@@ -37,11 +39,21 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if _, err := rate.Attempt(r, "reset-link:"+r.IP(), rate.PerMinute(5)); err != nil {
-		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
-			return web.Fail(tooMany.On("email", "Too many requests. Please try again in :seconds seconds."))
+	// 5 a minute per address (or IPv6 /64), and 3 an hour per email, whether
+	// it has an account or not: no mail flood to one inbox (4F, 4).
+	for _, b := range []struct {
+		key   string
+		limit rate.Limit
+	}{
+		{"reset-link:" + clientip.Network(r.IP()), rate.PerMinute(5)},
+		{"reset-link-email:" + strings.ToLower(form.Email), rate.PerHour(3)},
+	} {
+		if _, err := rate.Attempt(r, b.key, b.limit); err != nil {
+			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+				return web.Fail(tooMany.On("email", "Too many requests. Please try again in :seconds seconds."))
+			}
+			return web.Fail(err)
 		}
-		return web.Fail(err)
 	}
 	err = auth.SendResetLinkWith(r, form.Email, func(ctx context.Context, user *models.User, link string) error {
 		return mail.To(user).Queue(ctx, mails.ResetPassword{Name: user.Name, Link: link, Minutes: 60})

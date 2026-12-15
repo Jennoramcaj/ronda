@@ -30,7 +30,9 @@ personali (`alert_deliveries.user_id`, solo a membri, preferenze in `notificatio
 **Server MCP** (4E, `docs/mcp.md`): la route `POST /mcp` di `web` (`routes.MCP`, `Bare`: niente
 sessione, cookie né CSRF), sullo stesso dominio della dashboard; SDK
 `github.com/modelcontextprotocol/go-sdk` stateless, nessun OAuth. **Tutto pubblico** (4F): dashboard e
-ingest dietro il proxy di Coolify, nessuna VPN né porte sull'host. Chiavi API personali (`api_keys`,
+ingest dietro il proxy di Coolify, nessuna VPN né porte sull'host; in produzione il primo utente si
+registra con il token di setup che `web` scrive nel log (`services.SetupToken`); login limitati anche per
+indirizzo, e il browser già entrato con un'email (cookie `ronda_device`) salta il limite per email. Chiavi API personali (`api_keys`,
 solo sha256, scadenza obbligatoria, permessi = chiave ∩ utente attuale a ogni richiesta), registro in
 `api_key_calls` (30 giorni, tick `api.prune`). Strumenti in `apps/web/mcp`, scritture con le stesse azioni
 della UI (`actions.Actor` porta "via API key" e la nota nella cronologia).

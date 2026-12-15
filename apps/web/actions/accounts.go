@@ -3,8 +3,11 @@ package actions
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/cookie"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/web"
@@ -48,4 +51,20 @@ func Login(r *web.Request, user *models.User) error {
 	}
 	_, err := db.Exec(r, `update users set last_login_at = ? where id = ?`, date.Now(r), user.ID)
 	return err
+}
+
+// Device is the cookie a browser gets once it has logged in, with the email
+// it used: encrypted, like every cookie of the web group. Its browser skips
+// the login limit per email (sessions.Store).
+const Device = "ronda_device"
+
+// DeviceCookie marks the browser as one that logged in with email.
+func DeviceCookie(email string) *http.Cookie {
+	return cookie.Forever(Device, strings.ToLower(email))
+}
+
+// KnownDevice reports whether the browser has logged in with email before.
+func KnownDevice(r *web.Request, email string) bool {
+	c, err := r.Cookie(Device)
+	return err == nil && c.Value == strings.ToLower(email)
 }

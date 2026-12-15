@@ -233,10 +233,10 @@ codice di prima.
 | L1 | Medio-bassa | Il trace id dell'evento usciva dal payload, fuori dai delimitatori e senza neutralizzazione: chi ha un DSN (quello di un frontend è pubblico) poteva farci stare 64 byte con a capo e istruzioni. | **C**. Esce solo se è esadecimale (`eventID`). Test: `TestMCPShowsAPayloadsTraceIDOnlyWhenItIsOne`. |
 | L2 | Bassa | Delimitatori sosia non neutralizzati: `<` con uno spazio non separabile, il trattino Unicode, `<` a tutta larghezza. | **C**. Ogni `<`, `＜` o `﹤` seguito, dopo soli caratteri che non sono lettere o cifre, da `sdk` (anche a tutta larghezza) diventa `‹`. Test: `TestNeutralize`. |
 | L3 | Bassa | Il taglio a 96 KB poteva cadere dentro un blocco `<sdk-data>`, lasciandolo aperto con la nota di Ronda dentro. | **C**. Il taglio richiude il blocco prima della nota (`capOutput`). Test: `TestCapOutputClosesAnOpenBlock`. |
-| L4 | Bassa | Limite per IP: richieste concorrenti superano insieme il controllo prima del primo fallimento; un IPv6 cambia indirizzo nel suo /64; un IP esaurito blocca anche le chiavi valide dietro lo stesso NAT. | **C** in parte: in IPv6 si conta per /64. Test: `TestFailuresCountPerAddressOrIPv6Network`. **A** il resto: la corsa è limitata dalla concorrenza e una chiave da 256 bit non si indovina; lasciar passare le chiavi valide da un IP esaurito vorrebbe dire interrogare il database per ogni richiesta di chi attacca. |
+| L4 | Bassa | Limite per IP: richieste concorrenti superano insieme il controllo prima del primo fallimento; un IPv6 cambia indirizzo nel suo /64; un IP esaurito blocca anche le chiavi valide dietro lo stesso NAT. | **C** in parte: in IPv6 si conta per /64. Test: `TestFailuresCountPerAddressOrIPv6Network` (dalla 4F `TestNetworkIsTheAddressOrTheIPv6Slash64`, in `support/clientip`). **A** il resto: la corsa è limitata dalla concorrenza e una chiave da 256 bit non si indovina; lasciar passare le chiavi valide da un IP esaurito vorrebbe dire interrogare il database per ogni richiesta di chi attacca. |
 | L5 | Bassa | `get_performance_hotspots` fa decine di query senza `statement_timeout`, limitato solo dai 30 s della route. | **C**. Gira in una transazione di sola lettura con 5 s per query (`telemetry.ReadOnly`), come le ricerche nei log. |
 | I1 | Info | La documentazione diceva `403` anche per `Sec-Fetch-Site`, il codice controlla solo `Origin`. | **C**. Il documento dice solo `Origin`: i browser lo mandano in ogni `POST`, i client in Node possono mandare `Sec-Fetch-*`. |
-| I2 | Info | `/healthz` di `mcp`, pubblico, mostrava la versione. | **C**. Dice solo se il database risponde. Test: `TestMCPHealthCheckShowsNoVersion`. |
+| I2 | Info | `/healthz` di `mcp`, pubblico, mostrava la versione. | **C**. Dice solo se il database risponde. Test: `TestMCPHealthCheckShowsNoVersion` (dalla 4F `TestPublicPagesShowNoVersion`, sul `/healthz` della dashboard). |
 | I3 | Info | Nomi di utenti, organizzazioni, progetti e chiavi escono fuori dai delimitatori: un membro può darsi un nome che sembra un'istruzione. | **A**. Sono testi degli utenti di Ronda, non delle app monitorate: su una riga, senza caratteri di controllo, con i delimitatori neutralizzati (`plain`). |
 | I4 | Info | Un errore del database nel controllo del ruolo di `update_issues` diventava "denied". | **C**. Solo un rifiuto è `denied` (`auth.Allows`); un errore è un errore. |
 
@@ -259,3 +259,48 @@ Controllato senza esito:
 
 Strumenti: `govulncheck` senza vulnerabilità nei tre moduli (l'SDK compreso), `npm audit` 0, Trivy
 sull'immagine: binari puliti, gli stessi 4 avvisi `UNKNOWN` di Debian (`ca-certificates`, `tzdata`).
+
+## 4F: tutto pubblico
+
+La dashboard esce da Tailscale: è pubblica dietro il proxy di Coolify come ingest, senza VPN, e il server
+MCP diventa la route `POST /mcp` di `web` (non più un servizio con un dominio suo). Un subagent con un
+contesto nuovo ha letto in sola lettura i commit della fase e il codice di autenticazione, sessioni,
+registrazione, reset, middleware, Compose e guida, cercando: cosa della sessione del browser può
+raggiungere `/mcp`, i middleware globali su `/mcp`, i flussi dell'account su internet, le segnalazioni
+accettate prima "perché la dashboard sta sulla tailnet", l'esposizione del deploy e le informazioni
+nelle pagine pubbliche. Nessuna segnalazione alta; tre medie, tutte sui flussi dell'account ora
+pubblici. Le correzioni sono nel commit di questa sezione, con i loro test.
+
+| # | Gravità | Segnalazione | Esito |
+|---|---|---|---|
+| 1 | Media | Finché l'istanza non ha utenti, chi fa per primo `POST /register` diventa admin. Il certificato del dominio compare nei log di Certificate Transparency in pochi minuti, e i nomi nuovi vengono scansionati; `/register` (200) e `canRegister` del login dicono che l'istanza è libera. | **C**. In produzione la registrazione chiede il token di setup (`services.SetupToken`, `crypto/rand.Text`, per processo), confrontato in tempo costante; `web` scrive il link con il token nel suo log alla prima apertura di `/register` senza token, e la pagina dice di cercarlo lì. In sviluppo e nei test non serve. Test: `TestTheFirstRegistrationNeedsTheSetupToken`. |
+| 2 | Media | Nessun limite per solo indirizzo sui login: con un'email nuova a ogni richiesta, un client fa un bcrypt per richiesta senza limite (anche per utenti inesistenti) e riempie la cache di chiavi; qualche decina al secondo satura la CPU di `web`, dashboard e `/mcp` insieme. | **C**. 30 login falliti al minuto per indirizzo (per /64 in IPv6), controllati prima della password e mai azzerati da un login riuscito. `support/clientip.Network` è il raggruppamento che `/mcp` usava già. Test: `TestLoginFailuresAreLimitedPerAddressOnAnyEmail`. |
+| 3 | Media | Il limite di 20 login falliti l'ora per email (auth 1, accettato "perché la dashboard sta sulla tailnet") ora è da internet: chi conosce l'email dell'admin (dalle mail di alert e inviti) lo chiude fuori con 20 richieste l'ora, per sempre. | **C**. Cookie del dispositivo (come OWASP): dopo un login completo (password, e la 2FA se c'è) il browser riceve `ronda_device` con l'email, cifrato da `EncryptCookies`, per 400 giorni; un login da quel browser con quell'email salta il limite per email (restano quelli per email e indirizzo e per indirizzo). Gli altri browser restano limitati. Test: `TestAKnownBrowserSkipsTheLimitPerEmail`. |
+| 4 | Bassa | Reset della password: solo 5 al minuto per indirizzo; cambiando indirizzo IPv6 si manda a una casella una mail al minuto (circa 1.400 al giorno), a danno anche della reputazione del mittente. | **C**. 3 l'ora per email, con o senza account (la risposta non dice se l'account esiste); l'indirizzo conta per /64. Test: `TestResetLinksAreLimitedPerEmail`. |
+| 5 | Bassa | Chi ha la password ha 20 codici TOTP l'ora (con la tolleranza di un passo, 3 codici validi a tentativo): in un anno circa il 40% di probabilità, senza che il proprietario lo sappia. Le sessioni non hanno durata assoluta (auth 6b). | **A**. Serve la password; la guida chiede la 2FA per l'admin e per gli invitati. Avvisare via mail dei codici sbagliati, o una durata assoluta delle sessioni, sono nei limiti noti di `architecture.md`. |
+| 6 | Bassa | `RONDA_WEB_TRUSTED_PROXIES` è tutta la sottorete di Coolify: un altro container su quella rete raggiunge `web:8080` con un `X-Forwarded-For` falso e salta i limiti per indirizzo (deploy 9 si fidava solo del gateway). | **C**, nella guida: la sottorete solo al primo avvio, poi l'IP del container del proxy come `/32` (passo 7 della sequenza); `docs/operations.md` dice cosa succede e cosa fare quando Coolify ricrea il proxy con un IP nuovo. |
+| 7 | Info | Un CDN in modalità proxy davanti ai domini fa vedere a Coolify gli IP del CDN: limiti per indirizzo condivisi, e con il punto 3 blocchi più facili. | **C**, nella guida: solo DNS. |
+| 8 | Info | Deploy 10d (le ACL di Tailscale limitano chi raggiunge la dashboard) non vale più. | Superato: la dashboard è pubblica, la protegge il login (punti sopra). Anche deploy 10b (la porta di `tailscale serve`) non si applica più. |
+
+Controllato senza esito:
+- **`/mcp` in `web`:** route `Bare`, quindi nessuna sessione, CSRF né `auth.Session`; nessuna risposta
+  con `Set-Cookie`, con o senza chiave; un cookie di sessione senza chiave riceve `401`; un browser
+  (`Origin`) `403`; `/.well-known/oauth-*` `404`; `GET` e `DELETE` `405`. Test:
+  `TestMCPIsARouteWithoutSessionOrOAuth`.
+- **Middleware globali:** `TrimStrings` e `ConvertEmptyStrings` non toccano il body grezzo che legge
+  l'SDK (256 KB, `413`); CORS solo su `api/*`; `TrustHosts` sull'host di `APP_URL` in produzione (anche
+  contro il DNS rebinding); i 30 s del framework e gli header di sicurezza valgono anche lì.
+- **Proxy:** l'IP del client è la voce più a destra non fidata di `X-Forwarded-For`; il limite in
+  memoria dei tentativi falliti su `/mcp` resta per processo, con `web` unico.
+- **Account:** nessuna enumerazione (stesso messaggio e stesso costo bcrypt per un'email sconosciuta,
+  stesso messaggio del reset); sessione rigenerata prima della 2FA; codici TOTP non riusabili, codici di
+  recupero monouso; token degli inviti limitati per indirizzo.
+- **Deploy:** `web` con solo `expose`, nessuna porta sull'host; il worker senza dominio né porte;
+  `APP_ENV=production` e `APP_DEBUG=false` fissati nella Compose; `/up` e `/healthz` dicono solo se il
+  servizio risponde; `/broadcasting/auth` senza canali e dietro sessione e CSRF; `/storage` vuoto.
+- **Informazioni:** la versione non è più in `/healthz` né nelle props degli ospiti (solo a chi ha fatto
+  login, e nell'`initialize` dell'MCP, dopo la chiave). Test: `TestPublicPagesShowNoVersion`.
+
+Accettato in più dalla fase stessa: `/mcp` usa la CPU e le connessioni di `web`, quindi un uso pesante
+di una chiave rallenta la dashboard (limiti noti di `architecture.md`). Nessuna dipendenza nuova: gli
+esiti di `govulncheck`, `npm audit` e Trivy della 4E valgono ancora.

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 
 	"app/actions"
 	"app/services"
+	"app/support/clientip"
 )
 
 // Limits of the endpoint (docs/architecture.md, "Sicurezza dell'endpoint").
@@ -42,7 +42,7 @@ func (Authenticate) Handle(r *web.Request, next web.Next) *web.Response {
 		return failure(http.StatusForbidden, "Browser requests are not accepted: use an MCP client with an API key.")
 	}
 	ip := r.IP()
-	failures, from := services.From(r).APIKeyFailures, network(ip)
+	failures, from := services.From(r).APIKeyFailures, clientip.Network(ip)
 	if failures.Exhausted(from, FailuresPerMinute) {
 		return failure(http.StatusTooManyRequests, "Too many requests without a valid API key: try again in a minute.").
 			WithHeader("Retry-After", "60")
@@ -66,17 +66,6 @@ func (Authenticate) Handle(r *web.Request, next web.Next) *web.Response {
 		return web.Fail(err)
 	}
 	return next(r.WithContext(context.WithValue(r.Context(), accessKey{}, &access)))
-}
-
-// network is what the failures count per: an IPv4 address, or the /64 of
-// an IPv6 one, which a single client holds whole.
-func network(ip string) string {
-	addr, err := netip.ParseAddr(ip)
-	if err != nil || addr.Is4() || addr.Is4In6() {
-		return ip
-	}
-	prefix, _ := addr.Prefix(64)
-	return prefix.String()
 }
 
 // Access is the key of the request and what it may reach.

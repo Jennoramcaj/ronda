@@ -16,16 +16,21 @@ import (
 	"app/actions"
 	"app/handlers/twofactorchallenges"
 	"app/models"
+	"app/support/clientip"
 )
 
 // Failed is the one message for an unknown email and a wrong password alike.
 const Failed = "These credentials do not match our records."
 
-// Failed logins: 5 a minute per email and address, and 20 an hour per email
-// on any address (docs/security-review.md, auth 1).
+// Failed logins: 5 a minute per email and address, 20 an hour per email on
+// any address (docs/security-review.md, auth 1), and 30 a minute per address
+// (or IPv6 /64) on any email, since each one costs a bcrypt (4F, 2). A browser
+// that has logged in with the email skips the limit per email, which a
+// stranger could otherwise fill to lock the account out (4F, 3).
 var (
 	limit      = rate.PerMinute(5)
 	emailLimit = rate.PerHour(20)
+	ipLimit    = rate.PerMinute(30)
 )
 
 type Login struct {
@@ -55,8 +60,11 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	email := strings.ToLower(form.Email)
-	keys := []string{"login:" + email + "|" + r.IP(), "login:" + email}
-	limits := []rate.Limit{limit, emailLimit}
+	keys := []string{"login:" + email + "|" + r.IP(), "login-ip:" + clientip.Network(r.IP())}
+	limits := []rate.Limit{limit, ipLimit}
+	if !actions.KnownDevice(r, email) {
+		keys, limits = append(keys, "login:"+email), append(limits, emailLimit)
+	}
 	for i, key := range keys {
 		if _, err := rate.Check(r, key, limits[i]); err != nil {
 			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
@@ -78,7 +86,9 @@ func Store(r *web.Request) *web.Response {
 		}
 		return web.Invalid("email", Failed)
 	}
-	for _, key := range keys {
+	// The address limit isn't cleared: one good login doesn't pay for the
+	// failures with other emails.
+	for _, key := range []string{keys[0], "login:" + email} {
 		if err := rate.Clear(r, key); err != nil {
 			return web.Fail(err)
 		}
@@ -91,7 +101,7 @@ func Store(r *web.Request) *web.Response {
 	if err := actions.Login(r, user); err != nil {
 		return web.Fail(err)
 	}
-	return auth.RedirectIntendedRoute("home")
+	return auth.RedirectIntendedRoute("home").WithCookie(actions.DeviceCookie(user.Email))
 }
 
 func Destroy(r *web.Request) *web.Response {

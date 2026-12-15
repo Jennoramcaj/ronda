@@ -119,7 +119,7 @@ func Store(r *web.Request) *web.Response {
 	if err := actions.Login(r, &user); err != nil {
 		return web.Fail(err)
 	}
-	return auth.RedirectIntendedRoute("home")
+	return auth.RedirectIntendedRoute("home").WithCookie(actions.DeviceCookie(user.Email))
 }
 
 func pending(r *web.Request) (int64, bool) {

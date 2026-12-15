@@ -177,11 +177,12 @@ func TestPasswordResetSaysTheSameForUnknownEmails(t *testing.T) {
 func TestPasswordResetIsThrottledPerIP(t *testing.T) {
 	client := tests.New(t)
 
-	for range 5 {
-		client.Post("/forgot-password", form("email", "someone@example.com")).AssertValid()
+	// Each email once: the limit per email (3 an hour) is another test's.
+	for i := range 5 {
+		client.Post("/forgot-password", form("email", fmt.Sprintf("someone%d@example.com", i))).AssertValid()
 	}
-	client.Post("/forgot-password", form("email", "someone@example.com")).AssertInvalid("email")
-	client.WithIP("203.0.113.9").Post("/forgot-password", form("email", "someone@example.com")).AssertValid()
+	client.Post("/forgot-password", form("email", "someone5@example.com")).AssertInvalid("email")
+	client.WithIP("203.0.113.9").Post("/forgot-password", form("email", "someone6@example.com")).AssertValid()
 
 	for range 5 {
 		client.Post("/reset-password", form("token", "guess", "email", "someone@example.com",

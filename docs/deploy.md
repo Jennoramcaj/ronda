@@ -38,13 +38,13 @@ esistono solo dopo la risorsa.
    variabili di `deploy/ronda.env.example` e i domini della dashboard e di ingest
    ([3. Risorsa Compose](#3-risorsa-compose)). Al primo avvio `web` e `worker` eseguono le migrazioni;
    `ingest` aspetta il passo 6.
-5. **Dashboard pubblica e primo utente, subito:** appena `web` è `healthy`, controlla il dominio e
-   registra il primo utente, che diventa admin dell'istanza: finché non esiste, la registrazione è
-   aperta a chiunque raggiunga il dominio ([4. Dashboard pubblica](#4-dashboard-pubblica)).
+5. **Dashboard pubblica e primo utente:** appena `web` è `healthy`, controlla il dominio e registra il
+   primo utente, che diventa admin dell'istanza, con il link di setup che `web` scrive nel suo log
+   ([4. Dashboard pubblica](#4-dashboard-pubblica)).
 6. **Primo avvio:** password di `ronda_ingest` e riavvio di `ingest`, organizzazione, 2FA, mail di
    prova ([5. Primo avvio](#5-primo-avvio)).
-7. **Proxy fidati:** leggi la sottorete reale e restringi `RONDA_INGEST_TRUSTED_PROXIES` e
-   `RONDA_WEB_TRUSTED_PROXIES` (passo 3.5), poi Redeploy.
+7. **Proxy fidati:** restringi `RONDA_INGEST_TRUSTED_PROXIES` e `RONDA_WEB_TRUSTED_PROXIES` all'IP del
+   proxy di Coolify (passo 3.5), poi Redeploy.
 8. **Smoke test** con la sandbox ([6. Smoke test](#6-smoke-test)) e **monitoraggio** con Uptime Kuma
    ([7. Monitoraggio](#7-monitoraggio)).
 9. **Backup** verso S3 e prova di ripristino del primo backup ([8. Backup e ripristino](#8-backup-e-ripristino)).
@@ -179,18 +179,19 @@ guardare quando qualcosa non va) sono in [`docs/operations.md`](operations.md).
    (`SERVICE_FQDN_INGEST_8090`, porta 8090). `worker` resta senza dominio. Se Coolify non legge la porta
    dalla variabile, scrivila nel dominio: `https://ronda.example.com:8080` e
    `https://ingest.example.com:8090` (Coolify instrada su quella porta e pubblica il dominio sulla 443).
-5. **Proxy fidati**: per entrambi i servizi la sottorete della rete di Coolify, dove gira il suo proxy
-   (senza, ogni browser condivide un solo limite per IP in ingest, e ogni utente un solo limite di login
-   e di tentativi falliti su `/mcp` in web):
+5. **Proxy fidati**, per entrambi i servizi solo il proxy di Coolify (senza, ogni browser condivide un
+   solo limite per IP in ingest, e ogni utente un solo limite di login e di tentativi falliti su `/mcp`
+   in web). Al primo avvio la sottorete della rete di Coolify, poi (sequenza, passo 7) l'IP del container
+   del proxy come `/32`, così nessun altro container sulla rete di Coolify può fingersi un client:
 
    ```sh
-   docker network inspect coolify -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'   # RONDA_INGEST_TRUSTED_PROXIES e RONDA_WEB_TRUSTED_PROXIES
+   docker network inspect coolify -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'                  # primo avvio
+   docker inspect coolify-proxy -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}'   # poi: l'IP sulla rete coolify, come /32
    ```
 
-   Restringila, se vuoi, all'IP del container del proxy (`docker inspect coolify-proxy -f
-   '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}'`, come `/32`): così nessun altro container
-   sulla rete di Coolify può fingersi un altro client. L'IP del proxy cambia se il container viene
-   ricreato con un indirizzo diverso; la sottorete no.
+   L'IP del proxy può cambiare quando Coolify lo ricrea (un suo aggiornamento): allora la dashboard non
+   vede più gli IP dei client, tutti condividono i limiti di login e manca l'header HSTS. Ricontrollalo
+   dopo ogni aggiornamento di Coolify (`docs/operations.md`).
 
 6. Il primo avvio di `ingest` aspetta il passo 5 (password di `ronda_ingest`): finché non riesce a
    collegarsi resta `unhealthy` e riprova da solo.
@@ -205,15 +206,21 @@ curl -s https://ronda.example.com/healthz                                   # {"
 curl -sI https://ronda.example.com/login | grep -i strict-transport-security  # HSTS: il proxy è fidato
 ```
 
-Poi **registra subito il primo utente** da `https://ronda.example.com/register`: la registrazione è
-aperta finché non esiste un utente, a chiunque raggiunga il dominio, e il primo diventa admin
-dell'istanza. Dopo, si entra solo su invito. Se la pagina di registrazione dice che è chiusa e non
-l'hai fatto tu, qualcuno è arrivato prima: ferma la risorsa, svuota il database (`migrate:fresh` o una
-risorsa nuova) e ricomincia.
+Poi **registra il primo utente**, che diventa admin dell'istanza: apri
+`https://ronda.example.com/register`. In produzione la pagina chiede il link di setup: `web` lo scrive
+nel suo log (Coolify → servizio `web` → Logs, la riga `registration is open`, con l'URL
+`https://ronda.example.com/register?token=…`) e cambia a ogni riavvio. Aprilo e crea l'account: chi
+non ha il log non può registrarsi, anche se arriva prima di te. Dopo il primo utente la registrazione è
+chiusa e si entra solo su invito.
 
-La dashboard è su internet: login e sfida 2FA hanno limiti per IP, per email e per utente, le sessioni
+La dashboard è su internet: login e sfida 2FA hanno limiti per IP (30 login falliti al minuto, per /64
+in IPv6), per email (20 l'ora: il browser che ha già fatto login con quell'email non lo conta, così chi
+conosce l'email non ti chiude fuori) e per utente; i reset della password 3 l'ora per email; le sessioni
 scadono dopo 7 giorni senza richieste. Attiva la **2FA** (passo 5.4) per l'admin e chiedila a chi
 inviti.
+
+Niente CDN in modalità proxy davanti ai domini (per esempio la nuvola arancione di Cloudflare): il proxy
+di Coolify vedrebbe gli IP del CDN, e tutti i client condividerebbero i limiti per IP. DNS soltanto.
 
 Il proxy di Coolify passa `X-Forwarded-For` e `X-Forwarded-Proto`: con `RONDA_WEB_TRUSTED_PROXIES` giusto
 la dashboard vede HTTPS (cookie `Secure`, HSTS) e l'IP del client per i rate limit. La versione in
@@ -591,7 +598,10 @@ Non provabile in locale; da controllare al primo deploy, in quest'ordine:
 6. Nessuna porta di `web` sull'host: `http://<ip-pubblico-del-server>:8080/healthz` non risponde, la
    dashboard si raggiunge solo dal dominio in HTTPS.
 7. I proxy fidati (passo 3.5): con la dashboard su HTTPS la risposta ha l'header
-   `Strict-Transport-Security`, e il rate limit di ingest vede l'IP del client e non quello del proxy.
+   `Strict-Transport-Security`, il rate limit di ingest vede l'IP del client e non quello del proxy, e
+   l'ultimo IP di una chiave in Settings → API keys è quello del tuo computer. Il proxy raggiunge i
+   servizi dalla rete `coolify` (la risorsa usa "Connect To Predefined Network"): se l'IP che arriva è di
+   un'altra rete, metti quella.
 7b. Coolify non dà a ogni servizio tutte le variabili della risorsa: `ingest` deve avere solo le sue,
    senza `APP_KEY` né `DATABASE_URL` (`docker inspect <container-di-ingest> --format '{{.Config.Env}}'`).
 7c. Il proxy di Coolify non bufferizza né taglia le risposte di `/mcp` (JSON, fino a qualche decina di KB):
