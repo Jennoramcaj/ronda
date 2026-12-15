@@ -54,6 +54,7 @@ pkg/telemetry/       Go puro (module `ronda/telemetry`): envelope, event (parsin
 fixtures/            envelope reali degli SDK (vedi fixtures/README.md)
 tools/sandbox/       app sandbox e runner di cattura delle fixture: codice di test, mai in build o immagini
 deploy/              Dockerfile, compose per Coolify e per la prova locale, db-setup.sql, restore-test.sh
+.github/workflows/   CI (test, controlli, immagine su ghcr.io) e deploy manuale su Coolify
 docs/                architettura (la fonte delle decisioni), deploy, operazioni, gate, review di sicurezza, note
 go.work              unisce i tre moduli
 ```
@@ -115,8 +116,23 @@ RONDA_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/ronda go tes
 go test ./pkg/telemetry/envelope -run '^$' -fuzz FuzzParse -fuzztime 30s
 go test ./pkg/telemetry/event -run '^$' -fuzz FuzzParseEvent -fuzztime 30s
 
-# Sicurezza: govulncheck su ogni modulo
-(cd apps/ingest && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
+# CI (GitHub Actions, .github/workflows/ci.yml): a ogni push gofmt, vet, test con TimescaleDB, frontend,
+# govulncheck e npm audit; se passano, l'immagine ghcr.io/jennoramcaj/ronda:<sha> (e :latest su main).
+# Gli stessi controlli in locale prima del push. La CI non ha .env né public/build: i test non devono
+# dipendere da nessuno dei due (APP_URL viene dai default di tests.New).
+test -z "$(gofmt -l apps/web apps/ingest pkg | grep -v node_modules)"
+go vet app/... ronda/...
+RONDA_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/ronda go test app/... ronda/... -count=1
+for m in apps/web apps/ingest pkg/telemetry; do (cd $m && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...); done
+(cd apps/web && npm audit --audit-level=low)
+GOWORK=off go run github.com/rhysd/actionlint/cmd/actionlint@latest   # dopo aver toccato i workflow
+# Esito delle run e log dei job falliti
+gh run list --limit 5
+gh run watch <id> --exit-status
+gh run view <id> --log-failed
+# Deploy su Coolify (.github/workflows/deploy.yml): manuale, solo da main e dopo una run ci verde;
+# segreti COOLIFY_WEBHOOK e COOLIFY_TOKEN nell'environment production
+gh workflow run deploy.yml --ref main
 
 # Immagine e prova di produzione in locale (dashboard http://localhost:18080, ingest 127.0.0.1:18090,
 # MCP http://localhost:18080/mcp, Mailpit http://127.0.0.1:18025). La guida di deploy su Coolify è docs/deploy.md.
