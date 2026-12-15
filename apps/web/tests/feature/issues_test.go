@@ -43,7 +43,8 @@ func TestIssueListPage(t *testing.T) {
 		AssertPropMissing("issues.data.2").
 		AssertPropMissing("issues.data.0.fingerprint").
 		AssertProp("environments", []string{"", "production", "staging"}).
-		AssertDeferred("sparklines").AssertPropMissing("sparklines")
+		AssertDeferred("sparklines").AssertPropMissing("sparklines").
+		AssertProp("currentProject.unresolved", 2)
 	page.LoadDeferredProps().AssertProp(fmt.Sprintf("sparklines.%d.23.n", newest.IssueID), 1)
 
 	// Filters come from the query string; values outside the whitelists fall back to the defaults.
@@ -55,6 +56,24 @@ func TestIssueListPage(t *testing.T) {
 		AssertProp("issues.data.0.title", unhandledTitle)
 	as.Get("/orgs/acme/projects/shop?query=100%25_").AssertOK().AssertPropMissing("issues.data.0")
 
+}
+
+func TestIssueListCountsTheUsersOfEachIssue(t *testing.T) {
+	client := tests.New(t)
+	org := organization(t, client, "Acme")
+	user := member(t, client, &org, models.Member)
+	p := project(t, client, &org, "Shop")
+	now := client.Now()
+	// The same user twice counts once; an event without a user counts for nobody.
+	withUser := storeEvent(t, client, p.ID, "php/user", now.Add(-time.Minute), "production")
+	storeEvent(t, client, p.ID, "php/user", now, "production")
+	without := storeEvent(t, client, p.ID, "php/unhandled", now, "production")
+
+	client.ActingAs(&user).Get("/orgs/acme/projects/shop").AssertOK().
+		AssertDeferred("users").AssertPropMissing("users").
+		LoadDeferredProps().
+		AssertProp(fmt.Sprintf("users.%d", withUser.IssueID), 1).
+		AssertProp(fmt.Sprintf("users.%d", without.IssueID), 0)
 }
 
 func TestIssueStatusChanges(t *testing.T) {

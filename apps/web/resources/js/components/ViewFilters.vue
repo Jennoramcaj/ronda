@@ -39,16 +39,23 @@ function apply(key: 'environment' | 'user', value: string) {
 </script>
 
 <template>
-    <div class="flex flex-wrap items-center gap-2">
-        <UserSelect v-if="users" :users="users" :model-value="user ?? ''" @update:model-value="apply('user', $event)" />
-        <SelectField
-            :model-value="environment"
-            label="Environment"
-            name="environment"
-            hide-label
-            :options="environmentOptions"
-            @update:model-value="apply('environment', $event ?? '')"
-        />
-        <PeriodSelect :periods="periods" :range="range" />
-    </div>
+    <Teleport to="#page-filters" defer>
+        <div class="flex items-center gap-2">
+            <UserSelect
+                v-if="users"
+                :users="users"
+                :model-value="user ?? ''"
+                @update:model-value="apply('user', $event)"
+            />
+            <SelectField
+                :model-value="environment"
+                label="Environment"
+                name="environment"
+                hide-label
+                :options="environmentOptions"
+                @update:model-value="apply('environment', $event ?? '')"
+            />
+            <PeriodSelect :periods="periods" :range="range" />
+        </div>
+    </Teleport>
 </template>

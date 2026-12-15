@@ -35,6 +35,16 @@
     --ring: #e9a12a;
     --radius: 0.5rem;
 
+    /* The navigation: a panel a shade apart from the page, the lantern accent on the current section. */
+    --sidebar: #ffffff;
+    --sidebar-foreground: #3a475b;
+    --sidebar-primary: #f2b03d;
+    --sidebar-primary-foreground: #1d1503;
+    --sidebar-accent: #eef1f6;
+    --sidebar-accent-foreground: #0f1b2d;
+    --sidebar-border: #e0e5ec;
+    --sidebar-ring: #e9a12a;
+
     --data-ok: #24a072;
     --data-info: #3f7cf0;
     --data-warn: #ec7a35;
@@ -72,6 +82,15 @@
     --border: #243450;
     --input: #2b3c59;
     --ring: #f2b03d;
+
+    --sidebar: #0a1120;
+    --sidebar-foreground: #aab5c6;
+    --sidebar-primary: #f2b03d;
+    --sidebar-primary-foreground: #1d1503;
+    --sidebar-accent: #162238;
+    --sidebar-accent-foreground: #e4e9f1;
+    --sidebar-border: #1d2b44;
+    --sidebar-ring: #f2b03d;
 
     --data-ok: #34b884;
     --data-info: #5b8ff5;
@@ -117,6 +136,14 @@
     --color-data-error: var(--data-error);
     --color-data-p95: var(--data-p95);
     --color-data-muted: var(--data-muted);
+    --color-sidebar: var(--sidebar);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-ring: var(--sidebar-ring);
     --radius-sm: calc(var(--radius) - 4px);
     --radius-md: calc(var(--radius) - 2px);
     --radius-lg: var(--radius);

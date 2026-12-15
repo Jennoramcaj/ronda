@@ -142,30 +142,45 @@ func Show(r *web.Request) *web.Response {
 	props["environments"] = inertia.Lazy(func(ctx context.Context) ([]string, error) {
 		return telemetry.ProjectEnvironments(ctx, project.ID)
 	})
-	props["sparklines"] = inertia.Defer(func(ctx context.Context) (map[int64][]telemetry.Point, error) {
+	// The fingerprints of the page's issues, their own and the merged ones.
+	pageFingerprints := func(ctx context.Context) ([]telemetry.IssueRow, map[int64][]telemetry.MergedFingerprint, []string, error) {
 		rows, err := list(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
-		// An issue's line adds up its fingerprint and the merged ones.
 		ids := make([]int64, 0, len(rows.Items()))
 		for _, row := range rows.Items() {
 			ids = append(ids, row.ID)
 		}
 		merged, err := telemetry.MergedFingerprints(ctx, project.ID, ids)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		var fingerprints []string
 		for _, row := range rows.Items() {
 			fingerprints = append(fingerprints, telemetry.IssueFingerprints(row.Fingerprint, merged[row.ID])...)
 		}
+		return rows.Items(), merged, fingerprints, nil
+	}
+	props["users"] = inertia.Defer(func(ctx context.Context) (map[int64]int64, error) {
+		_, _, fingerprints, err := pageFingerprints(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return telemetry.IssueUsers(ctx, project.ID, fingerprints)
+	})
+	props["sparklines"] = inertia.Defer(func(ctx context.Context) (map[int64][]telemetry.Point, error) {
+		// An issue's line adds up its fingerprint and the merged ones.
+		items, merged, fingerprints, err := pageFingerprints(ctx)
+		if err != nil {
+			return nil, err
+		}
 		series, err := telemetry.Sparklines(ctx, project.ID, fingerprints, now)
 		if err != nil {
 			return nil, err
 		}
-		out := make(map[int64][]telemetry.Point, len(rows.Items()))
-		for _, row := range rows.Items() {
+		out := make(map[int64][]telemetry.Point, len(items))
+		for _, row := range items {
 			var sum []telemetry.Point
 			for _, f := range telemetry.IssueFingerprints(row.Fingerprint, merged[row.ID]) {
 				if sum == nil {

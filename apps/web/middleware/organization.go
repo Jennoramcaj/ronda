@@ -55,7 +55,11 @@ func (Organization) Handle(r *web.Request, next web.Next) *web.Response {
 			if err != nil {
 				return web.Fail(err)
 			}
-			inertia.Share(r, "currentProject", CurrentProject{ProjectSummary: p, Tabs: tabs})
+			unresolved, err := telemetry.UnresolvedIssues(r, p.ID)
+			if err != nil {
+				return web.Fail(err)
+			}
+			inertia.Share(r, "currentProject", CurrentProject{ProjectSummary: p, Tabs: tabs, Unresolved: unresolved})
 		}
 	}
 	return next(r.WithContext(context.WithValue(r.Context(), organizationKey{}, currentOrganization{org, role})))
@@ -64,7 +68,8 @@ func (Organization) Handle(r *web.Request, next web.Next) *web.Response {
 // CurrentProject is the project of the route, as the layout shows it.
 type CurrentProject struct {
 	models.ProjectSummary
-	Tabs telemetry.Tabs `json:"tabs"`
+	Tabs       telemetry.Tabs `json:"tabs"`
+	Unresolved int64          `json:"unresolved"`
 }
 
 // LastOrganizationKey and LastProjectKey hold, in the session, the slugs

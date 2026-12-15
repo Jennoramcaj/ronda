@@ -51,6 +51,8 @@ declare module '@inertiajs/core' {
                     outgoing_http: boolean;
                     cache: boolean;
                 };
+                /** Its unresolved issues, for the navigation. */
+                unresolved: number;
             };
         };
         flashDataType: {

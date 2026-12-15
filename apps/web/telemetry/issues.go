@@ -214,6 +214,35 @@ const (
 	issueOfEvent = `coalesce(a.issue_id, own.id)`
 )
 
+// IssueUsers counts the distinct users (by id) of the events of the given
+// fingerprints, per issue: a merged fingerprint counts for the issue it went to.
+func IssueUsers(ctx context.Context, projectID int64, fingerprints []string) (map[int64]int64, error) {
+	out := map[int64]int64{}
+	if len(fingerprints) == 0 {
+		return out, nil
+	}
+	rows, err := db.Select[struct {
+		IssueID int64 `db:"issue_id"`
+		Users   int64 `db:"users"`
+	}](ctx, `
+		select `+issueOfEvent+` as issue_id, count(distinct e."user"->>'id') as users
+		from events e`+eventIssue+`
+		where e.project_id = ? and e.fingerprint in (?)
+		group by 1`, projectID, db.In(fingerprints))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.IssueID] = r.Users
+	}
+	return out, nil
+}
+
+// UnresolvedIssues counts a project's unresolved issues, for the navigation.
+func UnresolvedIssues(ctx context.Context, projectID int64) (int64, error) {
+	return db.SelectOne[int64](ctx, `select count(*) from issues where project_id = ? and status = 'unresolved'`, projectID)
+}
+
 // escapeLike makes %, _ and \ match themselves in an ILIKE pattern, whose
 // escape character is the backslash.
 func escapeLike(s string) string {

@@ -1,16 +1,23 @@
 <script setup lang="ts">
 import { Head, Link, router, usePage, usePoll } from '@inertiajs/vue3';
-import { Search } from '@lucide/vue';
+import { ArrowDown, Search } from '@lucide/vue';
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
 
 import Badge from '@/components/Badge.vue';
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
-import PageHeader from '@/components/PageHeader.vue';
-import DataTable from '@/components/DataTable.vue';
+import Segmented from '@/components/Segmented.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
 import SelectField from '@/components/SelectField.vue';
 import SetupSnippet from '@/components/SetupSnippet.vue';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
     type CursorPage,
     environmentLabel,
@@ -33,6 +40,7 @@ const props = defineProps<{
     environments?: string[];
     members?: { id: number; name: string }[];
     sparklines?: Record<number, Point[]>;
+    users?: Record<number, number>;
 }>();
 
 const page = usePage();
@@ -136,19 +144,18 @@ const assignOptions = computed(() => [
     { value: 'none', label: 'Nobody' },
     ...(props.members ?? []).map((m) => ({ value: String(m.id), label: m.name })),
 ]);
-const assigneeOptions = computed(() => [
-    { value: '', label: 'Anyone' },
-    { value: 'me', label: 'Assigned to me' },
+const assigneeOptions = [
+    { value: '', label: 'All' },
     { value: 'none', label: 'Unassigned' },
-    ...(props.members ?? []).map((m) => ({ value: String(m.id), label: `Assigned to ${m.name}` })),
-]);
+    { value: 'me', label: 'Mine' },
+];
 
-const statusOptions = [
-    { value: 'unresolved', label: 'Unresolved' },
+const statusOptions = computed(() => [
+    { value: 'unresolved', label: 'Open', count: page.props.currentProject?.unresolved },
     { value: 'resolved', label: 'Resolved' },
     { value: 'ignored', label: 'Ignored' },
-    { value: 'all', label: 'Any status' },
-];
+    { value: 'all', label: 'All' },
+]);
 const periodOptions = [
     { value: '24h', label: 'Seen in the last 24 hours' },
     { value: '7d', label: 'Seen in the last 7 days' },
@@ -156,11 +163,18 @@ const periodOptions = [
     { value: '30d', label: 'Seen in the last 30 days' },
     { value: 'all', label: 'Seen any time' },
 ];
-const sortOptions = [
-    { value: 'last_seen', label: 'Most recent first' },
-    { value: 'first_seen', label: 'Newest issues first' },
-    { value: 'times_seen', label: 'Most events first' },
-];
+
+// One issue's assignee, from its row: the same action as the issue's page.
+function assignOne(id: number, assignee: number | null) {
+    router.put(`${base.value}/issues/assignee`, { ids: [id], assignee_id: assignee }, { preserveScroll: true });
+}
+const initials = (name: string) =>
+    name
+        .split(/\s+/)
+        .map((w) => w[0])
+        .join('')
+        .slice(0, 2)
+        .toUpperCase();
 const environmentOptions = computed(() => [
     { value: '', label: 'All environments' },
     ...(props.environments ?? []).map((e) => ({ value: e === '' ? '(none)' : e, label: environmentLabel(e) })),
@@ -169,10 +183,7 @@ const environmentOptions = computed(() => [
 
 <template>
     <Head :title="project.name" />
-    <PageHeader
-        title="Issues"
-        :description="started ? 'Errors grouped by their cause. The list refreshes on its own.' : undefined"
-    />
+    <h1 class="sr-only">Issues</h1>
 
     <template v-if="!started">
         <Card title="No events yet">
@@ -188,6 +199,7 @@ const environmentOptions = computed(() => [
 
     <template v-else>
         <form class="flex flex-wrap items-center gap-2" role="search" @submit.prevent="apply">
+            <Segmented v-model="filters.status" label="Status" :options="statusOptions" />
             <div class="relative min-w-56 flex-1">
                 <Search
                     class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
@@ -202,7 +214,6 @@ const environmentOptions = computed(() => [
                     class="h-9 w-full rounded-md border border-input bg-card pr-3 pl-8 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30"
                 />
             </div>
-            <SelectField v-model="filters.status" label="Status" name="status" hide-label :options="statusOptions" />
             <SelectField
                 v-model="filters.environment"
                 label="Environment"
@@ -210,15 +221,8 @@ const environmentOptions = computed(() => [
                 hide-label
                 :options="environmentOptions"
             />
-            <SelectField
-                v-model="filters.assignee"
-                label="Assignee"
-                name="assignee"
-                hide-label
-                :options="assigneeOptions"
-            />
             <SelectField v-model="filters.period" label="Last seen" name="period" hide-label :options="periodOptions" />
-            <SelectField v-model="filters.sort" label="Sort by" name="sort" hide-label :options="sortOptions" />
+            <Segmented v-model="filters.assignee" label="Assignee" :options="assigneeOptions" />
         </form>
 
         <div v-if="selected.size" class="flex items-center gap-2 text-sm" role="toolbar" aria-label="Selected issues">
@@ -230,71 +234,178 @@ const environmentOptions = computed(() => [
             <Button v-if="canMerge && selected.size >= 2" variant="secondary" @click="merge">Merge</Button>
         </div>
 
-        <DataTable v-if="rows.length" :columns="['', 'Issue', 'Last 24h', 'Events', 'Seen']">
-            <tr v-for="issue in rows" :key="issue.id" class="align-top">
-                <td class="w-8 px-4 py-3">
-                    <input
-                        type="checkbox"
-                        :checked="selected.has(issue.id)"
-                        :aria-label="`Select ${issue.title}`"
-                        class="size-4 rounded border-input accent-[var(--primary)]"
-                        @change="toggle(issue.id)"
-                    />
-                </td>
-                <td class="w-full max-w-0 px-4 py-3">
-                    <div class="flex items-center gap-2">
-                        <Badge :tone="levelTones[issue.level] ?? 'gray'">{{ issue.level }}</Badge>
-                        <Badge v-if="issue.status !== 'unresolved'">{{ issue.status }}</Badge>
-                        <Link :href="`${base}/issues/${issue.id}`" class="truncate font-medium hover:underline">{{
-                            issue.title
-                        }}</Link>
-                    </div>
-                    <p class="mt-1 truncate font-mono text-xs text-muted-foreground">{{ issue.culprit }}</p>
-                    <div
-                        v-if="issue.environments.length || issue.assignee_name"
-                        class="mt-1 flex flex-wrap items-center gap-1"
+        <div v-if="rows.length" class="overflow-x-auto rounded-xl border bg-card">
+            <table class="w-full text-left text-sm">
+                <thead
+                    class="border-b bg-muted/40 font-mono text-[11px] tracking-wider text-muted-foreground uppercase"
+                >
+                    <tr>
+                        <th scope="col" class="w-10 py-2.5 pl-4">
+                            <input
+                                type="checkbox"
+                                :checked="allSelected"
+                                aria-label="Select all on this page"
+                                class="size-4 rounded border-input accent-[var(--primary)]"
+                                @change="toggleAll"
+                            />
+                        </th>
+                        <th scope="col" class="px-3 py-2.5 font-medium">ID</th>
+                        <th scope="col" class="px-3 py-2.5 font-medium">Level</th>
+                        <th scope="col" class="w-full px-3 py-2.5 font-medium">Issue</th>
+                        <th scope="col" class="hidden px-3 py-2.5 font-medium whitespace-nowrap xl:table-cell">
+                            Last 24h
+                        </th>
+                        <th
+                            v-for="col in [
+                                { sort: 'times_seen', label: 'Count' },
+                                { sort: '', label: 'Users' },
+                                { sort: 'first_seen', label: 'First seen' },
+                                { sort: 'last_seen', label: 'Last seen' },
+                            ]"
+                            :key="col.label"
+                            scope="col"
+                            class="px-3 py-2.5 text-right font-medium whitespace-nowrap"
+                            :aria-sort="col.sort && filters.sort === col.sort ? 'descending' : undefined"
+                        >
+                            <button
+                                v-if="col.sort"
+                                type="button"
+                                class="inline-flex items-center gap-1 uppercase hover:text-foreground"
+                                :class="{ 'text-foreground': filters.sort === col.sort }"
+                                @click="filters.sort = col.sort"
+                            >
+                                {{ col.label }}
+                                <ArrowDown v-if="filters.sort === col.sort" class="size-3" aria-hidden="true" />
+                            </button>
+                            <span v-else :title="'Distinct users in the events kept'">{{ col.label }}</span>
+                        </th>
+                        <th scope="col" class="py-2.5 pr-4 pl-3 text-center font-medium">Assigned</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y">
+                    <tr
+                        v-for="issue in rows"
+                        :key="issue.id"
+                        class="transition-colors hover:bg-muted/40"
+                        :class="{ 'bg-primary/5': selected.has(issue.id) }"
                     >
-                        <Badge v-for="env in issue.environments.slice(0, 3)" :key="env" tone="indigo">{{
-                            environmentLabel(env)
-                        }}</Badge>
-                        <span v-if="issue.environments.length > 3" class="text-xs text-muted-foreground"
-                            >+{{ issue.environments.length - 3 }}</span
-                        >
-                        <span v-if="issue.assignee_name" class="ml-2 text-xs text-muted-foreground"
-                            >Assigned to {{ issue.assignee_name }}</span
-                        >
-                    </div>
-                </td>
-                <td class="px-4 py-3">
-                    <Sparkline v-if="sparklines?.[issue.id]" :points="sparklines[issue.id]" />
-                    <span v-else class="block h-6 w-24 animate-pulse rounded bg-muted" />
-                </td>
-                <td class="px-4 py-3 tabular-nums">{{ issue.times_seen.toLocaleString('en') }}</td>
-                <td class="px-4 py-3 text-xs whitespace-nowrap text-muted-foreground">
-                    <RelativeTime :at="issue.last_seen" /><br />
-                    first <RelativeTime :at="issue.first_seen" />
-                </td>
-            </tr>
-        </DataTable>
+                        <td class="py-3 pl-4">
+                            <input
+                                type="checkbox"
+                                :checked="selected.has(issue.id)"
+                                :aria-label="`Select ${issue.title}`"
+                                class="size-4 rounded border-input accent-[var(--primary)]"
+                                @change="toggle(issue.id)"
+                            />
+                        </td>
+                        <td class="px-3 py-3 font-mono text-xs whitespace-nowrap text-muted-foreground">
+                            #{{ issue.id }}
+                        </td>
+                        <td class="px-3 py-3">
+                            <Badge
+                                :tone="levelTones[issue.level] ?? 'gray'"
+                                class="font-mono text-[10px] tracking-wider uppercase"
+                                >{{ issue.level }}</Badge
+                            >
+                        </td>
+                        <td class="max-w-0 px-3 py-3">
+                            <div class="flex items-center gap-2">
+                                <Link
+                                    :href="`${base}/issues/${issue.id}`"
+                                    class="truncate font-medium hover:underline"
+                                    :title="issue.title"
+                                    >{{ issue.title }}</Link
+                                >
+                                <Badge v-if="issue.status !== 'unresolved'">{{ issue.status }}</Badge>
+                            </div>
+                            <div class="mt-0.5 flex min-w-0 items-center gap-2">
+                                <span v-if="issue.culprit" class="truncate font-mono text-xs text-muted-foreground">{{
+                                    issue.culprit
+                                }}</span>
+                                <Badge
+                                    v-for="env in issue.environments.slice(0, 2)"
+                                    :key="env"
+                                    tone="indigo"
+                                    class="text-[10px]"
+                                    >{{ environmentLabel(env) }}</Badge
+                                >
+                                <span v-if="issue.environments.length > 2" class="text-xs text-muted-foreground"
+                                    >+{{ issue.environments.length - 2 }}</span
+                                >
+                            </div>
+                        </td>
+                        <td class="hidden px-3 py-3 xl:table-cell">
+                            <Sparkline v-if="sparklines?.[issue.id]" :points="sparklines[issue.id]" />
+                            <span v-else class="block h-6 w-24 animate-pulse rounded bg-muted" />
+                        </td>
+                        <td class="px-3 py-3 text-right font-mono tabular-nums">
+                            {{ issue.times_seen.toLocaleString('en') }}
+                        </td>
+                        <td class="px-3 py-3 text-right font-mono tabular-nums">
+                            <template v-if="users">{{ (users[issue.id] ?? 0).toLocaleString('en') }}</template>
+                            <span v-else class="ml-auto block h-4 w-6 animate-pulse rounded bg-muted" />
+                        </td>
+                        <td class="px-3 py-3 text-right text-xs whitespace-nowrap text-muted-foreground">
+                            <RelativeTime :at="issue.first_seen" />
+                        </td>
+                        <td class="px-3 py-3 text-right text-xs whitespace-nowrap">
+                            <RelativeTime :at="issue.last_seen" />
+                        </td>
+                        <td class="py-3 pr-4 pl-3 text-center">
+                            <DropdownMenu>
+                                <DropdownMenuTrigger
+                                    class="inline-grid size-8 place-items-center rounded-full text-[11px] font-semibold focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                                    :class="
+                                        issue.assignee_name
+                                            ? 'bg-primary/15 text-primary ring-1 ring-primary/30 hover:bg-primary/25'
+                                            : 'border border-dashed border-muted-foreground/40 text-muted-foreground hover:border-foreground hover:text-foreground'
+                                    "
+                                    :title="issue.assignee_name ? `Assigned to ${issue.assignee_name}` : 'Unassigned'"
+                                    :aria-label="
+                                        issue.assignee_name
+                                            ? `Assigned to ${issue.assignee_name}, change`
+                                            : `Assign ${issue.title}`
+                                    "
+                                >
+                                    {{ issue.assignee_name ? initials(issue.assignee_name) : '' }}
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" class="w-56">
+                                    <DropdownMenuLabel class="text-xs font-normal text-muted-foreground"
+                                        >Assign to</DropdownMenuLabel
+                                    >
+                                    <DropdownMenuItem
+                                        v-for="m in members ?? []"
+                                        :key="m.id"
+                                        class="flex items-center gap-2"
+                                        @select="assignOne(issue.id, m.id)"
+                                    >
+                                        <span
+                                            class="grid size-6 place-items-center rounded-full bg-secondary text-[10px] font-semibold"
+                                            >{{ initials(m.name) }}</span
+                                        >
+                                        <span class="flex-1 truncate">{{ m.name }}</span>
+                                        <span v-if="m.id === issue.assignee_id" class="text-xs text-primary">✓</span>
+                                    </DropdownMenuItem>
+                                    <template v-if="issue.assignee_id">
+                                        <DropdownMenuSeparator />
+                                        <DropdownMenuItem @select="assignOne(issue.id, null)"
+                                            >Unassign</DropdownMenuItem
+                                        >
+                                    </template>
+                                </DropdownMenuContent>
+                            </DropdownMenu>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
         <Card v-else title="No issues match">
             <p class="text-sm text-muted-foreground">Try another status, environment or period.</p>
         </Card>
 
-        <div class="flex items-center justify-between">
-            <label v-if="rows.length" class="flex items-center gap-2 text-sm">
-                <input
-                    type="checkbox"
-                    :checked="allSelected"
-                    class="size-4 rounded border-input accent-[var(--primary)]"
-                    @change="toggleAll"
-                />
-                Select all on this page
-            </label>
-            <span v-else />
-            <nav class="flex gap-2" aria-label="Pages">
-                <Button v-if="issues?.prev_page_url" variant="secondary" :href="issues.prev_page_url">Previous</Button>
-                <Button v-if="issues?.next_page_url" variant="secondary" :href="issues.next_page_url">Next</Button>
-            </nav>
-        </div>
+        <nav v-if="issues?.prev_page_url || issues?.next_page_url" class="flex justify-end gap-2" aria-label="Pages">
+            <Button v-if="issues?.prev_page_url" variant="secondary" :href="issues.prev_page_url">Previous</Button>
+            <Button v-if="issues?.next_page_url" variant="secondary" :href="issues.next_page_url">Next</Button>
+        </nav>
     </template>
 </template>

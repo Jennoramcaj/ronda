@@ -740,14 +740,17 @@ dati hanno colori propri (`--data-*`, `--op-*` in `resources/css/app.css`), ugua
 chiaro, scuro o come il sistema, scelto dal menu utente e salvato nel browser; uno script con il nonce
 CSP lo applica prima del primo disegno.
 
-Layout persistente: barra in alto con selettore dell'organizzazione, selettore del progetto e menu
-utente (con l'area admin per l'admin dell'istanza); sotto, le schede del contesto: del progetto (solo
-quelle con dati, condivise dal middleware come `currentProject`), dell'organizzazione, dell'account o
-dell'area admin. `/` porta all'ultima organizzazione e all'ultimo progetto visitati (in sessione) oppure
+Layout persistente: sidebar a sinistra (shadcn-vue), richiudibile alle sole icone (pulsante in alto o
+Cmd/Ctrl+B, stato in un cookie del browser) e a scomparsa sui telefoni. In cima il selettore del progetto
+e dell'organizzazione, in fondo il menu utente (con l'area admin per l'admin dell'istanza); in mezzo le
+sezioni del contesto: del progetto (solo quelle con dati, condivise dal middleware come
+`currentProject`, con il numero delle issue non risolte accanto a Issues), dell'organizzazione,
+dell'account o dell'area admin. Sopra la pagina, una barra con il percorso (progetto / sezione) e, a
+destra, environment e periodo delle viste che li hanno. `/` porta all'ultima organizzazione e all'ultimo progetto visitati (in sessione) oppure
 all'onboarding.
 
-Schede del progetto: Dashboard, Issues, Releases, Requests, Jobs, Commands, Scheduler, Queries, N+1,
-Outgoing HTTP, Cache, Logs, Users, più Alerts e Settings (con Usage). Pagine a tutta larghezza; ogni
+Sezioni del progetto: Dashboard e Issues; Activity (Requests, Jobs, Commands, Scheduler, Queries, N+1,
+Outgoing HTTP, Cache); Monitoring (Users, Logs, Releases); in fondo Alerts e Settings (con Usage). Pagine a tutta larghezza; ogni
 grafico sta in un pannello con etichetta, valore principale e legenda con i totali; il tooltip mostra il
 bucket (inizio – fine) e il valore di ogni serie. Environment e periodo (1h, 6h, 24h, 7d, 30d; default
 24h) sono condivisi tra le schede e stanno nella query string.
@@ -799,6 +802,10 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
   periodo su `last_seen` e ricerca su title e culprit (`ILIKE`, con `%`, `_` e `\` escapati).
   Ordinamento per `last_seen` (default), `first_seen` o `times_seen`, con paginazione keyset su
   `(colonna, id)`. Si aggiorna con un polling ogni 15 secondi, fermo quando la scheda non è visibile.
+  Una tabella: id, livello, titolo e culprit, andamento nelle 24 ore, eventi, utenti colpiti (gli id
+  distinti negli eventi conservati, issue unite comprese, caricati dopo la lista), prima e ultima volta,
+  assegnatario; le intestazioni di eventi e date cambiano l'ordinamento, e l'assegnatario si cambia dalla
+  riga. Stato (Open, Resolved, Ignored, All) e assegnatario (All, Unassigned, Mine) sono scelte rapide.
 - **Azioni:** risolvi, ignora, riapri e assegna, anche su più issue in una richiesta (al massimo 100),
   che tocca solo le issue del progetto dell'URL: un id di fuori non cambia niente. Le fa anche un member;
   l'assegnatario deve essere membro dell'organizzazione. Ogni azione scrive `issue_history`; risolvere

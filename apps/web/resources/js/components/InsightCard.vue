@@ -2,14 +2,16 @@
 import { CircleCheck } from '@lucide/vue';
 
 // A dashboard card: a tag, a sentence about the period, then its list, or a calm check when it's empty.
-defineProps<{ tag: string; title: string; empty?: boolean }>();
+defineProps<{ tag: string; title: string; empty?: boolean; tone?: 'error' }>();
 </script>
 
 <template>
     <section class="flex min-h-80 min-w-0 flex-col rounded-xl border bg-card p-5" :aria-label="tag">
-        <span class="self-start rounded bg-muted px-2 py-0.5 font-mono text-[11px] tracking-wider uppercase">{{
-            tag
-        }}</span>
+        <span
+            class="self-start rounded px-2 py-0.5 font-mono text-[11px] tracking-wider uppercase"
+            :class="tone === 'error' ? 'bg-data-error/15 text-data-error' : 'bg-muted'"
+            >{{ tag }}</span
+        >
         <h3 class="mt-3 text-xl leading-snug font-semibold">{{ title }}</h3>
         <div v-if="empty" class="flex flex-1 flex-col items-center justify-center gap-6 py-6">
             <span

@@ -214,6 +214,10 @@ go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chi
   payload o sue parti in altre props. Nuovi campi dell'evento si aggiungono lì, con un limite.
 - Le select sono sempre `SelectField` (la Select di shadcn-vue, `components/ui/select`), mai `<select>` nativa né
   NativeSelect.
+- Layout: sidebar di shadcn-vue (`components/ui/sidebar`, richiudibile a icone, stato nel cookie `sidebar_state`);
+  i filtri delle viste (`ViewFilters`) vanno con un `Teleport` in `#page-filters`, nella barra in alto. Un componente
+  shadcn-vue nuovo si aggiunge controllando `package.json` dopo la CLI: il registry della sidebar dichiara il
+  pacchetto npm `cn` (sbagliato: è `cn` di `@/lib/utils`), da non installare.
 - I grafici usano ECharts con import mirati (`resources/js/lib/echarts.ts`), caricati in modo asincrono;
   le dimensioni vanno su un contenitore, perché lo stile di `vue-echarts` vince sulle utility Tailwind.
 - I test che hanno bisogno di eventi li inseriscono dalle fixture vere con `storeEvent`

@@ -1,7 +1,36 @@
 <script setup lang="ts">
 import { Link, usePage } from '@inertiajs/vue3';
-import { Check, ChevronsUpDown, Database, LogOut, Monitor, Moon, Plus, Settings, ShieldCheck, Sun } from '@lucide/vue';
-import { computed } from 'vue';
+import {
+    Archive,
+    Bell,
+    BriefcaseBusiness,
+    Check,
+    ChevronsUpDown,
+    CircleAlert,
+    Clock,
+    Database,
+    FolderKanban,
+    Globe,
+    HardDrive,
+    KeyRound,
+    LayoutDashboard,
+    LogOut,
+    Monitor,
+    Moon,
+    Plus,
+    Repeat,
+    ScrollText,
+    Send,
+    Settings,
+    ShieldCheck,
+    Sun,
+    Tag,
+    Terminal,
+    UserRound,
+    Users,
+    Zap,
+} from '@lucide/vue';
+import { type Component, computed } from 'vue';
 
 import BrandMark from '@/components/BrandMark.vue';
 import StatusMessage from '@/components/StatusMessage.vue';
@@ -10,14 +39,32 @@ import { adminTabs } from '@/types/admin';
 import {
     DropdownMenu,
     DropdownMenuContent,
-    DropdownMenuGroup,
     DropdownMenuItem,
     DropdownMenuLabel,
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Separator } from '@/components/ui/separator';
+import {
+    Sidebar,
+    SidebarContent,
+    SidebarFooter,
+    SidebarGroup,
+    SidebarGroupContent,
+    SidebarGroupLabel,
+    SidebarHeader,
+    SidebarInset,
+    SidebarMenu,
+    SidebarMenuBadge,
+    SidebarMenuButton,
+    SidebarMenuItem,
+    SidebarProvider,
+    SidebarRail,
+    SidebarTrigger,
+} from '@/components/ui/sidebar';
 
-// Persistent: app.ts gives every signed-in page this layout, so it survives navigation.
+// Persistent: app.ts gives every signed-in page this layout, so it survives navigation. The sidebar
+// collapses to its icons (the trigger, or Cmd/Ctrl+B) and remembers it in a cookie; on phones it's a sheet.
 const page = usePage();
 const user = computed(() => page.props.auth.user);
 const org = computed(() => page.props.organization);
@@ -25,16 +72,15 @@ const organizations = computed(() => page.props.organizations ?? []);
 const projects = computed(() => page.props.projects ?? []);
 const current = computed(() => page.props.currentProject);
 const path = computed(() => page.url.split('?')[0]);
-const initials = computed(() =>
-    (user.value?.name ?? '?')
+const initials = (name: string | undefined) =>
+    (name ?? '?')
         .split(/\s+/)
         .map((w) => w[0])
         .join('')
         .slice(0, 2)
-        .toUpperCase(),
-);
+        .toUpperCase();
 
-// Environment and period travel with the project tabs, as the views share them.
+// Environment and period travel with the project's sections, as the views share them.
 const shared = computed(() => {
     const query = new URLSearchParams(page.url.split('?')[1] ?? '');
     const keep = new URLSearchParams();
@@ -46,247 +92,395 @@ const shared = computed(() => {
     return s ? `?${s}` : '';
 });
 
-interface Tab {
+interface Item {
     label: string;
     href: string;
+    icon: Component;
     active: boolean;
-    end?: boolean;
+    badge?: number;
+}
+interface Group {
+    label?: string;
+    items: Item[];
 }
 
-const tabs = computed<Tab[]>(() => {
+const nav = computed<{ groups: Group[]; end: Item[] }>(() => {
     const o = org.value;
-    if (o && current.value) {
-        const base = `/orgs/${o.slug}/projects/${current.value.slug}`;
-        const t = current.value.tabs;
-        const views: [string, string, boolean][] = [
-            ['Dashboard', '/dashboard', true],
-            ['Issues', '', true],
-            ['Releases', '/releases', t.releases],
-            ['Requests', '/requests', t.requests],
-            ['Jobs', '/jobs', t.jobs],
-            ['Commands', '/commands', t.commands],
-            ['Scheduler', '/scheduler', t.scheduler],
-            ['Queries', '/queries', t.queries],
-            ['N+1', '/n-plus-one', t.n_plus_one],
-            ['Outgoing HTTP', '/outgoing-http', t.outgoing_http],
-            ['Cache', '/cache', t.cache],
-            ['Logs', '/logs', t.logs],
-            ['Users', '/users', t.requests],
-        ];
+    const p = current.value;
+    if (o && p) {
+        const base = `/orgs/${o.slug}/projects/${p.slug}`;
+        const t = p.tabs;
         const at = (suffix: string) =>
             suffix === ''
                 ? path.value === base || path.value.startsWith(`${base}/issues`)
                 : path.value.startsWith(base + suffix);
-        return [
-            ...views
-                .filter(([, suffix, shown]) => shown || at(suffix))
-                .map(([label, suffix]) => ({ label, href: base + suffix + shared.value, active: at(suffix) })),
-            { label: 'Alerts', href: `${base}/alerts`, active: at('/alerts'), end: true },
-            { label: 'Settings', href: `${base}/settings`, active: at('/settings'), end: true },
-        ];
+        // A view without data stays out of the way, unless it's the one open.
+        const views = (list: [string, string, Component, boolean][]) =>
+            list
+                .filter(([, suffix, , shown]) => shown || at(suffix))
+                .map(([label, suffix, icon]) => ({
+                    label,
+                    icon,
+                    href: base + suffix + shared.value,
+                    active: at(suffix),
+                }));
+        return {
+            groups: [
+                {
+                    items: [
+                        ...views([['Dashboard', '/dashboard', LayoutDashboard, true]]),
+                        { ...views([['Issues', '', CircleAlert, true]])[0], badge: p.unresolved },
+                    ],
+                },
+                {
+                    label: 'Activity',
+                    items: views([
+                        ['Requests', '/requests', Globe, t.requests],
+                        ['Jobs', '/jobs', BriefcaseBusiness, t.jobs],
+                        ['Commands', '/commands', Terminal, t.commands],
+                        ['Scheduler', '/scheduler', Clock, t.scheduler],
+                        ['Queries', '/queries', Database, t.queries],
+                        ['N+1', '/n-plus-one', Repeat, t.n_plus_one],
+                        ['Outgoing HTTP', '/outgoing-http', Send, t.outgoing_http],
+                        ['Cache', '/cache', HardDrive, t.cache],
+                    ]),
+                },
+                {
+                    label: 'Monitoring',
+                    items: views([
+                        ['Users', '/users', Users, t.requests],
+                        ['Logs', '/logs', ScrollText, t.logs],
+                        ['Releases', '/releases', Tag, t.releases],
+                    ]),
+                },
+            ].filter((g) => g.items.length),
+            end: [
+                { label: 'Alerts', href: `${base}/alerts`, icon: Bell, active: at('/alerts') },
+                { label: 'Settings', href: `${base}/settings`, icon: Settings, active: at('/settings') },
+            ],
+        };
     }
     if (o) {
         const base = `/orgs/${o.slug}`;
-        return [
-            {
-                label: 'Projects',
-                href: `${base}/projects`,
-                active: path.value === base || path.value.startsWith(`${base}/projects`),
-            },
-            { label: 'Members', href: `${base}/members`, active: path.value.startsWith(`${base}/members`) },
-            { label: 'Alert channels', href: `${base}/alerts`, active: path.value.startsWith(`${base}/alerts`) },
-            { label: 'Settings', href: `${base}/settings`, active: path.value === `${base}/settings` },
-        ];
+        return {
+            groups: [
+                {
+                    label: o.name,
+                    items: [
+                        {
+                            label: 'Projects',
+                            href: `${base}/projects`,
+                            icon: FolderKanban,
+                            active: path.value === base || path.value.startsWith(`${base}/projects`),
+                        },
+                        {
+                            label: 'Members',
+                            href: `${base}/members`,
+                            icon: Users,
+                            active: path.value.startsWith(`${base}/members`),
+                        },
+                        {
+                            label: 'Alert channels',
+                            href: `${base}/alerts`,
+                            icon: Bell,
+                            active: path.value.startsWith(`${base}/alerts`),
+                        },
+                    ],
+                },
+            ],
+            end: [
+                {
+                    label: 'Settings',
+                    href: `${base}/settings`,
+                    icon: Settings,
+                    active: path.value === `${base}/settings`,
+                },
+            ],
+        };
     }
     if (path.value.startsWith('/admin')) {
-        return adminTabs.map((t) => ({ ...t, active: path.value.startsWith(t.href) }));
+        const icons: Component[] = [Archive, HardDrive, Users, KeyRound];
+        return {
+            groups: [
+                {
+                    label: 'Instance admin',
+                    items: adminTabs.map((t, i) => ({ ...t, icon: icons[i], active: path.value.startsWith(t.href) })),
+                },
+            ],
+            end: [],
+        };
     }
     if (path.value.startsWith('/settings')) {
-        return [
-            { label: 'Account', href: '/settings', active: path.value === '/settings' },
-            {
-                label: 'Two-factor authentication',
-                href: '/settings/two-factor',
-                active: path.value === '/settings/two-factor',
-            },
-            { label: 'API keys', href: '/settings/api-keys', active: path.value === '/settings/api-keys' },
-        ];
+        return {
+            groups: [
+                {
+                    label: 'Your account',
+                    items: [
+                        { label: 'Account', href: '/settings', icon: UserRound, active: path.value === '/settings' },
+                        {
+                            label: 'Two-factor authentication',
+                            href: '/settings/two-factor',
+                            icon: ShieldCheck,
+                            active: path.value === '/settings/two-factor',
+                        },
+                        {
+                            label: 'API keys',
+                            href: '/settings/api-keys',
+                            icon: KeyRound,
+                            active: path.value === '/settings/api-keys',
+                        },
+                    ],
+                },
+            ],
+            end: [],
+        };
     }
-    return [];
+    return { groups: [], end: [] };
 });
+
+const section = computed(() => [...nav.value.groups.flatMap((g) => g.items), ...nav.value.end].find((i) => i.active));
+
+const navButton =
+    'text-sidebar-foreground data-[active=true]:bg-primary/12 data-[active=true]:text-foreground data-[active=true]:ring-1 data-[active=true]:ring-primary/35 data-[active=true]:[&>svg]:text-primary';
 </script>
 
 <template>
-    <div class="flex min-h-screen flex-col">
-        <header class="sticky top-0 z-30 border-b bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/80">
-            <div class="mx-auto flex h-14 items-center gap-2 px-4 sm:px-6 lg:px-8">
-                <Link href="/" class="mr-2 flex items-center gap-2 font-semibold tracking-tight">
-                    <BrandMark />
-                    <span>{{ page.props.name }}</span>
-                </Link>
-
-                <template v-if="user && organizations.length">
-                    <span class="text-muted-foreground/50" aria-hidden="true">/</span>
-                    <DropdownMenu>
-                        <DropdownMenuTrigger
-                            class="flex max-w-56 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                            <span class="truncate">{{ org?.name ?? 'Organizations' }}</span>
-                            <ChevronsUpDown class="size-3.5 shrink-0 text-muted-foreground" />
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="start" class="w-64">
-                            <DropdownMenuLabel class="text-xs font-normal text-muted-foreground"
-                                >Organizations</DropdownMenuLabel
-                            >
-                            <DropdownMenuItem v-for="o in organizations" :key="o.id" as-child>
-                                <Link :href="`/orgs/${o.slug}`" class="flex w-full items-center gap-2">
-                                    <span class="flex-1 truncate">{{ o.name }}</span>
-                                    <span class="text-xs text-muted-foreground">{{ o.role }}</span>
-                                    <Check v-if="o.slug === org?.slug" class="size-4" />
-                                </Link>
-                            </DropdownMenuItem>
-                            <template v-if="user.isAdmin">
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem as-child>
+    <SidebarProvider>
+        <Sidebar collapsible="icon">
+            <SidebarHeader>
+                <SidebarMenu>
+                    <SidebarMenuItem>
+                        <DropdownMenu v-if="user && organizations.length">
+                            <DropdownMenuTrigger as-child>
+                                <SidebarMenuButton
+                                    size="lg"
+                                    class="data-[state=open]:bg-sidebar-accent"
+                                    :tooltip="current?.name ?? org?.name ?? 'Organizations'"
+                                >
+                                    <span
+                                        class="grid size-8 shrink-0 place-items-center rounded-md bg-primary text-sm font-semibold text-primary-foreground"
+                                        >{{ initials(current?.name ?? org?.name ?? page.props.name) }}</span
+                                    >
+                                    <span class="grid min-w-0 flex-1 leading-tight">
+                                        <span class="truncate font-semibold text-foreground">{{
+                                            current?.name ?? org?.name ?? 'Organizations'
+                                        }}</span>
+                                        <span class="truncate text-xs text-muted-foreground">{{
+                                            current ? org?.name : org ? 'Organization' : 'Choose one'
+                                        }}</span>
+                                    </span>
+                                    <ChevronsUpDown class="ml-auto size-4 text-muted-foreground" />
+                                </SidebarMenuButton>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="start" side="bottom" class="w-64">
+                                <template v-if="org">
+                                    <DropdownMenuLabel class="text-xs font-normal text-muted-foreground"
+                                        >Projects in {{ org.name }}</DropdownMenuLabel
+                                    >
+                                    <DropdownMenuItem v-for="p in projects" :key="p.id" as-child>
+                                        <Link
+                                            :href="`/orgs/${org.slug}/projects/${p.slug}`"
+                                            class="flex w-full items-center gap-2"
+                                        >
+                                            <span class="flex-1 truncate">{{ p.name }}</span>
+                                            <span class="text-xs text-muted-foreground">{{ p.platform }}</span>
+                                            <Check v-if="p.slug === current?.slug" class="size-4" />
+                                        </Link>
+                                    </DropdownMenuItem>
+                                    <p v-if="!projects.length" class="px-2 py-1.5 text-sm text-muted-foreground">
+                                        No projects yet
+                                    </p>
+                                    <DropdownMenuItem as-child>
+                                        <Link :href="`/orgs/${org.slug}/projects`" class="w-full">All projects</Link>
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem v-if="org.role !== 'member'" as-child>
+                                        <Link
+                                            :href="`/orgs/${org.slug}/projects/create`"
+                                            class="flex w-full items-center gap-2"
+                                            ><Plus class="size-4" /> New project</Link
+                                        >
+                                    </DropdownMenuItem>
+                                    <DropdownMenuSeparator />
+                                </template>
+                                <DropdownMenuLabel class="text-xs font-normal text-muted-foreground"
+                                    >Organizations</DropdownMenuLabel
+                                >
+                                <DropdownMenuItem v-for="o in organizations" :key="o.id" as-child>
+                                    <Link :href="`/orgs/${o.slug}`" class="flex w-full items-center gap-2">
+                                        <span class="flex-1 truncate">{{ o.name }}</span>
+                                        <span class="text-xs text-muted-foreground">{{ o.role }}</span>
+                                        <Check v-if="o.slug === org?.slug" class="size-4" />
+                                    </Link>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem v-if="user.isAdmin" as-child>
                                     <Link href="/organizations/create" class="flex w-full items-center gap-2"
                                         ><Plus class="size-4" /> New organization</Link
                                     >
                                 </DropdownMenuItem>
-                            </template>
-                        </DropdownMenuContent>
-                    </DropdownMenu>
-                </template>
+                            </DropdownMenuContent>
+                        </DropdownMenu>
+                        <SidebarMenuButton v-else size="lg" as-child>
+                            <Link href="/" class="font-semibold">
+                                <BrandMark />
+                                <span>{{ page.props.name }}</span>
+                            </Link>
+                        </SidebarMenuButton>
+                    </SidebarMenuItem>
+                </SidebarMenu>
+            </SidebarHeader>
 
-                <template v-if="org">
-                    <span class="text-muted-foreground/50" aria-hidden="true">/</span>
-                    <DropdownMenu>
-                        <DropdownMenuTrigger
-                            class="flex max-w-64 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                            :class="{ 'text-muted-foreground': !current }"
-                        >
-                            <span class="truncate">{{ current?.name ?? 'Select a project' }}</span>
-                            <ChevronsUpDown class="size-3.5 shrink-0 text-muted-foreground" />
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="start" class="w-64">
-                            <DropdownMenuLabel class="text-xs font-normal text-muted-foreground"
-                                >Projects in {{ org.name }}</DropdownMenuLabel
-                            >
-                            <DropdownMenuItem v-for="p in projects" :key="p.id" as-child>
-                                <Link
-                                    :href="`/orgs/${org.slug}/projects/${p.slug}`"
-                                    class="flex w-full items-center gap-2"
+            <SidebarContent>
+                <nav aria-label="Sections" class="contents">
+                    <SidebarGroup v-for="(group, i) in nav.groups" :key="group.label ?? i">
+                        <SidebarGroupLabel v-if="group.label">{{ group.label }}</SidebarGroupLabel>
+                        <SidebarGroupContent>
+                            <SidebarMenu>
+                                <SidebarMenuItem v-for="item in group.items" :key="item.href">
+                                    <SidebarMenuButton
+                                        as-child
+                                        :is-active="item.active"
+                                        :tooltip="item.label"
+                                        :class="navButton"
+                                    >
+                                        <Link :href="item.href" :aria-current="item.active ? 'page' : undefined">
+                                            <component :is="item.icon" />
+                                            <span>{{ item.label }}</span>
+                                        </Link>
+                                    </SidebarMenuButton>
+                                    <SidebarMenuBadge
+                                        v-if="item.badge"
+                                        class="rounded-md bg-data-error/15 font-mono text-data-error"
+                                        :aria-label="`${item.badge} unresolved`"
+                                        >{{ item.badge > 999 ? '999+' : item.badge }}</SidebarMenuBadge
+                                    >
+                                </SidebarMenuItem>
+                            </SidebarMenu>
+                        </SidebarGroupContent>
+                    </SidebarGroup>
+
+                    <SidebarGroup v-if="nav.end.length" class="mt-auto">
+                        <SidebarGroupContent>
+                            <SidebarMenu>
+                                <SidebarMenuItem v-for="item in nav.end" :key="item.href">
+                                    <SidebarMenuButton
+                                        as-child
+                                        :is-active="item.active"
+                                        :tooltip="item.label"
+                                        :class="navButton"
+                                    >
+                                        <Link :href="item.href" :aria-current="item.active ? 'page' : undefined">
+                                            <component :is="item.icon" />
+                                            <span>{{ item.label }}</span>
+                                        </Link>
+                                    </SidebarMenuButton>
+                                </SidebarMenuItem>
+                            </SidebarMenu>
+                        </SidebarGroupContent>
+                    </SidebarGroup>
+                </nav>
+            </SidebarContent>
+
+            <SidebarFooter v-if="user">
+                <SidebarMenu>
+                    <SidebarMenuItem>
+                        <DropdownMenu>
+                            <DropdownMenuTrigger as-child>
+                                <SidebarMenuButton
+                                    size="lg"
+                                    class="data-[state=open]:bg-sidebar-accent"
+                                    :aria-label="`Account of ${user.name}`"
                                 >
-                                    <span class="flex-1 truncate">{{ p.name }}</span>
-                                    <span class="text-xs text-muted-foreground">{{ p.platform }}</span>
-                                    <Check v-if="p.slug === current?.slug" class="size-4" />
-                                </Link>
-                            </DropdownMenuItem>
-                            <p v-if="!projects.length" class="px-2 py-1.5 text-sm text-muted-foreground">
-                                No projects yet
-                            </p>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuGroup>
+                                    <span
+                                        class="grid size-8 shrink-0 place-items-center rounded-md border bg-sidebar-accent text-xs font-semibold text-foreground"
+                                        >{{ initials(user.name) }}</span
+                                    >
+                                    <span class="grid min-w-0 flex-1 leading-tight">
+                                        <span class="truncate font-medium text-foreground">{{ user.name }}</span>
+                                        <span class="truncate text-xs text-muted-foreground">{{ user.email }}</span>
+                                    </span>
+                                    <ChevronsUpDown class="ml-auto size-4 text-muted-foreground" />
+                                </SidebarMenuButton>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" side="right" class="w-60">
+                                <DropdownMenuLabel class="flex flex-col">
+                                    <span class="truncate">{{ user.name }}</span>
+                                    <span class="truncate text-xs font-normal text-muted-foreground">{{
+                                        user.email
+                                    }}</span>
+                                </DropdownMenuLabel>
+                                <DropdownMenuSeparator />
                                 <DropdownMenuItem as-child>
-                                    <Link :href="`/orgs/${org.slug}/projects`" class="w-full">All projects</Link>
-                                </DropdownMenuItem>
-                                <DropdownMenuItem v-if="org.role !== 'member'" as-child>
-                                    <Link
-                                        :href="`/orgs/${org.slug}/projects/create`"
-                                        class="flex w-full items-center gap-2"
-                                        ><Plus class="size-4" /> New project</Link
+                                    <Link href="/settings" class="flex w-full items-center gap-2"
+                                        ><Settings class="size-4" /> Account settings</Link
                                     >
                                 </DropdownMenuItem>
-                            </DropdownMenuGroup>
-                        </DropdownMenuContent>
-                    </DropdownMenu>
-                </template>
+                                <DropdownMenuItem as-child>
+                                    <Link href="/settings/two-factor" class="flex w-full items-center gap-2"
+                                        ><ShieldCheck class="size-4" /> Two-factor authentication</Link
+                                    >
+                                </DropdownMenuItem>
+                                <DropdownMenuItem v-if="user.isAdmin" as-child>
+                                    <Link href="/admin" class="flex w-full items-center gap-2"
+                                        ><Zap class="size-4" /> Instance admin</Link
+                                    >
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuLabel class="text-xs font-normal text-muted-foreground"
+                                    >Theme</DropdownMenuLabel
+                                >
+                                <DropdownMenuItem
+                                    v-for="t in [
+                                        { value: 'light', label: 'Light', icon: Sun },
+                                        { value: 'dark', label: 'Dark', icon: Moon },
+                                        { value: 'system', label: 'Same as the system', icon: Monitor },
+                                    ] as const"
+                                    :key="t.value"
+                                    class="flex items-center gap-2"
+                                    @select="setTheme(t.value)"
+                                >
+                                    <component :is="t.icon" class="size-4" /> <span class="flex-1">{{ t.label }}</span>
+                                    <Check v-if="themeChoice === t.value" class="size-4" />
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem as-child>
+                                    <Link
+                                        href="/logout"
+                                        method="post"
+                                        as="button"
+                                        class="flex w-full items-center gap-2"
+                                        ><LogOut class="size-4" /> Log out</Link
+                                    >
+                                </DropdownMenuItem>
+                            </DropdownMenuContent>
+                        </DropdownMenu>
+                    </SidebarMenuItem>
+                </SidebarMenu>
+            </SidebarFooter>
+            <SidebarRail />
+        </Sidebar>
 
-                <div class="flex-1" />
-
-                <DropdownMenu v-if="user">
-                    <DropdownMenuTrigger
-                        class="flex items-center gap-2 rounded-full p-0.5 pr-2 text-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        :aria-label="`Account of ${user.name}`"
-                    >
-                        <span class="grid size-7 place-items-center rounded-full bg-secondary text-xs font-semibold">{{
-                            initials
-                        }}</span>
-                        <span class="hidden max-w-40 truncate sm:inline">{{ user.name }}</span>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" class="w-60">
-                        <DropdownMenuLabel class="flex flex-col">
-                            <span class="truncate">{{ user.name }}</span>
-                            <span class="truncate text-xs font-normal text-muted-foreground">{{ user.email }}</span>
-                        </DropdownMenuLabel>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem as-child>
-                            <Link href="/settings" class="flex w-full items-center gap-2"
-                                ><Settings class="size-4" /> Account settings</Link
-                            >
-                        </DropdownMenuItem>
-                        <DropdownMenuItem as-child>
-                            <Link href="/settings/two-factor" class="flex w-full items-center gap-2"
-                                ><ShieldCheck class="size-4" /> Two-factor authentication</Link
-                            >
-                        </DropdownMenuItem>
-                        <DropdownMenuItem v-if="user.isAdmin" as-child>
-                            <Link href="/admin" class="flex w-full items-center gap-2"
-                                ><Database class="size-4" /> Instance admin</Link
-                            >
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuLabel class="text-xs font-normal text-muted-foreground">Theme</DropdownMenuLabel>
-                        <DropdownMenuItem
-                            v-for="t in [
-                                { value: 'light', label: 'Light', icon: Sun },
-                                { value: 'dark', label: 'Dark', icon: Moon },
-                                { value: 'system', label: 'Same as the system', icon: Monitor },
-                            ] as const"
-                            :key="t.value"
-                            class="flex items-center gap-2"
-                            @select="setTheme(t.value)"
-                        >
-                            <component :is="t.icon" class="size-4" /> <span class="flex-1">{{ t.label }}</span>
-                            <Check v-if="themeChoice === t.value" class="size-4" />
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem as-child>
-                            <Link href="/logout" method="post" as="button" class="flex w-full items-center gap-2"
-                                ><LogOut class="size-4" /> Log out</Link
-                            >
-                        </DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
-            </div>
-
-            <nav
-                v-if="tabs.length"
-                aria-label="Sections"
-                class="mx-auto flex gap-1 overflow-x-auto overflow-y-hidden px-4 [scrollbar-width:none] sm:px-6 lg:px-8"
+        <SidebarInset class="min-w-0">
+            <header
+                class="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b bg-background/90 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/75"
             >
-                <template v-for="(tab, i) in tabs" :key="tab.href">
-                    <div v-if="tab.end && !tabs[i - 1]?.end" class="flex-1" />
-                    <Link
-                        :href="tab.href"
-                        class="relative px-3 pt-1.5 pb-2.5 text-sm whitespace-nowrap transition-colors after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full"
-                        :class="
-                            tab.active
-                                ? 'font-medium text-foreground after:bg-primary'
-                                : 'text-muted-foreground hover:text-foreground after:bg-transparent'
-                        "
-                        :aria-current="tab.active ? 'page' : undefined"
-                        >{{ tab.label }}</Link
-                    >
-                </template>
-            </nav>
-        </header>
+                <SidebarTrigger class="-ml-1 text-muted-foreground" />
+                <Separator orientation="vertical" class="mx-1 data-[orientation=vertical]:h-4" />
+                <p class="flex min-w-0 items-center gap-1.5 text-sm">
+                    <span v-if="current" class="truncate text-muted-foreground">{{ current.name }}</span>
+                    <span v-if="current && section" class="text-muted-foreground/50" aria-hidden="true">/</span>
+                    <span class="truncate font-medium">{{ section?.label ?? page.props.name }}</span>
+                </p>
+                <!-- A page's filters (ViewFilters) teleport here, at the top right, as the views share them. -->
+                <div id="page-filters" class="ml-auto flex min-w-0 items-center gap-2" />
+            </header>
 
-        <main class="mx-auto flex w-full min-w-0 flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
-            <StatusMessage />
-            <slot />
-        </main>
-        <footer class="mx-auto w-full px-4 pb-6 text-xs text-muted-foreground sm:px-6 lg:px-8">
-            {{ $page.props.name }} {{ $page.props.version }}
-        </footer>
-    </div>
+            <main class="flex w-full min-w-0 flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
+                <StatusMessage />
+                <slot />
+            </main>
+            <footer class="w-full px-4 pb-6 text-xs text-muted-foreground sm:px-6 lg:px-8">
+                {{ $page.props.name }} {{ $page.props.version }}
+            </footer>
+        </SidebarInset>
+    </SidebarProvider>
 </template>

@@ -7,7 +7,6 @@ import Badge from '@/components/Badge.vue';
 import ChartPanel from '@/components/ChartPanel.vue';
 import InsightCard from '@/components/InsightCard.vue';
 import MethodTag from '@/components/MethodTag.vue';
-import PageHeader from '@/components/PageHeader.vue';
 import PanelGroup from '@/components/PanelGroup.vue';
 import RequestCharts from '@/components/RequestCharts.vue';
 import ViewFilters from '@/components/ViewFilters.vue';
@@ -66,18 +65,18 @@ const guests = computed(() => props.user_activity.reduce((s, p) => s + p.guests,
 
 <template>
     <Head :title="`Dashboard · ${project.name}`" />
-    <PageHeader title="Dashboard">
-        <ViewFilters :environment="filters.environment" :period="filters.period" :environments="environments" />
-    </PageHeader>
+    <h1 class="sr-only">Dashboard</h1>
+    <ViewFilters :environment="filters.environment" :period="filters.period" :environments="environments" />
 
     <PanelGroup title="Activity" :icon="Activity" :href="link('/requests')" link-label="Requests">
         <RequestCharts :series="series" :stats="overview" :step="range.step" />
     </PanelGroup>
 
     <PanelGroup title="Application" :icon="AppWindow">
-        <div class="grid gap-2 lg:grid-cols-3">
+        <div class="grid gap-4 lg:grid-cols-3">
             <InsightCard
                 tag="Exceptions"
+                tone="error"
                 :title="
                     issues.length ? `Most frequent exceptions in ${period}.` : `No exceptions reported in ${period}.`
                 "
@@ -118,7 +117,7 @@ const guests = computed(() => props.user_activity.reduce((s, p) => s + p.guests,
             </InsightCard>
 
             <InsightCard v-if="!jobs.attempts" tag="Jobs" :title="`No queued jobs in ${period}.`" empty />
-            <div v-else class="flex min-w-0 flex-col gap-2">
+            <div v-else class="flex min-w-0 flex-col gap-4">
                 <ChartPanel
                     label="Jobs"
                     :value="count(jobs.jobs)"
@@ -174,9 +173,10 @@ const guests = computed(() => props.user_activity.reduce((s, p) => s + p.guests,
     </PanelGroup>
 
     <PanelGroup title="Users" :icon="UserRound" :href="link('/users')">
-        <div class="grid gap-2 lg:grid-cols-3">
+        <div class="grid gap-4 lg:grid-cols-3">
             <InsightCard
                 tag="Exceptions"
+                tone="error"
                 :title="
                     impacted_users.length
                         ? `Users impacted by exceptions in ${period}.`
@@ -220,7 +220,7 @@ const guests = computed(() => props.user_activity.reduce((s, p) => s + p.guests,
                 </p>
             </InsightCard>
 
-            <div class="flex min-w-0 flex-col gap-2">
+            <div class="flex min-w-0 flex-col gap-4">
                 <ChartPanel
                     label="Authenticated users"
                     :value="count(users)"

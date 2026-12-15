@@ -8,12 +8,10 @@ defineProps<{ title: string; icon: Component; href?: string; linkLabel?: string 
 </script>
 
 <template>
-    <section class="rounded-2xl border bg-muted/20 p-2" :aria-label="title">
-        <header class="flex items-center justify-between gap-4 px-2 pt-1 pb-3">
-            <h2 class="flex items-center gap-2.5 text-base font-semibold">
-                <span class="flex size-7 items-center justify-center rounded-md border bg-card">
-                    <component :is="icon" class="size-4 text-muted-foreground" />
-                </span>
+    <section :aria-label="title">
+        <header class="flex items-center justify-between gap-4 pb-3">
+            <h2 class="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
+                <component :is="icon" class="size-5 text-muted-foreground" />
                 {{ title }}
             </h2>
             <Link
