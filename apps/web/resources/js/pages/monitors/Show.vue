@@ -24,7 +24,7 @@ const props = defineProps<{
 const org = usePage().props.organization!;
 const base = `/orgs/${org.slug}/projects/${props.project.slug}/scheduler`;
 const traceUrl = (r: MonitorRun) =>
-    `/orgs/${org.slug}/traces/${r.trace_id}?ts=${Math.floor(new Date(r.start).getTime() / 1000)}`;
+    `/orgs/${org.slug}/projects/${props.project.slug}/traces/${r.trace_id}?ts=${Math.floor(new Date(r.start).getTime() / 1000)}`;
 const runTones = { ok: 'green', error: 'red', timeout: 'red', missed: 'amber', running: 'indigo' } as const;
 
 const tiles = computed(() => [

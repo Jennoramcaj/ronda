@@ -40,8 +40,10 @@ const time = (ts: string) =>
         fractionalSecondDigits: 3,
     } as Intl.DateTimeFormatOptions);
 
+// Inside a project, its trace page keeps the project's navigation.
+const project = usePage().props.currentProject;
 const traceUrl = (l: LogRow, span = false) =>
-    `/orgs/${org.slug}/traces/${l.trace_id}?ts=${Math.floor(new Date(l.ts).getTime() / 1000)}${span && l.span_id ? `&span=${l.span_id}` : ''}`;
+    `/orgs/${org.slug}${project ? `/projects/${project.slug}` : ''}/traces/${l.trace_id}?ts=${Math.floor(new Date(l.ts).getTime() / 1000)}${span && l.span_id ? `&span=${l.span_id}` : ''}`;
 
 const fields = computed(() => {
     const l = selected.value;

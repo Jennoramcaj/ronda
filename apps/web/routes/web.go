@@ -143,6 +143,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		org.Post("/projects", projects.Store)
 		org.Get("/projects/{project}", projects.Show).Name("projects.show")
 		org.Get("/projects/{project}/settings", projects.Edit).Name("projects.edit")
+		org.Get("/projects/{project}/traces/{trace}", traces.ShowInProject).Name("projects.traces.show")
 		org.Get("/projects/{project}/settings/usage", usage.Index).Name("usage.index")
 		org.Put("/projects/{project}", projects.Update)
 		org.Delete("/projects/{project}", projects.Destroy).Middleware(middleware.RequirePassword{})

@@ -12,6 +12,6 @@ export function usePerformance(props: { project: { slug: string }; filters: Perf
         link: (path: string, extra: Record<string, string> = {}) =>
             withFilters(base.value + path, props.filters, extra),
         trace: (id: string, ts: string) =>
-            `/orgs/${page.props.organization!.slug}/traces/${id.replaceAll('-', '')}?ts=${Math.floor(new Date(ts).getTime() / 1000)}`,
+            `${base.value}/traces/${id.replaceAll('-', '')}?ts=${Math.floor(new Date(ts).getTime() / 1000)}`,
     };
 }

@@ -30,7 +30,7 @@ import {
     Users,
     Zap,
 } from '@lucide/vue';
-import { type Component, computed, watch } from 'vue';
+import { type Component, computed, ref, watch } from 'vue';
 
 import BrandMark from '@/components/BrandMark.vue';
 import StatusMessage from '@/components/StatusMessage.vue';
@@ -90,6 +90,8 @@ watch(
 );
 const shared = computed(() => keptFilters());
 
+const lastSection = ref('');
+
 interface Item {
     label: string;
     href: string;
@@ -111,13 +113,15 @@ const nav = computed<{ groups: Group[]; end: Item[] }>(() => {
             suffix === ''
                 ? path.value === base || path.value.startsWith(`${base}/issues`)
                 : path.value.startsWith(base + suffix);
+        // A trace opened from a section is that section's detail: the section stays lit.
+        const onTrace = path.value.startsWith(`${base}/traces/`);
         // Every view, with or without data: an empty one says so on its page.
         const views = (list: [string, string, Component][]) =>
             list.map(([label, suffix, icon]) => ({
                 label,
                 icon,
                 href: base + suffix + shared.value,
-                active: at(suffix),
+                active: at(suffix) || (onTrace && lastSection.value === label),
             }));
         return {
             groups: [
@@ -234,6 +238,13 @@ const nav = computed<{ groups: Group[]; end: Item[] }>(() => {
 });
 
 const section = computed(() => [...nav.value.groups.flatMap((g) => g.items), ...nav.value.end].find((i) => i.active));
+watch(
+    section,
+    (s) => {
+        if (s) lastSection.value = s.label;
+    },
+    { immediate: true },
+);
 
 const navButton =
     'text-sidebar-foreground data-[active=true]:bg-primary/12 data-[active=true]:text-foreground data-[active=true]:ring-1 data-[active=true]:ring-primary/35 data-[active=true]:[&>svg]:text-primary';
@@ -463,7 +474,13 @@ const navButton =
                 <p class="flex min-w-0 items-center gap-1.5 text-sm">
                     <span v-if="current" class="truncate text-muted-foreground">{{ current.name }}</span>
                     <span v-if="current && section" class="text-muted-foreground/50" aria-hidden="true">/</span>
-                    <span class="truncate font-medium">{{ section?.label ?? page.props.name }}</span>
+                    <span v-if="section || !current" class="truncate font-medium">{{
+                        section?.label ?? page.props.name
+                    }}</span>
+                    <template v-if="current && path.includes('/traces/')">
+                        <span class="text-muted-foreground/50" aria-hidden="true">/</span>
+                        <span class="truncate font-medium">Trace</span>
+                    </template>
                 </p>
                 <!-- A page's filters (ViewFilters) teleport here, at the top right, as the views share them. -->
                 <div id="page-filters" class="ml-auto flex min-w-0 items-center gap-2" />

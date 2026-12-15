@@ -100,10 +100,11 @@ func TestTraceLinksFromEventsAndRoutes(t *testing.T) {
 	}
 	joinTrace(t, client, tx, traceID)
 	link := as.Get(issue).AssertOK().Prop[string]("traceUrl")
-	if want := fmt.Sprintf("/orgs/acme/traces/%s?ts=", traceID); len(link) < len(want) || link[:len(want)] != want {
+	// Inside the issue's project, so the page keeps the project's navigation.
+	if want := fmt.Sprintf("/orgs/acme/projects/shop/traces/%s?ts=", traceID); len(link) < len(want) || link[:len(want)] != want {
 		t.Errorf("traceUrl %q, want %s<ts>", link, want)
 	}
-	trace := as.Get(link).AssertOK().Prop[telemetry.TraceView]("trace")
+	trace := as.Get(link).AssertOK().AssertProp("currentProject.slug", "shop").Prop[telemetry.TraceView]("trace")
 	if trace.Errors != 1 {
 		t.Errorf("the trace of the event shows %d errors, want 1", trace.Errors)
 	}

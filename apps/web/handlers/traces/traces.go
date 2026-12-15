@@ -14,6 +14,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/handlers/issues"
+	"app/handlers/projects"
 	"app/middleware"
 	"app/telemetry"
 )
@@ -23,12 +24,27 @@ import (
 // with no transaction in the organization is 404, wherever else it exists.
 func Show(r *web.Request) *web.Response {
 	org, _ := middleware.CurrentOrganization(r)
+	return show(r, org.ID)
+}
+
+// ShowInProject is the same trace opened from a project's views, so the page
+// keeps the project's navigation; it still shows the organization's other
+// projects in the trace. A project outside the organization is 404.
+func ShowInProject(r *web.Request) *web.Response {
+	org, _ := middleware.CurrentOrganization(r)
+	if _, err := projects.Find(r, org); err != nil {
+		return web.Fail(err)
+	}
+	return show(r, org.ID)
+}
+
+func show(r *web.Request, orgID int64) *web.Response {
 	id := strings.ReplaceAll(issues.EventID(r.PathValue("trace")), "-", "")
 	if id == "" {
 		return web.Abort(http.StatusNotFound)
 	}
 	from, to := telemetry.TraceWindow(Hint(r.URL.Query().Get("ts")), date.Now(r))
-	data, err := telemetry.LoadTrace(r, org.ID, id, from, to)
+	data, err := telemetry.LoadTrace(r, orgID, id, from, to)
 	if db.IsNotFound(err) {
 		return web.Abort(http.StatusNotFound)
 	}
@@ -39,7 +55,7 @@ func Show(r *web.Request) *web.Response {
 	// The trace's logs, from a minute before it to five after its end: logs
 	// written while the response was flushed, or by work it queued.
 	end := view.Start.Add(time.Duration(view.DurationMS * float64(time.Millisecond)))
-	logs, err := telemetry.TraceLogs(r, org.ID, id, view.Start.Add(-time.Minute), end.Add(5*time.Minute), telemetry.TraceLogLimit)
+	logs, err := telemetry.TraceLogs(r, orgID, id, view.Start.Add(-time.Minute), end.Add(5*time.Minute), telemetry.TraceLogLimit)
 	if err != nil {
 		return web.Fail(err)
 	}

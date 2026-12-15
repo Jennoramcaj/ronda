@@ -92,7 +92,7 @@ func Render(r *web.Request, eventID string) *web.Response {
 				return web.Fail(err)
 			}
 			if found {
-				props["traceUrl"] = fmt.Sprintf("/orgs/%s/traces/%s?ts=%d", org.Slug, event.TraceID, event.TS.Unix())
+				props["traceUrl"] = fmt.Sprintf("/orgs/%s/projects/%s/traces/%s?ts=%d", org.Slug, project.Slug, event.TraceID, event.TS.Unix())
 			}
 			from, to := telemetry.TraceWindow(&event.TS, event.TS)
 			logs, err := telemetry.TraceLogs(r, org.ID, event.TraceID, from, to, eventLogLimit)
