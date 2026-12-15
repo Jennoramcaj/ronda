@@ -13,6 +13,7 @@ import ViewFilters from '@/components/ViewFilters.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
 import SpanGroupTable from '@/components/SpanGroupTable.vue';
 import RequestCharts from '@/components/RequestCharts.vue';
+import RouteRequests from '@/components/RouteRequests.vue';
 import StatTiles from '@/components/StatTiles.vue';
 import { usePerformance } from '@/composables/usePerformance';
 import { levelTones } from '@/types/issues';
@@ -22,6 +23,9 @@ import {
     percent,
     type PerformanceFilters,
     type Range,
+    type RequestCounts,
+    type RequestFilter,
+    type RequestRow,
     type Route,
     type RouteIssue,
     type RouteSpans,
@@ -45,6 +49,11 @@ const props = defineProps<{
     spans: RouteSpans;
     transactions: SlowTransaction[];
     users: UserRow[];
+    /** The requests of a route; a command has its latest runs (transactions). */
+    requests?: RequestRow[];
+    requestCounts?: RequestCounts;
+    requestFilter?: RequestFilter;
+    morePages?: boolean;
 }>();
 
 const { base, link, trace } = usePerformance(props);
@@ -92,6 +101,17 @@ const tiles = computed(() => [
         <StatTiles :items="tiles" />
         <RequestCharts :series="series" :stats="stats" :step="range.step" :commands="commands" />
 
+        <RouteRequests
+            v-if="requests && requestCounts && requestFilter"
+            :requests="requests"
+            :counts="requestCounts"
+            :filter="requestFilter"
+            :more="!!morePages"
+            :stats="stats"
+            :query="filters.query"
+            :trace="trace"
+        />
+
         <section v-if="spans.queries.length" class="flex flex-col gap-2">
             <h2 class="text-base font-semibold">Queries</h2>
             <SpanGroupTable
@@ -129,8 +149,8 @@ const tiles = computed(() => [
             </DataTable>
         </section>
 
-        <section class="flex flex-col gap-2">
-            <h2 class="text-base font-semibold">{{ commands ? 'Latest runs' : 'Slowest requests' }}</h2>
+        <section v-if="commands" class="flex flex-col gap-2">
+            <h2 class="text-base font-semibold">Latest runs</h2>
             <DataTable :columns="['When', 'Duration', 'Status', 'Environment', 'Trace']">
                 <tr v-for="s in transactions" :key="s.trace_id + s.ts">
                     <td class="px-4 py-2 text-xs whitespace-nowrap"><RelativeTime :at="s.ts" /></td>

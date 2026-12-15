@@ -874,7 +874,12 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
 
 - **Requests:** transaction con `op = http.server`, una route è metodo + nome; le richieste si dividono
   in 1/2/3xx, 4xx, 5xx, e la durata mostra p50 – p99 (gli aggregati non hanno minimo e massimo), media e
-  p95. Il dettaglio di una route ha le transaction più lente e le issue dei suoi eventi.
+  p95. Il dettaglio di una route elenca le sue richieste nel periodo (dalle righe di `transactions`,
+  quindi con il campionamento una parte), le più recenti per prime, 50 a pagina fino a 50 pagine:
+  `telemetry.RequestRow`, una riga fissa e troncata, mai il payload (quando, metodo, URL della richiesta,
+  stato, durata, utente). Filtri da whitelist: durata almeno la media, p50, p95 o p99 della route
+  (`slower`), classe di stato 1/2/3xx, 4xx, 5xx (`status`, con i conteggi delle tre sotto gli altri
+  filtri), testo nell'URL (`query`). Poi le issue dei suoi eventi. Un comando ha le sue ultime esecuzioni.
 - **Queries:** gruppi con `op` che comincia per `db` (non `db.transaction`), i più chiamati per primi.
   Filtro per connessione (`connection` nella query string, in alto accanto all'environment, o dalla
   colonna della tabella) su lista, totali e grafici. Tipo (read, write, schema, transazione, altro) e
@@ -903,6 +908,10 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
   il server dall'organizzazione della route, mai dall'input; quello che sta in progetti di altre
   organizzazioni non compare, nemmeno nei conteggi. Un `trace_id` senza righe nell'organizzazione è
   `404`.
+- **Richiesta:** se la trace ha una transaction `http.server`, la pagina si apre su di lei: URL, stato,
+  data, durata, environment, release e server (`server_name`), l'utente, gli eventi che ha fatto (query,
+  richieste in uscita, cache, job in coda, mail, view: numero e durata, dagli span del suo progetto) e
+  gli header, così come l'SDK li manda e lo scrubbing li lascia. Tutto da `TransactionView`, solo testo.
 - **Indicazione temporale:** i link alle trace portano `?ts=<unix>`, e la ricerca guarda `ts ± 1 h`;
   senza `ts`, gli ultimi 7 giorni. Tutte le ricerche sono limitate nel tempo, così toccano pochi chunk.
 - **Waterfall costruito nel backend**, Vue disegna soltanto:

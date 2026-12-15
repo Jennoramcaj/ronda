@@ -490,6 +490,7 @@ type TransactionView struct {
 	DurationMS  float64   `json:"duration_ms"`
 	Environment string    `json:"environment"`
 	Release     string    `json:"release"`
+	Server      string    `json:"server"` // the host that served it (server_name)
 	PayloadDetails
 }
 
@@ -505,6 +506,7 @@ func NewTransactionView(t traceTx) TransactionView {
 		return v
 	}
 	v.PayloadDetails = payloadDetails(m)
+	v.Server = cut(text(m["server_name"]), 200)
 	// A span v2 segment has typed attributes instead of contexts.
 	if len(v.Contexts) == 0 {
 		if attrs := pairs(m["attributes"]); len(attrs) > 0 {

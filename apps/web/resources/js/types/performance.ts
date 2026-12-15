@@ -233,6 +233,32 @@ export interface TransactionView extends PayloadDetails {
     duration_ms: number;
     environment: string;
     release: string;
+    /** The host that served it (server_name). */
+    server: string;
+}
+
+/** One request of a route (telemetry.RequestRow). */
+export interface RequestRow {
+    ts: string;
+    trace_id: string;
+    method: string;
+    url: string;
+    http_status: number | null;
+    duration_ms: number;
+    environment: string;
+    user: string;
+}
+
+export interface RequestCounts {
+    ok: number;
+    '4xx': number;
+    '5xx': number;
+}
+
+export interface RequestFilter {
+    slower: '' | 'avg' | 'p50' | 'p95' | 'p99';
+    status: '' | 'ok' | '4xx' | '5xx';
+    page: number;
 }
 
 export interface TraceView {

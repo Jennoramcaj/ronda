@@ -146,6 +146,111 @@ func RouteTransactions(ctx context.Context, k Kind, projectID int64, environment
 		order by `+k.order+` limit 20`, append(args, route.Method, route.Name)...)
 }
 
+// RequestRow is one request of a route: a fixed, truncated row, never the
+// payload. User is the user's username, email, id or address, the first there is.
+type RequestRow struct {
+	TS          time.Time `json:"ts"`
+	TraceID     string    `json:"trace_id"`
+	Method      string    `json:"method"`
+	URL         string    `json:"url"`
+	HTTPStatus  *int64    `json:"http_status"`
+	DurationMS  float64   `json:"duration_ms"`
+	Environment string    `json:"environment"`
+	User        string    `json:"user"`
+}
+
+// RequestFilter narrows the requests of a route: Slower than one of its
+// measures (avg, p50, p95, p99), a Status class (ok is 1xx to 3xx, 4xx, 5xx),
+// a text in the URL, and the Page, 50 requests each.
+type RequestFilter struct {
+	Slower string `json:"slower"`
+	Status string `json:"status"`
+	Page   int    `json:"page"`
+}
+
+// RequestPageSize is how many requests a page of a route lists; MaxRequestPages how many pages.
+const (
+	RequestPageSize = 50
+	MaxRequestPages = 50
+)
+
+// Normalize drops what is outside the whitelists; the page starts at 1.
+func (f RequestFilter) Normalize() RequestFilter {
+	if !slices.Contains([]string{"avg", "p50", "p95", "p99"}, f.Slower) {
+		f.Slower = ""
+	}
+	if _, ok := statusClasses[f.Status]; !ok {
+		f.Status = ""
+	}
+	f.Page = min(max(f.Page, 1), MaxRequestPages)
+	return f
+}
+
+var statusClasses = map[string]string{
+	"ok":  `(http_status is null or http_status < 400)`,
+	"4xx": `http_status between 400 and 499`,
+	"5xx": `http_status >= 500`,
+}
+
+// Threshold is the duration Slower asks for, from the route's stats; nil for none.
+func (f RequestFilter) Threshold(s Stats) *float64 {
+	return map[string]*float64{"avg": s.Avg, "p50": s.P50, "p95": s.P95, "p99": s.P99}[f.Slower]
+}
+
+// RequestCounts are the requests of each status class with the other filters.
+type RequestCounts struct {
+	OK        int64 `json:"ok" db:"ok"`
+	ClientErr int64 `json:"4xx" db:"client"`
+	ServerErr int64 `json:"5xx" db:"server"`
+}
+
+// RouteRequests lists a route's requests in the range, newest first, the
+// page of the filter, and counts them by status class; more says whether
+// there is a next page. They are the stored rows: with sampling, a part.
+func RouteRequests(ctx context.Context, projectID int64, environment, user, query string, r Range, route Route, f RequestFilter, threshold *float64) (rows []RequestRow, counts RequestCounts, more bool, err error) {
+	filter, args := r.raw().within("ts", projectID, environment)
+	filter += ` and ` + Requests.where + ` and coalesce(http_method, '') = ? and name = ?`
+	args = append(args, route.Method, route.Name)
+	if user != "" {
+		filter += ` and "user"->>'id' = ?`
+		args = append(args, user)
+	}
+	if threshold != nil {
+		filter += ` and duration_ms >= ?`
+		args = append(args, *threshold)
+	}
+	if query != "" {
+		filter += ` and payload->'request'->>'url' ilike ?`
+		args = append(args, "%"+escapeLike(query)+"%")
+	}
+	counts, err = db.SelectOne[RequestCounts](ctx, `
+		select count(*) filter (where `+statusClasses["ok"]+`) as ok,
+			count(*) filter (where `+statusClasses["4xx"]+`) as client,
+			count(*) filter (where `+statusClasses["5xx"]+`) as server
+		from transactions where`+filter, args...)
+	if err != nil {
+		return nil, counts, false, err
+	}
+	if c, ok := statusClasses[f.Status]; ok {
+		filter += ` and ` + c
+	}
+	rows, err = db.Select[RequestRow](ctx, `
+		select ts, trace_id::text as trace_id, coalesce(http_method, '') as method,
+			left(coalesce(payload->'request'->>'url', ''), 500) as url, http_status, duration_ms,
+			coalesce(environment, '') as environment,
+			left(coalesce("user"->>'username', "user"->>'email', "user"->>'id', "user"->>'ip_address', ''), 120) as "user"
+		from transactions where`+filter+`
+		order by ts desc, segment_id desc limit ? offset ?`,
+		append(args, RequestPageSize+1, (f.Page-1)*RequestPageSize)...)
+	if err != nil {
+		return nil, counts, false, err
+	}
+	if len(rows) > RequestPageSize {
+		return rows[:RequestPageSize], counts, true, nil
+	}
+	return rows, counts, false, nil
+}
+
 func keys(m map[string]string) []string {
 	return slices.Sorted(maps.Keys(m))
 }

@@ -76,9 +76,27 @@ func ShowOf(r *web.Request, k telemetry.Kind) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	transactions, err := telemetry.RouteTransactions(r, k, p, env, user, v.Range, route)
-	if err != nil {
-		return web.Fail(err)
+	// A route's requests, filtered; a command has its latest runs.
+	transactions := []telemetry.SlowTransaction{}
+	if k == telemetry.Commands {
+		transactions, err = telemetry.RouteTransactions(r, k, p, env, user, v.Range, route)
+		if err != nil {
+			return web.Fail(err)
+		}
+	} else {
+		f, err := r.Query[telemetry.RequestFilter]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		f = f.Normalize()
+		rows, counts, more, err := telemetry.RouteRequests(r, p, env, user, v.Filter.Query, v.Range, route, f, f.Threshold(stats))
+		if err != nil {
+			return web.Fail(err)
+		}
+		v.Props["requests"] = rows
+		v.Props["requestCounts"] = counts
+		v.Props["requestFilter"] = f
+		v.Props["morePages"] = more
 	}
 	routeIssues, err := telemetry.RouteIssues(r, p, env, v.Range, route)
 	if err != nil {

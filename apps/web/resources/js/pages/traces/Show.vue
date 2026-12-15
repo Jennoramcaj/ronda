@@ -7,6 +7,7 @@ import Button from '@/components/Button.vue';
 import LogList from '@/components/LogList.vue';
 import PairsTable from '@/components/PairsTable.vue';
 import PayloadDetails from '@/components/PayloadDetails.vue';
+import RequestSummary from '@/components/RequestSummary.vue';
 import SqlBlock from '@/components/SqlBlock.vue';
 import StatTiles from '@/components/StatTiles.vue';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -50,6 +51,9 @@ const transaction = computed(() =>
         ? props.trace.transactions.find((t) => t.id === selected.value!.id)
         : undefined,
 );
+
+// A request's trace opens on the request: its http.server transaction.
+const request = computed(() => props.trace.transactions.find((t) => t.op === 'http.server'));
 
 const projectOf = (id: number) => props.trace.projects.find((p) => p.id === id);
 const projectBase = (id: number) => `/orgs/${org.slug}/projects/${projectOf(id)?.slug}`;
@@ -95,6 +99,7 @@ const fields = computed(() => {
         </p>
     </div>
     <StatTiles :items="tiles" />
+    <RequestSummary v-if="request" :transaction="request" :rows="trace.rows" />
 
     <p
         v-if="trace.spans_dropped || trace.missing"

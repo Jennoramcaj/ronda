@@ -212,10 +212,27 @@ func TestPerformanceDetails(t *testing.T) {
 	stats := page.Prop[telemetry.Stats]("stats")
 	r := page.Prop[telemetry.Range]("range")
 	near(t, "route requests", stats.Count, rawFloat(t, c, `select count(*) from transactions where project_id = ? and http_method = 'GET' and name = '/scenarios/n-plus-one' and ts >= ? and ts < ?`, p, r.Start, r.End))
-	slowest := page.Prop[[]telemetry.SlowTransaction]("transactions")
-	if len(slowest) != 3 || slowest[0].DurationMS < slowest[2].DurationMS {
-		t.Errorf("slowest = %+v", slowest)
+	// The route's requests: newest first, with their URL, counted by status class.
+	reqs := page.Prop[[]telemetry.RequestRow]("requests")
+	if len(reqs) != 3 || !reqs[0].TS.After(reqs[1].TS) || !reqs[1].TS.After(reqs[2].TS) || !strings.HasSuffix(reqs[0].URL, "/scenarios/n-plus-one") || reqs[0].Method != "GET" {
+		t.Errorf("requests = %+v", reqs)
 	}
+	page.AssertProp("requestCounts", telemetry.RequestCounts{OK: 3}).AssertProp("morePages", false)
+	// One slow request: only it is over the route's average.
+	if _, err := db.Exec(c.Context(), `update transactions set duration_ms = 5000 where project_id = ? and trace_id = ?::uuid`, p, reqs[1].TraceID); err != nil {
+		t.Fatal(err)
+	}
+	overAvg := w.as.Get(w.base+"/requests/route?"+route.Encode()+"&slower=avg").AssertOK().
+		AssertProp("requestFilter.slower", "avg").Prop[[]telemetry.RequestRow]("requests")
+	if len(overAvg) != 1 || overAvg[0].TraceID != reqs[1].TraceID {
+		t.Errorf("requests over the average = %+v, want the slow one only", overAvg)
+	}
+	w.as.Get(w.base+"/requests/route?"+route.Encode()+"&status=5xx").AssertOK().
+		AssertProp("requests", []telemetry.RequestRow{}).AssertProp("requestCounts.ok", 3)
+	w.as.Get(w.base+"/requests/route?"+route.Encode()+"&query=nowhere").AssertOK().AssertProp("requests", []telemetry.RequestRow{})
+	// Outside the whitelists, the defaults.
+	w.as.Get(w.base+"/requests/route?"+route.Encode()+"&slower=max&status=2xx&page=-4").AssertOK().
+		AssertProp("requestFilter", telemetry.RequestFilter{Page: 1}).AssertProp("requests.2.trace_id", reqs[2].TraceID)
 	spans := page.Prop[telemetry.RouteSpans]("spans")
 	i := slices.IndexFunc(spans.Queries, func(g telemetry.SpanGroup) bool { return g.Count == 36 })
 	if i < 0 || len(spans.Queries) != 4 {
@@ -248,7 +265,7 @@ func TestPerformanceDetails(t *testing.T) {
 	}
 
 	// The list: most called first by default, and filtered by connection, the charts with it.
-	list := w.as.Get(w.base + "/queries?period=24h").AssertOK().AssertProp("connections", []string{"sandbox"})
+	list := w.as.Get(w.base+"/queries?period=24h").AssertOK().AssertProp("connections", []string{"sandbox"})
 	all := list.Prop[[]telemetry.SpanGroup]("queries")
 	for j := 1; j < len(all); j++ {
 		if all[j-1].Count < all[j].Count {
@@ -332,8 +349,8 @@ func TestPerformanceTabsAndOtherProjects(t *testing.T) {
 	if got := other.Prop[telemetry.Stats]("stats"); got.Count != 0 {
 		t.Errorf("another project's route: %+v", got)
 	}
-	if got := other.Prop[[]telemetry.SlowTransaction]("transactions"); len(got) != 0 {
-		t.Errorf("another project's transactions: %+v", got)
+	if got := other.Prop[[]telemetry.RequestRow]("requests"); len(got) != 0 {
+		t.Errorf("another project's requests: %+v", got)
 	}
 	group := trace.Tx.Repeats[0].GroupHash
 	as.Get(fmt.Sprintf("/orgs/acme/projects/api/queries/%d", group)).AssertNotFound()

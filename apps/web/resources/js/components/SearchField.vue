@@ -14,6 +14,7 @@ watch(text, (value) => {
     clearTimeout(timer);
     timer = setTimeout(() => {
         const url = new URL(page.url, 'http://localhost');
+        url.searchParams.delete('page'); // a page of the results before
         if (value.trim()) {
             url.searchParams.set('query', value.trim());
         } else {
