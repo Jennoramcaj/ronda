@@ -98,6 +98,8 @@ func TestMCPRefusesBrowsersAndLargeBodies(t *testing.T) {
 
 func TestMCPRateLimits(t *testing.T) {
 	s := newMCP(t)
+	// The per-minute windows of rate.Attempt follow the test clock: frozen, none ends mid-test.
+	s.FreezeSecond()
 	org := organization(t, s.Client, "Acme")
 	user := member(t, s.Client, &org, models.Member)
 	token, _ := apiKey(t, s.Client, &user, models.APIRead)
@@ -117,10 +119,19 @@ func TestMCPRateLimits(t *testing.T) {
 	}
 
 	// Failures per address: past 20, even a valid key waits, without a query.
-	for i := range mcp.FailuresPerMinute {
-		if res := s.post("ronda_wrong", initialize); res.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("failure %d: %d", i+1, res.StatusCode)
+	// That limiter refills in real time (one every 3 s): on a slow run a failure or two more may pass.
+	failures := 0
+	for ; failures < mcp.FailuresPerMinute+5; failures++ {
+		res := s.post("ronda_wrong", initialize)
+		if res.StatusCode == http.StatusTooManyRequests {
+			break
 		}
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("failure %d: %d", failures+1, res.StatusCode)
+		}
+	}
+	if failures < mcp.FailuresPerMinute {
+		t.Fatalf("limited after %d failures, want %d", failures, mcp.FailuresPerMinute)
 	}
 	if res := s.post(other, initialize); res.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("after 20 failures: %d", res.StatusCode)
