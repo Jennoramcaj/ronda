@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -305,5 +306,17 @@ func TestEventViewOccurredAtIsThePayloadTimestamp(t *testing.T) {
 	e.Payload = []byte(`{}`)
 	if v := NewEventView(e, parts); !v.OccurredAt.Equal(e.TS) {
 		t.Errorf("without a payload timestamp, OccurredAt = %s, want ts %s", v.OccurredAt, e.TS)
+	}
+}
+
+func TestEventViewVersions(t *testing.T) {
+	e, parts := fixtureEvent(t, "sentry.php.laravel/4.31.0", "unhandled-exception")
+	want := []Pair{{Key: "Laravel", Value: "13.45.0"}, {Key: "PHP", Value: "8.6.0"}}
+	if got := NewEventView(e, parts).Versions; !reflect.DeepEqual(got, want) {
+		t.Fatalf("versions = %v, want %v", got, want)
+	}
+	e, parts = fixtureEvent(t, "sentry.javascript.vue/11.23.0", "error-component")
+	if got := NewEventView(e, parts).Versions; got == nil || slices.ContainsFunc(got, func(p Pair) bool { return p.Key == "Laravel" }) {
+		t.Fatalf("a Vue event's versions = %v", got)
 	}
 }

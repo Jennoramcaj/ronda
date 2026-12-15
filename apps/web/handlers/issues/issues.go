@@ -130,11 +130,17 @@ func Render(r *web.Request, eventID string) *web.Response {
 	props["chart"] = inertia.Defer(func(ctx context.Context) ([]telemetry.Point, error) {
 		return telemetry.IssueSeries(ctx, project.ID, fingerprints, rng)
 	})
+	props["occurrences"] = inertia.Defer(func(ctx context.Context) ([]telemetry.Occurrence, error) {
+		return telemetry.Occurrences(ctx, project.ID, fingerprints, within, occurrenceLimit)
+	})
 	props["affectedUsers"] = inertia.Defer(func(ctx context.Context) (int64, error) {
 		return telemetry.AffectedUsers(ctx, project.ID, fingerprints, rng)
 	})
 	return inertia.Render("issues/Show", props)
 }
+
+// occurrenceLimit is how many of an issue's latest events its page lists.
+const occurrenceLimit = 15
 
 // eventLogLimit is how many logs of its trace an event's page shows.
 const eventLogLimit = 100

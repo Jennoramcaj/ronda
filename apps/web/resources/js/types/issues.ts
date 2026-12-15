@@ -106,8 +106,21 @@ export interface EventView extends PayloadDetails {
     breadcrumbs: Breadcrumb[];
     trace_id: string;
     fingerprint_parts: string[];
+    /** Framework and runtime, as name and version: Laravel, PHP. */
+    versions: Pair[];
     raw: string;
     raw_truncated: boolean;
+}
+
+/** One of an issue's latest events (telemetry.Occurrence). */
+export interface Occurrence {
+    event_id: string;
+    ts: string;
+    kind: 'request' | 'job' | 'command' | '';
+    method: string;
+    source: string;
+    message: string;
+    user: string;
 }
 
 export interface Issue {

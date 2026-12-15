@@ -4,7 +4,8 @@ import { computed, ref } from 'vue';
 import Badge from '@/components/Badge.vue';
 import type { Exception, Frame } from '@/types/issues';
 
-const props = defineProps<{ exception: Exception }>();
+// bare: without the type and message, when the page shows them above.
+const props = defineProps<{ exception: Exception; bare?: boolean }>();
 
 const hasAppFrames = computed(() => props.exception.frames.some((f) => f.in_app));
 const onlyApp = ref(hasAppFrames.value);
@@ -40,7 +41,7 @@ function lines(frame: Frame) {
 <template>
     <section class="flex flex-col gap-3">
         <header class="flex flex-wrap items-start justify-between gap-2">
-            <div class="min-w-0">
+            <div v-if="!bare" class="min-w-0">
                 <h3 class="flex items-center gap-2 font-semibold">
                     <span class="break-all">{{ exception.type || 'Exception' }}</span>
                     <Badge v-if="exception.handled === true" tone="green">handled</Badge>
@@ -49,7 +50,11 @@ function lines(frame: Frame) {
                 </h3>
                 <p class="mt-1 text-sm break-words whitespace-pre-wrap">{{ exception.value }}</p>
             </div>
-            <label v-if="hasAppFrames" class="flex items-center gap-2 text-sm whitespace-nowrap">
+            <label
+                v-if="hasAppFrames"
+                class="flex items-center gap-2 text-sm whitespace-nowrap"
+                :class="{ 'ml-auto': bare }"
+            >
                 <input v-model="onlyApp" type="checkbox" class="size-4 rounded border-input accent-[var(--primary)]" />
                 Only app frames
             </label>

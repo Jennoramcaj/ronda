@@ -49,6 +49,54 @@ func eventWindow(in *Range) (string, []any) {
 	return ` and ts >= ? and ts < ?`, []any{in.Start, in.End}
 }
 
+// Occurrence is one event in an issue's list of occurrences: a fixed,
+// truncated summary, never the payload. Kind is request, job, command or
+// empty; Source the route, the job's class or the command.
+type Occurrence struct {
+	EventID string    `json:"event_id" db:"event_id"`
+	TS      time.Time `json:"ts" db:"ts"`
+	Kind    string    `json:"kind" db:"kind"`
+	Method  string    `json:"method" db:"method"`
+	Source  string    `json:"source" db:"source"`
+	Message string    `json:"message" db:"message"`
+	User    string    `json:"user" db:"user"`
+}
+
+// httpMethods are the methods an occurrence shows; anything else is left out.
+var httpMethods = []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+
+// Occurrences are an issue's latest events, newest first, inside the range
+// when there is one. A job is an event of queue:work (or listen, or
+// Horizon), named by its queue.job breadcrumb; another command is its tag.
+func Occurrences(ctx context.Context, projectID int64, fingerprints []string, in *Range, limit int) ([]Occurrence, error) {
+	when, args := eventWindow(in)
+	rows, err := db.Select[Occurrence](ctx, `
+		select event_id::text as event_id, ts,
+			case when payload->'request'->>'method' is not null then 'request'
+				when payload->'tags'->>'command' in ('queue:work', 'queue:listen', 'horizon:work') then 'job'
+				when payload->'tags'->>'command' is not null then 'command'
+				else '' end as kind,
+			left(upper(coalesce(payload->'request'->>'method', '')), 8) as method,
+			left(coalesce(transaction,
+				jsonb_path_query_first(payload, '$.breadcrumbs.values[*] ? (@.category == "queue.job").data.resolved') #>> '{}',
+				payload->'tags'->>'command', ''), 200) as source,
+			left(coalesce(title, ''), 300) as message,
+			left(coalesce("user"->>'username', "user"->>'email', "user"->>'id', "user"->>'ip_address', ''), 120) as "user"
+		from events
+		where project_id = ? and fingerprint in (?)`+when+`
+		order by ts desc, event_id desc limit ?`,
+		append(append([]any{projectID, db.In(fingerprints)}, args...), limit)...)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		if !slices.Contains(httpMethods, rows[i].Method) {
+			rows[i].Method = ""
+		}
+	}
+	return rows, nil
+}
+
 // FindEvent is the event with that id, only if it belongs to the issue:
 // another issue's event is db.IsNotFound, as a missing one.
 func FindEvent(ctx context.Context, projectID int64, fingerprints []string, eventID string) (Event, error) {

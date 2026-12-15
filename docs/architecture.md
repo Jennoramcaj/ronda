@@ -826,6 +826,16 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
   ultimo, primo, precedente e successivo in keyset su `(ts, event_id)`; un `event_id` nell'URL deve
   appartenere a quella issue, altrimenti `404`. Le release della issue portano alla pagina della release;
   la cronologia unisce `issue_history` con `first_seen` e `regressed_at`.
+  In cima l'eccezione (gestita o no, tipo, messaggio, il file del primo frame dell'app) con lo stack
+  trace, e le versioni di framework e runtime dell'evento (`EventView.versions`: Laravel dai `modules`,
+  il linguaggio da `contexts.runtime`). Sotto, le ultime 15 occorrenze (deferred, nel range scelto sul
+  grafico se c'è): `telemetry.Occurrence`, una riga fissa e troncata, mai il payload, con quando,
+  origine (richiesta con metodo da una whitelist e route; job dal breadcrumb `queue.job`, per gli eventi di
+  `queue:work`, `queue:listen`, `horizon:work`; altro comando dal suo tag), titolo e utente.
+  **Copy as Markdown** e **Copy AI prompt** compongono il testo nel browser da quello che la pagina ha già:
+  issue, evento, versioni, metodo e URL della richiesta, eccezioni con le righe di codice del frame
+  colpevole e lo stack (le serie di frame vendor contratte); mai utente, header, query o corpo della
+  richiesta. Il prompt chiude il report in `<error-report>` e dice di trattarlo come dati.
 
 ### Unione delle issue
 

@@ -39,11 +39,22 @@ func TestIssuePageShowsTheLatestEventAndNavigates(t *testing.T) {
 		AssertProp("environments.0.environment", "production").
 		AssertProp("environments.0.times_seen", 2).
 		AssertProp("chartPeriod", "24h").
-		AssertDeferred("chart", "affectedUsers").
+		AssertProp("event.versions.0", map[string]string{"key": "Laravel", "value": "13.45.0"}).
+		AssertDeferred("chart", "affectedUsers", "occurrences").
 		AssertPropMissing("issue.fingerprint").
 		AssertPropMissing("event.payload").
 		AssertPropMissing("event.modules")
-	day := page.LoadDeferredProps().AssertProp("affectedUsers", 1).AssertProp("chart.22.n", 1).Prop[[]telemetry.Point]("chart")
+	day := page.LoadDeferredProps().AssertProp("affectedUsers", 1).AssertProp("chart.22.n", 1).
+		// Occurrences: newest first, a request with its route and user, never the payload.
+		AssertProp("occurrences.0.event_id", last.EventID).
+		AssertProp("occurrences.0.kind", "request").
+		AssertProp("occurrences.0.method", "GET").
+		AssertProp("occurrences.0.source", "/scenarios/user-context").
+		AssertProp("occurrences.0.user", "sandbox-user").
+		AssertProp("occurrences.2.event_id", first.EventID).
+		AssertPropMissing("occurrences.3").
+		AssertPropMissing("occurrences.0.payload").
+		Prop[[]telemetry.Point]("chart")
 	if len(day) != 24 || total(day) != 3 {
 		t.Errorf("24 hours: %d buckets, %d events, want 24 and 3", len(day), total(day))
 	}
@@ -60,6 +71,24 @@ func TestIssuePageShowsTheLatestEventAndNavigates(t *testing.T) {
 		t.Errorf("30 days: %d buckets, %d events, want 30 and 3", len(month), total(month))
 	}
 	as.Get(url+"?chart=1y").AssertOK().AssertProp("chartPeriod", "24h")
+}
+
+func TestIssueOccurrencesNameTheirJobOrCommand(t *testing.T) {
+	client := tests.New(t)
+	org := organization(t, client, "Acme")
+	user := member(t, client, &org, models.Member)
+	p := project(t, client, &org, "Shop")
+	job := storeEvent(t, client, p.ID, "php/job", client.Now(), "production")
+	scheduler := storeEvent(t, client, p.ID, "php/scheduler", client.Now(), "production")
+	as := client.ActingAs(&user)
+
+	as.Get(fmt.Sprintf("/orgs/acme/projects/shop/issues/%d", job.IssueID)).AssertOK().LoadDeferredProps().
+		AssertProp("occurrences.0.kind", "job").
+		AssertProp("occurrences.0.source", `App\Jobs\FlakyDigest`).
+		AssertProp("occurrences.0.method", "")
+	as.Get(fmt.Sprintf("/orgs/acme/projects/shop/issues/%d", scheduler.IssueID)).AssertOK().LoadDeferredProps().
+		AssertProp("occurrences.0.kind", "command").
+		AssertProp("occurrences.0.source", "schedule:run")
 }
 
 func TestIssuePageFindsEverythingThroughItsParents(t *testing.T) {

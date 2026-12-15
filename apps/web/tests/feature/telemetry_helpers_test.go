@@ -23,6 +23,8 @@ var eventFixtures = map[string][2]string{
 	"php/fingerprint": {"sentry.php.laravel/4.31.0", "custom-fingerprint"},
 	"php/user":        {"sentry.php.laravel/4.31.0", "user-context"},
 	"php/message":     {"sentry.php.laravel/4.31.0", "capture-message"},
+	"php/job":         {"sentry.php.laravel/4.31.0", "queue-job-failed"},
+	"php/scheduler":   {"sentry.php.laravel/4.31.0", "scheduler-failed"},
 	"vue/component":   {"sentry.javascript.vue/11.23.0", "error-component"},
 	"vue/handler":     {"sentry.javascript.vue/11.23.0", "error-handler"},
 }

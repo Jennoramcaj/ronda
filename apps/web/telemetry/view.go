@@ -45,8 +45,11 @@ type EventView struct {
 	Breadcrumbs      []Breadcrumb `json:"breadcrumbs"`
 	TraceID          string       `json:"trace_id"`
 	FingerprintParts []string     `json:"fingerprint_parts"`
-	Raw              string       `json:"raw"`
-	RawTruncated     bool         `json:"raw_truncated"`
+	// Versions are the framework and the runtime that sent it, as name and version: Laravel from the
+	// Composer packages (modules), the language from contexts.runtime. Empty when the SDK doesn't say.
+	Versions     []Pair `json:"versions"`
+	Raw          string `json:"raw"`
+	RawTruncated bool   `json:"raw_truncated"`
 }
 
 // Exception is one exception of the chain, most recent first.
@@ -119,6 +122,7 @@ func NewEventView(e Event, fingerprintParts []string) EventView {
 		PayloadDetails:   payloadDetails(nil),
 		Exceptions:       []Exception{},
 		Breadcrumbs:      []Breadcrumb{},
+		Versions:         []Pair{},
 	}
 	v.Raw, v.RawTruncated = raw(e.Payload)
 
@@ -138,6 +142,7 @@ func NewEventView(e Event, fingerprintParts []string) EventView {
 	v.Minified = v.Platform == "javascript" && minified(v.Exceptions)
 	v.Message = message(m["logentry"], m["message"])
 	v.Breadcrumbs = breadcrumbs(m["breadcrumbs"])
+	v.Versions = versions(m)
 	if trace, ok := m["contexts"].(map[string]any); ok {
 		if t, ok := trace["trace"].(map[string]any); ok {
 			v.TraceID = cut(text(t["trace_id"]), 64)
@@ -356,6 +361,35 @@ func contexts(v any) []Section {
 			}
 		}
 		out = append(out, section)
+	}
+	return out
+}
+
+// frameworks are the Composer packages whose version the event page shows, by name.
+var frameworks = []struct{ module, name string }{{"laravel/framework", "Laravel"}}
+
+// runtimes name the languages of contexts.runtime; others keep the SDK's name.
+var runtimes = map[string]string{"php": "PHP", "node": "Node.js"}
+
+func versions(m map[string]any) []Pair {
+	out := []Pair{}
+	if modules, ok := m["modules"].(map[string]any); ok {
+		for _, f := range frameworks {
+			if v := strings.TrimPrefix(text(modules[f.module]), "v"); v != "" {
+				out = append(out, Pair{Key: f.name, Value: cut(v, 64)})
+			}
+		}
+	}
+	if contexts, ok := m["contexts"].(map[string]any); ok {
+		if rt, ok := contexts["runtime"].(map[string]any); ok {
+			name, version := text(rt["name"]), text(rt["version"])
+			if name != "" && version != "" {
+				if known, ok := runtimes[name]; ok {
+					name = known
+				}
+				out = append(out, Pair{Key: cut(name, 64), Value: cut(version, 64)})
+			}
+		}
 	}
 	return out
 }

@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
-import { Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, EyeOff, RotateCcw } from '@lucide/vue';
+import {
+    Check,
+    ChevronLeft,
+    ChevronRight,
+    ChevronsLeft,
+    ChevronsRight,
+    Copy,
+    EyeOff,
+    RotateCcw,
+    Sparkles,
+} from '@lucide/vue';
 import { computed, defineAsyncComponent, ref } from 'vue';
 
 import Badge from '@/components/Badge.vue';
@@ -14,7 +24,7 @@ import PeriodSelect from '@/components/PeriodSelect.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
 import SelectField from '@/components/SelectField.vue';
 import StackTrace from '@/components/StackTrace.vue';
-import StatTiles from '@/components/StatTiles.vue';
+import { culpritFrame, issueMarkdown, issuePrompt } from '@/lib/issueReport';
 import { absolute, ago } from '@/lib/time';
 import type { LogRow } from '@/types/logs';
 import type { Range } from '@/types/performance';
@@ -25,6 +35,7 @@ import {
     type Issue,
     type IssueStatus,
     levelTones,
+    type Occurrence,
     type Point,
 } from '@/types/issues';
 
@@ -46,6 +57,7 @@ const props = defineProps<{
     range: Range;
     chart?: Point[];
     affectedUsers?: number;
+    occurrences?: Occurrence[];
 }>();
 
 const page = usePage();
@@ -119,30 +131,29 @@ function offset(timestamp: string | null): string {
 const releaseUrl = (name: string) =>
     `/orgs/${usePage().props.organization!.slug}/projects/${props.project.slug}/releases/release?${new URLSearchParams({ name })}`;
 
-const tiles = computed(() => [
-    { label: 'Events', value: props.issue.times_seen.toLocaleString('en') },
-    {
-        label: !props.range.custom
-            ? `Users, ${props.chartPeriod === '24h' ? 'last 24 hours' : 'last 30 days'}`
-            : new Date(props.range.end).getTime() - new Date(props.range.start).getTime() > 30 * 86400000
-              ? 'Users, last 30 days of the range'
-              : 'Users, selected range',
-        value: props.affectedUsers === undefined ? '…' : props.affectedUsers.toLocaleString('en'),
-    },
-    {
-        label: 'First seen',
-        value: ago(props.issue.first_seen),
-        hint: props.issue.first_release || undefined,
-        hintHref: props.issue.first_release ? releaseUrl(props.issue.first_release) : undefined,
-    },
-    {
-        label: 'Last seen',
-        value: ago(props.issue.last_seen),
-        hint: props.issue.last_release || undefined,
-        hintHref: props.issue.last_release ? releaseUrl(props.issue.last_release) : undefined,
-    },
-]);
+const usersLabel = computed(() =>
+    !props.range.custom
+        ? `Users, ${props.chartPeriod === '24h' ? 'last 24 hours' : 'last 30 days'}`
+        : new Date(props.range.end).getTime() - new Date(props.range.start).getTime() > 30 * 86400000
+          ? 'Users, last 30 days of the range'
+          : 'Users, selected range',
+);
 
+const first = computed(() => props.event?.exceptions[0]);
+const at = computed(() => (first.value ? culpritFrame(first.value) : undefined));
+
+// Copy as Markdown and as a prompt: built here, from what the page already shows.
+const copiedWhat = ref('');
+async function copyReport(what: 'markdown' | 'prompt') {
+    const url = window.location.origin + issueUrl.value;
+    const text =
+        what === 'markdown' ? issueMarkdown(props.issue, props.event, url) : issuePrompt(props.issue, props.event, url);
+    await navigator.clipboard.writeText(text);
+    copiedWhat.value = what;
+    setTimeout(() => (copiedWhat.value = ''), 2000);
+}
+
+const kindLabels: Record<string, string> = { request: 'Request', job: 'Job', command: 'Command' };
 const copied = ref(false);
 async function copyRaw() {
     if (props.event) {
@@ -176,23 +187,10 @@ const timeline = computed(() => {
 
 <template>
     <Head :title="issue.title" />
-    <div class="flex flex-col gap-4">
+    <div class="flex flex-col gap-3">
         <BackLink :href="projectUrl" label="All issues" />
         <div class="flex flex-wrap items-start justify-between gap-4">
-            <div class="min-w-0 flex-1">
-                <div class="mb-2 flex flex-wrap items-center gap-2">
-                    <Badge :tone="levelTones[issue.level] ?? 'gray'">{{ issue.level }}</Badge>
-                    <Badge
-                        :tone="issue.status === 'unresolved' ? 'red' : issue.status === 'resolved' ? 'green' : 'gray'"
-                        >{{ issue.status }}</Badge
-                    >
-                    <Badge v-for="env in environments" :key="env.environment" tone="indigo">
-                        {{ environmentLabel(env.environment) }} ({{ env.times_seen.toLocaleString('en') }})
-                    </Badge>
-                </div>
-                <h1 class="text-2xl font-semibold tracking-tight break-words">{{ issue.title }}</h1>
-                <p class="mt-1 font-mono text-sm break-all text-muted-foreground">{{ issue.culprit }}</p>
-            </div>
+            <h1 class="min-w-0 flex-1 text-xl font-semibold tracking-tight break-words">{{ issue.title }}</h1>
             <div class="flex flex-wrap items-center gap-2">
                 <Button v-if="issue.status !== 'resolved'" @click="setStatus('resolved')"
                     ><Check class="size-4" /> Resolve</Button
@@ -218,106 +216,199 @@ const timeline = computed(() => {
         </div>
     </div>
 
-    <StatTiles :items="tiles" />
-
-    <Card title="Events over time" flush>
-        <template #actions>
-            <PeriodSelect :periods="chartPeriods" :range="range" param="chart" />
-        </template>
-        <div class="px-3 pb-3">
-            <TimeSeriesChart
-                v-if="chart"
-                :times="chart.map((p) => p.t)"
-                :series="[{ name: 'Events', values: chart.map((p) => p.n), color: 'var(--data-info)' }]"
-                unit="count"
-                :step="range.step"
-                label="Events over time"
-                height="h-56"
+    <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        <div class="flex min-w-0 flex-col gap-6">
+            <EmptyState
+                v-if="!event"
+                title="No events to show"
+                description="This issue's events are older than the retention period."
             />
-            <div v-else class="h-56 animate-pulse rounded bg-muted" />
-        </div>
-    </Card>
 
-    <EmptyState
-        v-if="!event"
-        title="No events to show"
-        description="This issue's events are older than the retention period."
-    />
+            <template v-else>
+                <section class="overflow-hidden rounded-xl border bg-card" aria-label="Exception">
+                    <div class="flex flex-col gap-3 p-5">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span
+                                v-if="first?.handled === false"
+                                class="rounded bg-data-error/15 px-2 py-0.5 font-mono text-[11px] font-semibold tracking-wider text-data-error uppercase"
+                                >Unhandled</span
+                            >
+                            <span
+                                v-else-if="first?.handled === true"
+                                class="rounded bg-data-ok/15 px-2 py-0.5 font-mono text-[11px] font-semibold tracking-wider text-data-ok uppercase"
+                                >Handled</span
+                            >
+                            <Badge v-else :tone="levelTones[issue.level] ?? 'gray'">{{ issue.level }}</Badge>
+                            <Badge
+                                v-if="issue.status !== 'unresolved'"
+                                :tone="issue.status === 'resolved' ? 'green' : 'gray'"
+                                >{{ issue.status }}</Badge
+                            >
+                            <div class="ml-auto flex flex-wrap items-center gap-2">
+                                <Button variant="secondary" size="sm" @click="copyReport('markdown')"
+                                    ><Copy class="size-3.5" />
+                                    {{ copiedWhat === 'markdown' ? 'Copied' : 'Copy as Markdown' }}</Button
+                                >
+                                <Button size="sm" @click="copyReport('prompt')"
+                                    ><Sparkles class="size-3.5" />
+                                    {{ copiedWhat === 'prompt' ? 'Copied' : 'Copy AI prompt' }}</Button
+                                >
+                                <span
+                                    v-for="v in event.versions"
+                                    :key="v.key"
+                                    class="rounded border px-2 py-1 font-mono text-[11px] tracking-wider text-muted-foreground uppercase"
+                                    >{{ v.key }} {{ v.value }}</span
+                                >
+                            </div>
+                        </div>
 
-    <template v-else>
-        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-2.5">
-            <dl class="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
-                <div class="flex gap-1.5">
-                    <dt class="text-muted-foreground">Event</dt>
-                    <dd class="font-mono">{{ event.event_id.slice(0, 8) }}</dd>
-                </div>
-                <template v-if="late">
-                    <div class="flex gap-1.5">
-                        <dt class="text-muted-foreground">Occurred at</dt>
-                        <dd><time :datetime="event.occurred_at">{{ absolute(event.occurred_at) }}</time></dd>
+                        <template v-if="first">
+                            <h2 class="font-mono text-lg font-semibold break-all text-data-error">
+                                {{ first.type || 'Exception' }}
+                            </h2>
+                            <p v-if="first.value" class="text-sm break-words whitespace-pre-wrap">{{ first.value }}</p>
+                            <p v-if="at" class="font-mono text-xs break-all text-muted-foreground">
+                                File: {{ at.file || '?' }}<template v-if="at.line">:{{ at.line }}</template>
+                            </p>
+                        </template>
+                        <p v-else-if="event.message" class="text-sm whitespace-pre-wrap">
+                            {{ event.message.formatted }}
+                        </p>
+                        <p
+                            v-if="event.minified"
+                            class="rounded-md border border-data-warn/30 bg-data-warn/10 p-3 text-sm"
+                        >
+                            This stack trace is minified. Source maps are not supported yet.
+                        </p>
                     </div>
-                    <div class="flex gap-1.5">
-                        <dt class="text-muted-foreground">Received at</dt>
-                        <dd><time :datetime="event.received_at">{{ absolute(event.received_at) }}</time></dd>
+
+                    <div v-if="first" class="flex flex-col gap-4 border-t bg-muted/20 p-5">
+                        <div class="flex items-center justify-between gap-2">
+                            <h3 class="text-sm font-semibold">Stack trace</h3>
+                            <RelativeTime :at="event.occurred_at" class="text-xs text-muted-foreground" />
+                        </div>
+                        <StackTrace :key="`${event.event_id}-0`" :exception="first" bare />
+                        <template
+                            v-for="(exception, i) in event.exceptions.slice(1)"
+                            :key="`${event.event_id}-${i + 1}`"
+                        >
+                            <p class="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
+                                Previous exception
+                            </p>
+                            <StackTrace :exception="exception" />
+                        </template>
                     </div>
+                </section>
+
+                <section class="flex flex-col gap-2" aria-label="Occurrences">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 class="flex items-baseline gap-2 text-base font-semibold">
+                            {{ issue.times_seen.toLocaleString('en') }}
+                            {{ issue.times_seen === 1 ? 'occurrence' : 'occurrences' }}
+                            <span v-if="occurrences?.length" class="text-xs font-normal text-muted-foreground"
+                                >the latest {{ occurrences.length
+                                }}{{ range.custom ? ' in the selected range' : '' }}</span
+                            >
+                        </h2>
+                        <nav class="flex gap-1" aria-label="Events of this issue">
+                            <template v-for="item in navigation" :key="item.label">
+                                <Button
+                                    v-if="item.href"
+                                    variant="ghost"
+                                    size="sm"
+                                    :href="item.href"
+                                    preserve-scroll
+                                    :aria-label="`${item.label} event`"
+                                >
+                                    <component :is="item.icon" class="size-4" />
+                                </Button>
+                                <Button v-else variant="ghost" size="sm" disabled :aria-label="`${item.label} event`"
+                                    ><component :is="item.icon" class="size-4"
+                                /></Button>
+                            </template>
+                        </nav>
+                    </div>
+                    <div class="overflow-x-auto rounded-xl border bg-card">
+                        <table class="w-full text-left text-sm">
+                            <thead
+                                class="border-b bg-muted/40 font-mono text-[11px] tracking-wider text-muted-foreground uppercase"
+                            >
+                                <tr>
+                                    <th scope="col" class="px-4 py-2.5 font-medium">Time</th>
+                                    <th scope="col" class="px-3 py-2.5 font-medium">Source</th>
+                                    <th scope="col" class="w-full px-3 py-2.5 font-medium">Message</th>
+                                    <th scope="col" class="px-4 py-2.5 text-right font-medium">User</th>
+                                </tr>
+                            </thead>
+                            <tbody v-if="occurrences" class="divide-y">
+                                <tr
+                                    v-for="o in occurrences"
+                                    :key="o.event_id"
+                                    class="transition-colors hover:bg-muted/40"
+                                    :class="{ 'bg-primary/5': o.event_id === event.event_id }"
+                                >
+                                    <td class="px-4 py-2.5 text-xs whitespace-nowrap">
+                                        <Link
+                                            :href="eventUrl(o.event_id)"
+                                            preserve-scroll
+                                            class="hover:underline"
+                                            :aria-current="o.event_id === event.event_id ? 'true' : undefined"
+                                            ><RelativeTime :at="o.ts"
+                                        /></Link>
+                                    </td>
+                                    <td class="max-w-72 px-3 py-2.5">
+                                        <div class="flex min-w-0 items-center gap-2">
+                                            <span
+                                                v-if="o.kind"
+                                                class="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase"
+                                                >{{ kindLabels[o.kind] }}</span
+                                            >
+                                            <span class="truncate font-mono text-xs" :title="o.source"
+                                                ><template v-if="o.method">{{ o.method }} </template
+                                                >{{ o.source || '—' }}</span
+                                            >
+                                        </div>
+                                    </td>
+                                    <td class="max-w-0 px-3 py-2.5">
+                                        <p class="truncate" :title="o.message">{{ o.message }}</p>
+                                    </td>
+                                    <td class="px-4 py-2.5 text-right text-xs whitespace-nowrap text-muted-foreground">
+                                        {{ o.user || 'Guest' }}
+                                    </td>
+                                </tr>
+                            </tbody>
+                            <tbody v-else>
+                                <tr>
+                                    <td colspan="4" class="p-4">
+                                        <span class="block h-24 animate-pulse rounded bg-muted" />
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+            </template>
+
+            <Card title="Events over time" flush>
+                <template #actions>
+                    <PeriodSelect :periods="chartPeriods" :range="range" param="chart" />
                 </template>
-                <div v-else class="flex gap-1.5">
-                    <dt class="text-muted-foreground">At</dt>
-                    <dd><time :datetime="event.occurred_at">{{ absolute(event.occurred_at) }}</time></dd>
+                <div class="px-3 pb-3">
+                    <TimeSeriesChart
+                        v-if="chart"
+                        :times="chart.map((p) => p.t)"
+                        :series="[{ name: 'Events', values: chart.map((p) => p.n), color: 'var(--data-info)' }]"
+                        unit="count"
+                        :step="range.step"
+                        label="Events over time"
+                        height="h-48"
+                    />
+                    <div v-else class="h-48 animate-pulse rounded bg-muted" />
                 </div>
-                <div v-if="event.environment" class="flex gap-1.5">
-                    <dt class="text-muted-foreground">Environment</dt>
-                    <dd>{{ event.environment }}</dd>
-                </div>
-                <div v-if="event.release" class="flex gap-1.5">
-                    <dt class="text-muted-foreground">Release</dt>
-                    <dd class="font-mono">
-                        <Link :href="releaseUrl(event.release)" class="hover:underline">{{ event.release }}</Link>
-                    </dd>
-                </div>
-                <div v-if="event.sdk" class="flex gap-1.5">
-                    <dt class="text-muted-foreground">SDK</dt>
-                    <dd>{{ event.sdk }}</dd>
-                </div>
-            </dl>
-            <nav class="flex gap-1" aria-label="Events of this issue">
-                <template v-for="item in navigation" :key="item.label">
-                    <Button
-                        v-if="item.href"
-                        variant="ghost"
-                        size="sm"
-                        :href="item.href"
-                        preserve-scroll
-                        :aria-label="`${item.label} event`"
-                    >
-                        <component :is="item.icon" class="size-4" />
-                    </Button>
-                    <Button v-else variant="ghost" size="sm" disabled :aria-label="`${item.label} event`"
-                        ><component :is="item.icon" class="size-4"
-                    /></Button>
-                </template>
-            </nav>
-        </div>
+            </Card>
 
-        <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
-            <div class="flex min-w-0 flex-col gap-6">
-                <Card v-if="event.exceptions.length" title="Exception">
-                    <p
-                        v-if="event.minified"
-                        class="mb-4 rounded-md border border-data-warn/30 bg-data-warn/10 p-3 text-sm"
-                    >
-                        This stack trace is minified. Source maps are not supported yet.
-                    </p>
-                    <div class="flex flex-col gap-6">
-                        <StackTrace
-                            v-for="(exception, i) in event.exceptions"
-                            :key="`${event.event_id}-${i}`"
-                            :exception="exception"
-                        />
-                    </div>
-                </Card>
-
-                <Card v-if="event.message" title="Message">
+            <template v-if="event">
+                <Card v-if="event.message && event.exceptions.length" title="Message">
                     <p class="text-sm whitespace-pre-wrap">{{ event.message.formatted }}</p>
                     <template v-if="event.message.template">
                         <p class="mt-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
@@ -381,9 +472,98 @@ const timeline = computed(() => {
                     <h2 class="text-base font-semibold">Logs in this trace</h2>
                     <LogList :logs="traceLogs" />
                 </section>
-            </div>
+            </template>
+        </div>
 
-            <aside class="flex min-w-0 flex-col gap-6">
+        <aside class="flex min-w-0 flex-col gap-6">
+            <Card title="Details">
+                <dl class="flex flex-col gap-2.5 text-sm">
+                    <div class="flex justify-between gap-4">
+                        <dt class="text-muted-foreground">Events</dt>
+                        <dd class="font-mono tabular-nums">{{ issue.times_seen.toLocaleString('en') }}</dd>
+                    </div>
+                    <div class="flex justify-between gap-4">
+                        <dt class="text-muted-foreground">{{ usersLabel }}</dt>
+                        <dd class="font-mono tabular-nums">
+                            {{ affectedUsers === undefined ? '…' : affectedUsers.toLocaleString('en') }}
+                        </dd>
+                    </div>
+                    <div class="flex justify-between gap-4">
+                        <dt class="text-muted-foreground">First seen</dt>
+                        <dd class="text-right font-medium">
+                            <RelativeTime :at="issue.first_seen" />
+                            <Link
+                                v-if="issue.first_release"
+                                :href="releaseUrl(issue.first_release)"
+                                class="block font-mono text-xs font-normal text-muted-foreground hover:underline"
+                                >{{ issue.first_release }}</Link
+                            >
+                        </dd>
+                    </div>
+                    <div class="flex justify-between gap-4">
+                        <dt class="text-muted-foreground">Last seen</dt>
+                        <dd class="text-right font-medium">
+                            <RelativeTime :at="issue.last_seen" />
+                            <Link
+                                v-if="issue.last_release"
+                                :href="releaseUrl(issue.last_release)"
+                                class="block font-mono text-xs font-normal text-muted-foreground hover:underline"
+                                >{{ issue.last_release }}</Link
+                            >
+                        </dd>
+                    </div>
+                    <template v-if="event">
+                        <div class="flex justify-between gap-4 border-t pt-2.5">
+                            <dt class="text-muted-foreground">This event</dt>
+                            <dd class="font-mono">{{ event.event_id.slice(0, 8) }}</dd>
+                        </div>
+                        <template v-if="late">
+                            <div class="flex justify-between gap-4">
+                                <dt class="text-muted-foreground">Occurred at</dt>
+                                <dd class="text-right">
+                                    <time :datetime="event.occurred_at">{{ absolute(event.occurred_at) }}</time>
+                                </dd>
+                            </div>
+                            <div class="flex justify-between gap-4">
+                                <dt class="text-muted-foreground">Received at</dt>
+                                <dd class="text-right">
+                                    <time :datetime="event.received_at">{{ absolute(event.received_at) }}</time>
+                                </dd>
+                            </div>
+                        </template>
+                        <div v-else class="flex justify-between gap-4">
+                            <dt class="text-muted-foreground">At</dt>
+                            <dd class="text-right">
+                                <time :datetime="event.occurred_at">{{ absolute(event.occurred_at) }}</time>
+                            </dd>
+                        </div>
+                        <div v-if="event.release" class="flex justify-between gap-4">
+                            <dt class="text-muted-foreground">Release</dt>
+                            <dd class="truncate font-mono">
+                                <Link :href="releaseUrl(event.release)" class="hover:underline">{{
+                                    event.release
+                                }}</Link>
+                            </dd>
+                        </div>
+                        <div v-if="event.sdk" class="flex justify-between gap-4">
+                            <dt class="text-muted-foreground">SDK</dt>
+                            <dd class="truncate text-right">{{ event.sdk }}</dd>
+                        </div>
+                    </template>
+                </dl>
+            </Card>
+
+            <Card v-if="environments.length" title="Occurrences">
+                <ul class="flex flex-col gap-2 text-sm">
+                    <li v-for="env in environments" :key="env.environment" class="flex items-center gap-2">
+                        <span class="size-2 rounded-sm bg-data-error" aria-hidden="true" />
+                        <span class="flex-1 truncate">{{ environmentLabel(env.environment) }}</span>
+                        <span class="font-mono tabular-nums">{{ env.times_seen.toLocaleString('en') }}</span>
+                    </li>
+                </ul>
+            </Card>
+
+            <template v-if="event">
                 <Card v-if="event.trace_id" title="Trace">
                     <p class="font-mono text-xs break-all text-muted-foreground">{{ event.trace_id }}</p>
                     <Button v-if="traceUrl" variant="secondary" size="sm" :href="traceUrl" class="mt-3"
@@ -392,38 +572,38 @@ const timeline = computed(() => {
                     <p v-else class="mt-2 text-xs text-muted-foreground">No transaction of this trace was received.</p>
                 </Card>
                 <PayloadDetails :details="event" only="context" />
-                <Card title="Grouped by" description="Events with the same parts belong to this issue.">
-                    <ol class="list-inside list-decimal font-mono text-xs">
-                        <li v-for="(part, i) in issue.fingerprint_parts" :key="i" class="break-all">{{ part }}</li>
+            </template>
+            <Card title="Grouped by" description="Events with the same parts belong to this issue.">
+                <ol class="list-inside list-decimal font-mono text-xs">
+                    <li v-for="(part, i) in issue.fingerprint_parts" :key="i" class="break-all">{{ part }}</li>
+                </ol>
+            </Card>
+            <Card
+                v-if="merged.length"
+                title="Merged fingerprints"
+                description="Issues merged into this one: their events, and new ones with their fingerprint, are here."
+            >
+                <div v-for="(m, i) in merged" :key="i" class="mb-3 last:mb-0">
+                    <p class="text-sm">{{ m.title }}</p>
+                    <ol class="list-inside list-decimal font-mono text-xs text-muted-foreground">
+                        <li v-for="(part, j) in m.fingerprint_parts" :key="j" class="break-all">{{ part }}</li>
                     </ol>
-                </Card>
-                <Card
-                    v-if="merged.length"
-                    title="Merged fingerprints"
-                    description="Issues merged into this one: their events, and new ones with their fingerprint, are here."
-                >
-                    <div v-for="(m, i) in merged" :key="i" class="mb-3 last:mb-0">
-                        <p class="text-sm">{{ m.title }}</p>
-                        <ol class="list-inside list-decimal font-mono text-xs text-muted-foreground">
-                            <li v-for="(part, j) in m.fingerprint_parts" :key="j" class="break-all">{{ part }}</li>
-                        </ol>
-                    </div>
-                </Card>
-                <Card title="History">
-                    <ol class="flex flex-col gap-2 text-sm">
-                        <li v-for="(entry, i) in timeline" :key="i">
-                            <p>{{ entry.text }}</p>
-                            <p
-                                v-if="entry.note"
-                                class="mt-1 border-l-2 pl-2 text-xs break-words whitespace-pre-wrap text-muted-foreground"
-                            >
-                                {{ entry.note }}
-                            </p>
-                            <p class="text-xs text-muted-foreground"><RelativeTime :at="entry.at" /></p>
-                        </li>
-                    </ol>
-                </Card>
-            </aside>
-        </div>
-    </template>
+                </div>
+            </Card>
+            <Card title="History">
+                <ol class="flex flex-col gap-2 text-sm">
+                    <li v-for="(entry, i) in timeline" :key="i">
+                        <p>{{ entry.text }}</p>
+                        <p
+                            v-if="entry.note"
+                            class="mt-1 border-l-2 pl-2 text-xs break-words whitespace-pre-wrap text-muted-foreground"
+                        >
+                            {{ entry.note }}
+                        </p>
+                        <p class="text-xs text-muted-foreground"><RelativeTime :at="entry.at" /></p>
+                    </li>
+                </ol>
+            </Card>
+        </aside>
+    </div>
 </template>
