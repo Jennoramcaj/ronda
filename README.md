@@ -7,11 +7,10 @@ richieste e query, N+1, HTTP in uscita, cache, trace dal browser al server,
 job, comandi, scheduler, log, release health; un server MCP per Claude Code e Codex. Progetto
 personale, repository privato, senza licenza.
 
-Quattro processi da una sola immagine:
-- `ingest`, Go puro, pubblico, riceve gli envelope degli SDK;
-- `web`, la dashboard Laravel Go + Inertia + Vue, solo sulla tailnet;
-- `worker`, alert, stati dei monitor e manutenzione;
-- `mcp`, pubblico, il server MCP con le chiavi API personali (solo `POST /mcp` e `/healthz`).
+Tre processi da una sola immagine, pubblici dietro il proxy di Coolify (nessuna VPN):
+- `ingest`, Go puro, riceve gli envelope degli SDK;
+- `web`, la dashboard Laravel Go + Inertia + Vue, e su `/mcp` il server MCP con le chiavi API personali;
+- `worker`, alert, stati dei monitor e manutenzione, senza porte.
 
 Il database è PostgreSQL con TimescaleDB, come risorsa separata di Coolify.
 
@@ -52,8 +51,7 @@ laravel dev
 # Ingest su http://127.0.0.1:8090, dalla radice (una volta: alter role ronda_ingest login password 'ronda_ingest';)
 RONDA_DATABASE_URL=postgres://ronda_ingest:ronda_ingest@127.0.0.1:5433/ronda go run ./apps/ingest/cmd/ingest
 
-# Server MCP su http://127.0.0.1:8095/mcp, da apps/web; la chiave da Settings → API keys (docs/mcp.md)
-go run . ronda:mcp
+# Server MCP: http://localhost:8000/mcp della dashboard; la chiave da Settings → API keys (docs/mcp.md)
 
 # Progetto e DSN da console, da apps/web (--owner per un'organizzazione nuova)
 go run . ronda:project:create --org=Acme --owner=tu@example.com --project=Shop --platform=laravel

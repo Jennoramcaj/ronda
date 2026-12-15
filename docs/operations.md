@@ -4,7 +4,7 @@ Le operazioni ricorrenti su un'istanza in produzione. Il primo deploy e i dettag
 [`deploy.md`](deploy.md); le decisioni in [`architecture.md`](architecture.md).
 
 Nei comandi, `$DB` è il container della risorsa database (l'UUID della risorsa, `docker ps` lo mostra),
-`$WEB`, `$WORKER`, `$INGEST` e `$MCP` i container dei quattro servizi della risorsa Compose.
+`$WEB`, `$WORKER` e `$INGEST` i container dei tre servizi della risorsa Compose.
 
 ## Aggiornare Ronda
 
@@ -14,7 +14,7 @@ Nei comandi, `$DB` è il container della risorsa database (l'UUID della risorsa,
 3. Avvia a mano il job **deploy** della pipeline: chiama il webhook di Coolify, che scarica
    `RONDA_IMAGE` e ricrea i servizi. `web` e `worker` eseguono le migrazioni nuove all'avvio, una volta
    sola anche se partono insieme.
-4. Controlla: i quattro servizi `healthy` in Coolify; il footer della dashboard e `/healthz` mostrano lo sha
+4. Controlla: i tre servizi `healthy` in Coolify; il footer della dashboard (dopo il login) mostra lo sha
    nuovo; la prima riga di log di ogni servizio ha la versione.
 
 Le migrazioni sono solo additive: aggiungono tabelle e colonne, mai le tolgono o le rinominano nella
@@ -35,8 +35,7 @@ vecchio ignora le colonne nuove: le attività degli utenti ancora nell'outbox no
 trigger delle sue regole e si scartano, le mail personali ancora in coda falliscono ("the channel was
 deleted"), e i webhook di progetto compaiono tra i canali dell'organizzazione finché si torna avanti.
 
-Tornando a un'immagine di prima della 4E (server MCP), il comando `ronda:mcp` non esiste: il servizio
-`mcp` non parte (toglilo dalla Compose, o lascialo fermo, finché si torna avanti). Le chiavi e il loro
+Tornando a un'immagine di prima della 4E (server MCP), `/mcp` risponde `404`: le chiavi e il loro
 registro restano nel database, inutilizzati; le righe di cronologia scritte via API key mostrano l'azione
 senza "via API key" né la nota.
 
@@ -52,8 +51,9 @@ senza "via API key" né la nota.
   ```
 
   Tutte le chiavi di un utente: `update api_keys set revoked_at = now() where revoked_at is null and
-  user_id = (select id from users where email = '<email>');`. Per chiudere il server a tutti, ferma il
-  servizio `mcp` in Coolify: dashboard e ingest non ne dipendono.
+  user_id = (select id from users where email = '<email>');`. Per chiudere il server MCP a tutti, revoca
+  tutte le chiavi: `update api_keys set revoked_at = now() where revoked_at is null;` (la dashboard
+  continua a funzionare).
 - **Registro delle chiamate**: ognuno vede le ultime 100 delle sue chiavi in Settings → API keys →
   Activity; il worker tiene 30 giorni (`api.prune`). Per una chiave, con l'esito di ogni chiamata
   (`ok`, `error` per input sbagliato o non trovato, `denied` per permesso, `limited` per rate limit):
@@ -67,7 +67,7 @@ senza "via API key" né la nota.
 
   Le modifiche alle issue fatte via chiave sono nella cronologia della issue ("via API key <nome>", con
   la nota); le richieste senza chiave valida non hanno righe (non c'è una chiave): le conta il limite per
-  IP in memoria, e i `401` sono nei log di `mcp`.
+  IP in memoria, e i `401` sono nei log di `web`.
 
 ## Aggiornare il database
 
@@ -151,8 +151,7 @@ per timestamp troppo vecchi (`too_old`: l'orologio dell'host o una coda offline 
 | Nessun alert | Alerts dell'organizzazione e regola del progetto; consegne `failed` | `last_error` della consegna dice perché (URL rifiutato, SMTP, 4xx del webhook); "Send test notification" prova il canale |
 | Monitor sempre `unknown` | worker | senza worker gli stati non si calcolano |
 | Un client MCP riceve `401` | Settings → API keys: la chiave è revocata o scaduta | una chiave nuova; con Claude Code, `claude mcp remove ronda` e il comando del dialog. Se il client chiede un login OAuth, l'header `Authorization` non arriva: controlla la configurazione (`docs/mcp.md`) |
-| Un client MCP riceve `429` | log di `mcp`, registro della chiave | 120 chiamate al minuto per chiave, 20 scritture; 20 tentativi falliti al minuto per IP: un client in loop, o un proxy non fidato (`RONDA_MCP_TRUSTED_PROXIES`) che fa sembrare tutti lo stesso IP |
-| `mcp` `unhealthy` | log di `mcp` | database irraggiungibile, o `RONDA_MCP_URL` diverso dal dominio (l'healthcheck manda quell'host) |
+| Un client MCP riceve `429` | log di `web`, registro della chiave | 120 chiamate al minuto per chiave, 20 scritture; 20 tentativi falliti al minuto per IP: un client in loop, o un proxy non fidato (`RONDA_WEB_TRUSTED_PROXIES`) che fa sembrare tutti lo stesso IP |
 | Disco che si riempie | Storage | compressione o retention ferme (job), o un progetto che manda più del previsto (Usage) |
 
 **Job di TimescaleDB** (refresh degli aggregati, compressione, retention):

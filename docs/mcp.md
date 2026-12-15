@@ -4,8 +4,9 @@ Il server MCP di Ronda fa leggere a un agente (Claude Code, Codex, ogni client M
 le performance e i log dei tuoi progetti, e, se lo permetti, gli fa risolvere, ignorare, riaprire e
 assegnare le issue a nome tuo. Le decisioni sono in [`architecture.md`](architecture.md#server-mcp).
 
-L'indirizzo è il dominio del servizio `mcp` (in produzione `https://mcp.example.com/mcp`, in locale
-`http://127.0.0.1:18095/mcp`): la pagina delle chiavi lo mostra già nei comandi.
+L'indirizzo è `/mcp` sul dominio della dashboard (in produzione `https://ronda.example.com/mcp`, nella
+prova locale `http://localhost:18080/mcp`, in sviluppo `http://localhost:8000/mcp`): la pagina delle
+chiavi lo mostra già nei comandi.
 
 ## 1. Una chiave
 
@@ -25,7 +26,7 @@ database c'è solo il suo hash. Al massimo 20 chiavi attive per utente.
 ## 2. Claude Code
 
 ```sh
-claude mcp add --transport http --scope user ronda https://mcp.example.com/mcp \
+claude mcp add --transport http --scope user ronda https://ronda.example.com/mcp \
   --header "Authorization: Bearer ronda_…"
 claude mcp list          # ronda: … - ✓ Connected
 ```
@@ -39,7 +40,7 @@ nell'ambiente di ognuno:
   "mcpServers": {
     "ronda": {
       "type": "http",
-      "url": "https://mcp.example.com/mcp",
+      "url": "https://ronda.example.com/mcp",
       "headers": { "Authorization": "Bearer ${RONDA_API_KEY}" }
     }
   }
@@ -53,7 +54,7 @@ I prompt diventano comandi: `/mcp__ronda__fix_issue <URL della issue>` e
 
 ```sh
 export RONDA_API_KEY=ronda_…          # nel profilo della shell, non in un repository
-codex mcp add ronda --url https://mcp.example.com/mcp --bearer-token-env-var RONDA_API_KEY
+codex mcp add ronda --url https://ronda.example.com/mcp --bearer-token-env-var RONDA_API_KEY
 codex mcp list
 ```
 
@@ -61,7 +62,7 @@ Oppure in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.ronda]
-url = "https://mcp.example.com/mcp"
+url = "https://ronda.example.com/mcp"
 bearer_token_env_var = "RONDA_API_KEY"
 ```
 

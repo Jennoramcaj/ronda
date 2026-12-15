@@ -10,10 +10,11 @@ Tre servizi in una risorsa Docker Compose, con la stessa immagine:
 | Servizio | Comando | Rete |
 |---|---|---|
 | `ingest` | `ronda-ingest` | dominio pubblico in HTTPS tramite il proxy di Coolify |
-| `web` | `ronda-web ronda:web` | solo `127.0.0.1:${RONDA_WEB_PORT}` dell'host, pubblicato da `tailscale serve` |
+| `web` | `ronda-web ronda:web` | dominio pubblico in HTTPS tramite il proxy di Coolify: la dashboard e il server MCP su `/mcp` |
 | `worker` | `ronda-web ronda:worker` | nessuna porta |
 
-Il database è una risorsa separata di Coolify.
+Il database è una risorsa separata di Coolify. Tutto è pubblico, dietro il proxy di Coolify: nessuna
+VPN, nessuna porta pubblicata sull'host.
 
 ## Il primo deploy, in ordine
 
@@ -26,8 +27,7 @@ esistono solo dopo la risorsa.
      git@gitlab.com:<group>/ronda.git && git push -u origin main`.
    - Il Container Registry è attivo di default (Settings → General → Visibility: Container registry).
    - La pipeline (`.gitlab-ci.yml`) vuole un runner con executor Docker e Docker-in-Docker: vanno bene i
-     runner condivisi di GitLab.com, altrimenti un runner tuo privilegiato (meglio nella tailnet:
-     sezione 9).
+     runner condivisi di GitLab.com, altrimenti un runner tuo privilegiato (sezione 9).
    - Il primo push fa girare test, govulncheck, controlli del frontend e l'immagine
      `registry.gitlab.com/<group>/ronda:<sha>` più `:latest`. Aspetta la pipeline verde.
 2. **GitLab: deploy token** con scope `read_registry` (Settings → Repository → Deploy tokens), e login
@@ -35,15 +35,16 @@ esistono solo dopo la risorsa.
 3. **Coolify: risorsa database** con l'immagine fissata, `PGDATA` e `--user root`, la memoria, il
    setup con `deploy/db-setup.sql` e il test di persistenza ([2. Risorsa database](#2-risorsa-database)).
 4. **Coolify: risorsa Compose** con `deploy/compose.yml`, "Connect To Predefined Network", le
-   variabili di `deploy/ronda.env.example` e i domini di ingest e del server MCP
+   variabili di `deploy/ronda.env.example` e i domini della dashboard e di ingest
    ([3. Risorsa Compose](#3-risorsa-compose)). Al primo avvio `web` e `worker` eseguono le migrazioni;
-   `mcp` parte quando `web` è sano; `ingest` aspetta il passo 6.
-5. **Tailscale:** `tailscale serve` verso la porta di `web`, `APP_URL` con l'indirizzo della tailnet,
-   riavvio di `web` e `worker` ([4. Dashboard sulla tailnet](#4-dashboard-sulla-tailnet)).
-6. **Primo avvio:** password di `ronda_ingest` e riavvio di `ingest`, primo utente (diventa admin
-   dell'istanza), organizzazione, 2FA, mail di prova ([5. Primo avvio](#5-primo-avvio)).
-7. **Proxy fidati:** leggi le sottoreti reali e restringi `RONDA_INGEST_TRUSTED_PROXIES`,
-   `RONDA_WEB_TRUSTED_PROXIES` e `RONDA_MCP_TRUSTED_PROXIES` (passo 3.5), poi Redeploy.
+   `ingest` aspetta il passo 6.
+5. **Dashboard pubblica e primo utente, subito:** appena `web` è `healthy`, controlla il dominio e
+   registra il primo utente, che diventa admin dell'istanza: finché non esiste, la registrazione è
+   aperta a chiunque raggiunga il dominio ([4. Dashboard pubblica](#4-dashboard-pubblica)).
+6. **Primo avvio:** password di `ronda_ingest` e riavvio di `ingest`, organizzazione, 2FA, mail di
+   prova ([5. Primo avvio](#5-primo-avvio)).
+7. **Proxy fidati:** leggi la sottorete reale e restringi `RONDA_INGEST_TRUSTED_PROXIES` e
+   `RONDA_WEB_TRUSTED_PROXIES` (passo 3.5), poi Redeploy.
 8. **Smoke test** con la sandbox ([6. Smoke test](#6-smoke-test)) e **monitoraggio** con Uptime Kuma
    ([7. Monitoraggio](#7-monitoraggio)).
 9. **Backup** verso S3 e prova di ripristino del primo backup ([8. Backup e ripristino](#8-backup-e-ripristino)).
@@ -62,8 +63,6 @@ guardare quando qualcosa non va) sono in [`docs/operations.md`](operations.md).
 ## 1. Requisiti
 
 - Un server collegato a Coolify (v4), con almeno 2 GB di RAM: 1 GB al database, il resto ai servizi.
-- Tailscale installato e collegato sull'host (`tailscale up`), con **MagicDNS** e **HTTPS Certificates**
-  attivi nella console della tailnet (DNS → HTTPS Certificates).
 - Il progetto su GitLab con il Container Registry attivo e la pipeline (`.gitlab-ci.yml`) verde su `main`.
 - Un **deploy token** del progetto (Settings → Repository → Deploy tokens) con lo scope
   `read_registry`. Sul server, come l'utente che esegue Docker per Coolify:
@@ -74,8 +73,8 @@ guardare quando qualcosa non va) sono in [`docs/operations.md`](operations.md).
 
   **Verifica** che Coolify usi queste credenziali per scaricare l'immagine (altrimenti aggiungile in
   Coolify, se la versione ha una sezione per i registry privati).
-- Un dominio per ingest (es. `ingest.example.com`) e uno per il server MCP (es. `mcp.example.com`),
-  con un record DNS verso il server.
+- Due domini con un record DNS verso il server: uno per la dashboard (es. `ronda.example.com`, che
+  serve anche il server MCP su `/mcp`) e uno per ingest (es. `ingest.example.com`, l'host dei DSN).
 - Un account SMTP per le mail (reset, inviti, alert) e un bucket S3 per i backup.
 
 ## 2. Risorsa database
@@ -171,53 +170,55 @@ guardare quando qualcosa non va) sono in [`docs/operations.md`](operations.md).
 
    - `DATABASE_URL` con `ronda` e `RONDA_DATABASE_URL` con `ronda_ingest`, entrambi verso
      `<container-del-database>:5432/ronda`;
-   - `APP_URL` come al passo 4; `RONDA_INGEST_URL=https://ingest.example.com`;
-     `RONDA_MCP_URL=https://mcp.example.com`;
-   - `RONDA_INGEST_TRUSTED_PROXIES`, `RONDA_WEB_TRUSTED_PROXIES` e `RONDA_MCP_TRUSTED_PROXIES`,
-     obbligatorie: al primo avvio metti provvisoriamente le sottoreti del passo 5, poi restringile.
-4. **Domini pubblici**: nel servizio `ingest` imposta il dominio `https://ingest.example.com`
-   (`SERVICE_FQDN_INGEST_8090` indica a Coolify la porta 8090), nel servizio `mcp` il dominio
-   `https://mcp.example.com` (`SERVICE_FQDN_MCP_8095`, porta 8095): lo stesso di `RONDA_MCP_URL`, l'unico
-   host a cui `mcp` risponde. `web` e `worker` restano senza dominio.
-5. **Proxy fidati**, uno per servizio, ognuno solo il suo proxy (senza, ogni browser condivide un solo
-   limite per IP in ingest e ogni utente un solo limite di login in web):
+   - `APP_URL=https://ronda.example.com` (senza `/` finale); `RONDA_INGEST_URL=https://ingest.example.com`;
+   - `RONDA_INGEST_TRUSTED_PROXIES` e `RONDA_WEB_TRUSTED_PROXIES`, obbligatorie: al primo avvio metti
+     provvisoriamente la sottorete del passo 5, poi restringila.
+4. **Domini pubblici**: nel servizio `web` imposta il dominio `https://ronda.example.com`
+   (`SERVICE_FQDN_WEB_8080` indica a Coolify la porta 8080), lo stesso di `APP_URL`, l'unico host a cui
+   `web` risponde in produzione; nel servizio `ingest` il dominio `https://ingest.example.com`
+   (`SERVICE_FQDN_INGEST_8090`, porta 8090). `worker` resta senza dominio. Se Coolify non legge la porta
+   dalla variabile, scrivila nel dominio: `https://ronda.example.com:8080` e
+   `https://ingest.example.com:8090` (Coolify instrada su quella porta e pubblica il dominio sulla 443).
+5. **Proxy fidati**: per entrambi i servizi la sottorete della rete di Coolify, dove gira il suo proxy
+   (senza, ogni browser condivide un solo limite per IP in ingest, e ogni utente un solo limite di login
+   e di tentativi falliti su `/mcp` in web):
 
    ```sh
-   docker network inspect coolify -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'              # RONDA_INGEST_TRUSTED_PROXIES e RONDA_MCP_TRUSTED_PROXIES: il proxy di Coolify
-   docker network inspect <rete-della-risorsa> -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' # RONDA_WEB_TRUSTED_PROXIES: il gateway, come /32
+   docker network inspect coolify -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'   # RONDA_INGEST_TRUSTED_PROXIES e RONDA_WEB_TRUSTED_PROXIES
    ```
 
-   Il gateway è l'unico indirizzo da cui `tailscale serve` raggiunge `web`: fidandosi solo di lui, gli
-   altri container sulla rete di Coolify non possono fingersi un altro client.
+   Restringila, se vuoi, all'IP del container del proxy (`docker inspect coolify-proxy -f
+   '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}'`, come `/32`): così nessun altro container
+   sulla rete di Coolify può fingersi un altro client. L'IP del proxy cambia se il container viene
+   ricreato con un indirizzo diverso; la sottorete no.
 
 6. Il primo avvio di `ingest` aspetta il passo 5 (password di `ronda_ingest`): finché non riesce a
    collegarsi resta `unhealthy` e riprova da solo.
 
-## 4. Dashboard sulla tailnet
+## 4. Dashboard pubblica
 
-`web` ascolta solo su `127.0.0.1:${RONDA_WEB_PORT}` dell'host (default 8080). Controlla prima che la
-porta sia libera (il proxy di Coolify ne usa alcune), poi, sull'host, con la stessa porta:
-
-```sh
-sudo ss -ltnp | grep ':8080 '                              # nessuna riga prima del primo avvio
-sudo tailscale serve --bg --https=443 http://127.0.0.1:8080
-tailscale serve status
-```
-
-Chi raggiunge la dashboard lo decidono le ACL della tailnet: limita l'accesso all'host sulla porta 443
-ai dispositivi che servono.
-
-L'indirizzo è `https://<nome-host>.<tailnet>.ts.net`: mettilo in `APP_URL` (senza `/` finale) e
-riavvia `web` e `worker`. Il server in produzione risponde solo a quell'host. Verifica, da un dispositivo
-della tailnet:
+`web` non pubblica porte sull'host: lo raggiunge solo il proxy di Coolify, dal dominio del passo 3.4.
+Appena `web` è `healthy`, dal tuo computer:
 
 ```sh
-curl -s https://<nome-host>.<tailnet>.ts.net/healthz        # {"status":"ok","version":"<sha>"}
-curl -s -o /dev/null -w '%{http_code}\n' http://<ip-pubblico-del-server>:8080/healthz   # nessuna risposta
+curl -s https://ronda.example.com/healthz                                   # {"status":"ok"}
+curl -sI https://ronda.example.com/login | grep -i strict-transport-security  # HSTS: il proxy è fidato
 ```
 
-`tailscale serve` passa `X-Forwarded-For` e `X-Forwarded-Proto`: con `RONDA_WEB_TRUSTED_PROXIES` giusto la
-dashboard vede HTTPS (cookie `Secure`, HSTS) e l'IP del dispositivo per i rate limit.
+Poi **registra subito il primo utente** da `https://ronda.example.com/register`: la registrazione è
+aperta finché non esiste un utente, a chiunque raggiunga il dominio, e il primo diventa admin
+dell'istanza. Dopo, si entra solo su invito. Se la pagina di registrazione dice che è chiusa e non
+l'hai fatto tu, qualcuno è arrivato prima: ferma la risorsa, svuota il database (`migrate:fresh` o una
+risorsa nuova) e ricomincia.
+
+La dashboard è su internet: login e sfida 2FA hanno limiti per IP, per email e per utente, le sessioni
+scadono dopo 7 giorni senza richieste. Attiva la **2FA** (passo 5.4) per l'admin e chiedila a chi
+inviti.
+
+Il proxy di Coolify passa `X-Forwarded-For` e `X-Forwarded-Proto`: con `RONDA_WEB_TRUSTED_PROXIES` giusto
+la dashboard vede HTTPS (cookie `Secure`, HSTS) e l'IP del client per i rate limit. La versione in
+esecuzione si legge nel footer della dashboard, dopo il login, e nella prima riga di log di `web`
+(`ronda starting`); `/healthz`, pubblico, non la dice.
 
 ## 5. Primo avvio
 
@@ -231,8 +232,8 @@ dashboard vede HTTPS (cookie `Secure`, HSTS) e l'IP del dispositivo per i rate l
    ```
 
    La stessa password va in `RONDA_DATABASE_URL`. Riavvia `ingest` e attendi `healthy`.
-2. **Registra subito il primo utente** da `https://<nome-host>.<tailnet>.ts.net/register`: la
-   registrazione è aperta finché non esiste un utente, e il primo diventa admin dell'istanza.
+2. Il primo utente l'hai registrato al passo 4 (se non l'hai fatto, fallo ora da
+   `https://ronda.example.com/register`).
 3. Dopo la registrazione la dashboard chiede la prima **organizzazione**: creala.
 4. Attiva la **2FA** dal menu dell'account (Two-factor authentication → Set up): chiede la password,
    poi il codice dell'app; conserva i codici di recupero.
@@ -270,13 +271,12 @@ dashboard vede HTTPS (cookie `Secure`, HSTS) e l'IP del dispositivo per i rate l
 
 ## 7. Monitoraggio
 
-Con Uptime Kuma (su un nodo della tailnet, per raggiungere anche la dashboard):
+Con Uptime Kuma, da qualunque posto (tutti gli URL sono pubblici):
 
 | Monitor | Tipo | URL | Allarme |
 |---|---|---|---|
 | Ingest | HTTP(s) | `https://ingest.example.com/healthz` | non 200: ingest fermo o database irraggiungibile |
-| Dashboard | HTTP(s) | `https://<nome-host>.<tailnet>.ts.net/healthz` | non 200: web fermo o database irraggiungibile |
-| Server MCP | HTTP(s) | `https://mcp.example.com/healthz` | non 200: mcp fermo o database irraggiungibile |
+| Dashboard e server MCP | HTTP(s) | `https://ronda.example.com/healthz` | non 200: web fermo o database irraggiungibile |
 | Eventi persi | HTTP(s) - Keyword | `https://ingest.example.com/metrics`, parola `ronda_ingest_events_dropped_total 0` | la parola manca: ingest ha perso eventi |
 
 Intervallo 60 secondi. Note:
@@ -459,7 +459,7 @@ di `main`**. Chiama il webhook di Coolify, che scarica `RONDA_IMAGE` (`latest`, 
 all'avvio. Anche un **Redeploy** fatto da Coolify per altri motivi scarica l'ultima `latest`: per
 fissare una versione, metti in `RONDA_IMAGE` il suo tag sha. `COOLIFY_WEBHOOK` è un URL `https` (il job
 rifiuta `http`, che manderebbe il token in chiaro), e l'API di Coolify, se è raggiungibile da internet
-per i runner condivisi di GitLab, va protetta: meglio un runner nella tailnet e Coolify non esposto. **Verifica** al primo rilascio che Coolify scarichi davvero l'immagine nuova
+per i runner condivisi di GitLab, va protetta: un token con il solo permesso di deploy, e se puoi un runner tuo sul server invece dei condivisi. **Verifica** al primo rilascio che Coolify scarichi davvero l'immagine nuova
 con lo stesso tag `latest` (altrimenti metti in `RONDA_IMAGE` il tag sha a ogni rilascio).
 
 Prima di un rilascio con migrazioni, controlla che il backup notturno sia recente o premi **Backup
@@ -535,8 +535,8 @@ avvio:
    le spegne da Account → Notifications.
 9. **Server MCP** (facoltativo). Ognuno crea le sue chiavi in Settings → API keys (scadenza obbligatoria,
    sola lettura o lettura e scrittura, tutte le organizzazioni o alcune) e collega Claude Code o Codex con
-   i comandi del dialog: [`docs/mcp.md`](mcp.md). Prova `list_projects` da un client; l'admin vede tutte
-   le chiavi in `/admin/api-keys`.
+   i comandi del dialog (l'indirizzo è `https://ronda.example.com/mcp`): [`docs/mcp.md`](mcp.md). Prova
+   `list_projects` da un client; l'admin vede tutte le chiavi in `/admin/api-keys`.
 
 **Spazio.**
 - Uno span occupa circa 300 byte con i suoi indici finché il suo chunk non è compresso (il primo
@@ -582,18 +582,19 @@ Non provabile in locale; da controllare al primo deploy, in quest'ordine:
 2. Il test di persistenza (passo 2.6) passa dopo Restart **e** dopo Redeploy.
 3. Coolify scarica l'immagine dal registry GitLab con il deploy token (passo 1).
 4. **Connect To Predefined Network** fa risolvere l'hostname del database dai servizi della Compose.
-5. `SERVICE_FQDN_INGEST_8090` e `SERVICE_FQDN_MCP_8095` instradano i due domini sulle porte 8090 e
-   8095 con HTTPS (certificato di Coolify) e la Compose non ottiene altri domini. Dal tuo computer
-   `curl -s -o /dev/null -w '%{http_code}' https://mcp.example.com/healthz` è `200`, `…/login` e
-   `…/.well-known/oauth-authorization-server` sono `404`.
-6. La pubblicazione `127.0.0.1:${RONDA_WEB_PORT}:8080` resta su loopback (Coolify non la riscrive) e
-   `tailscale serve` la raggiunge.
+5. `SERVICE_FQDN_WEB_8080` (scritta nella forma a mappa, `SERVICE_FQDN_WEB_8080:`, perché `web` unisce
+   le variabili comuni) e `SERVICE_FQDN_INGEST_8090` instradano i due domini sulle porte 8080 e 8090 con
+   HTTPS (certificato di Coolify), e `worker` non ottiene un dominio; altrimenti la porta nel dominio
+   (passo 3.4). Dal tuo computer `https://ronda.example.com/healthz` è `200`,
+   `…/.well-known/oauth-authorization-server` è `404` e `curl -s -o /dev/null -w '%{http_code}' -X POST
+   https://ronda.example.com/mcp` è `401`.
+6. Nessuna porta di `web` sull'host: `http://<ip-pubblico-del-server>:8080/healthz` non risponde, la
+   dashboard si raggiunge solo dal dominio in HTTPS.
 7. I proxy fidati (passo 3.5): con la dashboard su HTTPS la risposta ha l'header
    `Strict-Transport-Security`, e il rate limit di ingest vede l'IP del client e non quello del proxy.
 7b. Coolify non dà a ogni servizio tutte le variabili della risorsa: `ingest` deve avere solo le sue,
-   senza `APP_KEY` né `DATABASE_URL` (`docker inspect <container-di-ingest> --format '{{.Config.Env}}'`);
-   `mcp` solo le sue, senza `MAIL_*` né `RONDA_WEB_TRUSTED_PROXIES`.
-7c. Il proxy di Coolify non bufferizza né taglia le risposte di `mcp` (JSON, fino a qualche decina di KB):
+   senza `APP_KEY` né `DATABASE_URL` (`docker inspect <container-di-ingest> --format '{{.Config.Env}}'`).
+7c. Il proxy di Coolify non bufferizza né taglia le risposte di `/mcp` (JSON, fino a qualche decina di KB):
    `claude mcp list` dal tuo computer mostra `ronda` connesso, e una chiamata a `list_issues` risponde.
 8. Gli healthcheck dei binari compaiono in Coolify e i servizi diventano `healthy`.
 9. I backup programmati conservano proprietari e `GRANT` (passo 8.4): la prova di ripristino del primo
