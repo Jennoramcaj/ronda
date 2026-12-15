@@ -212,6 +212,8 @@ go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chi
   attraverso il progetto (`issues.Find`), gli eventi attraverso il fingerprint della issue.
 - Un evento arriva al frontend solo come `telemetry.EventView`, struttura fissa e troncata: mai il
   payload o sue parti in altre props. Nuovi campi dell'evento si aggiungono lì, con un limite.
+- Le select sono sempre `SelectField` (la Select di shadcn-vue, `components/ui/select`), mai `<select>` nativa né
+  NativeSelect.
 - I grafici usano ECharts con import mirati (`resources/js/lib/echarts.ts`), caricati in modo asincrono;
   le dimensioni vanno su un contenitore, perché lo stile di `vue-echarts` vince sulle utility Tailwind.
 - I test che hanno bisogno di eventi li inseriscono dalle fixture vere con `storeEvent`
