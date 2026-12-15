@@ -66,14 +66,3 @@ func noBatches(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
-
-// Only serves the endpoint and the health check, and answers 404 to
-// everything else before it reaches the application, whatever routes the
-// framework adds by itself.
-func Only(app http.Handler) http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle("POST /mcp", app)
-	mux.Handle("GET /healthz", app)
-	mux.Handle("/", http.NotFoundHandler())
-	return mux
-}

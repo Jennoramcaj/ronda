@@ -10,9 +10,9 @@ import (
 
 	"app/handlers/admin"
 	"app/handlers/alertchannels"
-	"app/handlers/apikeys"
 	"app/handlers/alertmutes"
 	"app/handlers/alertrules"
+	"app/handlers/apikeys"
 	"app/handlers/caches"
 	"app/handlers/channelsecrets"
 	"app/handlers/channeltests"

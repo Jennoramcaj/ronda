@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/rate"
 
+	"app/database/factories"
 	"app/models"
 )
 
@@ -71,10 +72,14 @@ func TestMCPShowsAPayloadsTraceIDOnlyWhenItIsOne(t *testing.T) {
 	}
 }
 
-func TestMCPHealthCheckShowsNoVersion(t *testing.T) {
+// The dashboard is public (4F): the version only to signed-in users.
+func TestPublicPagesShowNoVersion(t *testing.T) {
 	s := newMCP(t)
 	res := s.Get("/healthz").AssertOK()
 	if strings.Contains(res.Body, "version") || !strings.Contains(res.Body, `"ok"`) {
 		t.Errorf("healthz = %s", res.Body)
 	}
+	user := s.Create(factories.User)
+	s.Get("/login").AssertOK().AssertInertia("auth/Login").AssertPropMissing("version")
+	s.ActingAs(&user).Get("/settings/api-keys").AssertOK().AssertProp("version", "dev")
 }

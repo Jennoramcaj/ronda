@@ -127,57 +127,39 @@ func TestMCPRateLimits(t *testing.T) {
 	}
 }
 
-func TestMCPServesNothingButItsEndpoint(t *testing.T) {
+func TestMCPIsARouteWithoutSessionOrOAuth(t *testing.T) {
 	s := newMCP(t)
-	s.Get("/healthz").AssertOK()
-	// Through the server, as in production: everything but the endpoint is 404.
-	paths := []string{
-		"/", "/login", "/register", "/settings", "/settings/api-keys", "/admin", "/admin/api-keys", "/orgs/acme",
-		"/orgs/acme/projects/shop", "/invitations/x", "/up", "/storage/x", "/build/manifest.json", "/favicon.ico",
-		"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
-		"/.well-known/oauth-authorization-server", "/.well-known/openid-configuration",
-	}
-	for _, path := range paths {
-		r := httptest.NewRequest(http.MethodGet, path, nil)
-		if res, _ := (throughClient{client: s.Client}).RoundTrip(r); res.StatusCode != http.StatusNotFound {
-			t.Errorf("GET %s: %d", path, res.StatusCode)
-		}
-	}
-	for _, path := range []string{"/login", "/register", "/settings/api-keys", "/logout", "/broadcasting/auth"} {
-		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader("email=a%40example.com&password=password"))
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		if res, _ := (throughClient{client: s.Client}).RoundTrip(r); res.StatusCode != http.StatusNotFound {
-			t.Errorf("POST %s: %d", path, res.StatusCode)
-		}
-	}
-	// And the application itself has none of the dashboard's routes.
-	for _, path := range paths[:11] {
-		if res := s.Get(path); res.Status != http.StatusNotFound && res.Status != http.StatusMethodNotAllowed {
-			t.Errorf("the application answers GET %s: %d", path, res.Status)
-		}
-	}
-	for _, path := range []string{"/login", "/register", "/settings/api-keys", "/logout", "/broadcasting/auth"} {
-		if res := s.Post(path, form("email", "a@example.com", "password", "password")); res.Status != http.StatusNotFound {
-			t.Errorf("the application answers POST %s: %d", path, res.Status)
-		}
-	}
+	org := organization(t, s.Client, "Acme")
+	user := member(t, s.Client, &org, models.Member)
+	token, _ := apiKey(t, s.Client, &user, models.APIRead)
 
-	// In front of the application, only POST /mcp and GET /healthz go through.
-	reached := 0
-	only := mcp.Only(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached++ }))
+	// No session: no cookie on an answer, with or without a key.
+	for _, key := range []string{token, ""} {
+		if res := s.post(key, initialize); len(res.Cookies()) > 0 {
+			t.Errorf("POST /mcp (key %v) sets cookies: %v", key != "", res.Header.Values("Set-Cookie"))
+		}
+	}
+	// A session cookie doesn't stand for a key.
+	s.ActingAs(&user)
+	if res := s.post("", initialize); res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("a signed-in user without a key: %d", res.StatusCode)
+	}
+	// Only POST; and no OAuth discovery, so a client sends the key it was given.
 	for _, c := range []struct {
 		method, path string
-		through      bool
+		status       int
 	}{
-		{"POST", "/mcp", true}, {"GET", "/healthz", true}, {"GET", "/mcp", false}, {"DELETE", "/mcp", false},
-		{"GET", "/", false}, {"GET", "/settings", false}, {"POST", "/login", false}, {"GET", "/up", false},
-		{"GET", "/.well-known/oauth-authorization-server", false}, {"POST", "/mcp/", false},
+		{"GET", "/mcp", http.StatusMethodNotAllowed}, {"DELETE", "/mcp", http.StatusMethodNotAllowed},
+		{"GET", "/.well-known/oauth-protected-resource", http.StatusNotFound},
+		{"GET", "/.well-known/oauth-protected-resource/mcp", http.StatusNotFound},
+		{"GET", "/.well-known/oauth-authorization-server", http.StatusNotFound},
+		{"GET", "/.well-known/openid-configuration", http.StatusNotFound},
 	} {
-		before := reached
-		w := httptest.NewRecorder()
-		only.ServeHTTP(w, httptest.NewRequest(c.method, c.path, nil))
-		if through := reached > before; through != c.through {
-			t.Errorf("%s %s reached the application: %v (status %d)", c.method, c.path, through, w.Code)
+		r := httptest.NewRequest(c.method, c.path, nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		res, _ := (throughClient{client: s.Client}).RoundTrip(r)
+		if res.StatusCode != c.status {
+			t.Errorf("%s %s: %d, want %d", c.method, c.path, res.StatusCode, c.status)
 		}
 	}
 }

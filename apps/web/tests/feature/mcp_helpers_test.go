@@ -13,18 +13,17 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.laravel.com/laraveltest"
 
-	"app/mcp"
 	"app/tests"
 )
 
-// mcpServer is the application of ronda:mcp in a test, with the dashboard's
-// client to build its data in the same transaction.
+// mcpServer is the dashboard's application in a test, with helpers for its
+// MCP endpoint.
 type mcpServer struct {
 	*laraveltest.Client
 }
 
 func newMCP(t *testing.T) mcpServer {
-	return mcpServer{tests.NewMCP(t)}
+	return mcpServer{tests.New(t)}
 }
 
 // throughClient sends the SDK client's requests to the test application,
@@ -50,14 +49,11 @@ func (c throughClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	if c.token != "" {
 		r.Header.Set("Authorization", "Bearer "+c.token)
 	}
-	// The production composition: mcp.Only in front of the application.
 	w := httptest.NewRecorder()
-	mcp.Only(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		res := c.client.WithoutRedirects().Do(r)
-		maps.Copy(w.Header(), res.Header)
-		w.WriteHeader(res.Status)
-		io.WriteString(w, res.Body)
-	})).ServeHTTP(w, r)
+	out := c.client.WithoutRedirects().Do(r)
+	maps.Copy(w.Header(), out.Header)
+	w.WriteHeader(out.Status)
+	io.WriteString(w, out.Body)
 	res := w.Result()
 	res.Request = req
 	return res, nil

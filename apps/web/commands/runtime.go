@@ -21,7 +21,6 @@ import (
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 
-	"app/services"
 	"app/support/version"
 )
 
@@ -80,23 +79,22 @@ func heartbeat(ctx context.Context) error {
 
 // Healthcheck is the container healthcheck: there is no shell or curl in the image.
 type Healthcheck struct {
-	web, worker, mcp bool
+	web, worker bool
 }
 
 func (*Healthcheck) Name() string { return "ronda:healthcheck" }
 func (*Healthcheck) Description() string {
-	return "Check the database and the web server, the worker or the MCP server"
+	return "Check the database and the web server or the worker"
 }
 
 func (h *Healthcheck) Flags(flags *flag.FlagSet) {
 	flags.BoolVar(&h.web, "web", false, "Check the web server's /healthz")
 	flags.BoolVar(&h.worker, "worker", false, "Check that the worker's ticks ran in the last 2 minutes")
-	flags.BoolVar(&h.mcp, "mcp", false, "Check the MCP server's /healthz")
 }
 
 func (h *Healthcheck) Run(ctx context.Context, c *console.Console) error {
-	if n := btoi(h.web) + btoi(h.worker) + btoi(h.mcp); n != 1 {
-		return errors.New("pass one of --web, --worker or --mcp")
+	if h.web == h.worker {
+		return errors.New("pass --web or --worker")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -104,20 +102,7 @@ func (h *Healthcheck) Run(ctx context.Context, c *console.Console) error {
 		return fmt.Errorf("database: %w", err)
 	}
 	if h.web {
-		cfg := config.From(ctx)
-		port := cfg.Server.Port
-		if port == 0 {
-			port = 8000
-		}
-		return checkHealthz(ctx, "web", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), cfg.App.URL)
-	}
-	if h.mcp {
-		s := services.From(ctx)
-		_, port, err := net.SplitHostPort(s.MCPAddr)
-		if err != nil {
-			return fmt.Errorf("RONDA_MCP_ADDR: %w", err)
-		}
-		return checkHealthz(ctx, "mcp", net.JoinHostPort("127.0.0.1", port), s.MCPURL)
+		return checkWeb(ctx)
 	}
 	at, ok, err := cache.Get[int64](ctx, HeartbeatKey)
 	if err != nil {
@@ -132,30 +117,28 @@ func (h *Healthcheck) Run(ctx context.Context, c *console.Console) error {
 	return nil
 }
 
-func btoi(b bool) int {
-	if b {
-		return 1
+// checkWeb asks the local server for /healthz with APP_URL's host, the only
+// one a production server answers.
+func checkWeb(ctx context.Context) error {
+	cfg := config.From(ctx)
+	port := cfg.Server.Port
+	if port == 0 {
+		port = 8000
 	}
-	return 0
-}
-
-// checkHealthz asks a local server for /healthz with the host of its public
-// URL, the only one a production server answers.
-func checkHealthz(ctx context.Context, name, addr, publicURL string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port))+"/healthz", nil)
 	if err != nil {
 		return err
 	}
-	if u, err := url.Parse(publicURL); err == nil && u.Host != "" {
+	if u, err := url.Parse(cfg.App.URL); err == nil && u.Host != "" {
 		req.Host = u.Host
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s: %w", name, err)
+		return fmt.Errorf("web: %w", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: /healthz answered %d", name, res.StatusCode)
+		return fmt.Errorf("web: /healthz answered %d", res.StatusCode)
 	}
 	return nil
 }

@@ -7,9 +7,9 @@ import (
 	"app/tests"
 )
 
-func TestHealthzAnswersWithTheVersion(t *testing.T) {
+func TestHealthzAnswersWhetherTheDatabaseDoes(t *testing.T) {
 	client := tests.New(t)
-	client.Get("/healthz").AssertOK().AssertJSON(map[string]string{"status": "ok", "version": "dev"})
+	client.Get("/healthz").AssertOK().AssertJSON(map[string]string{"status": "ok"})
 	client.Get("/up").AssertOK()
 }
 

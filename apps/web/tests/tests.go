@@ -12,12 +12,6 @@ func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
 	return laraveltest.New(t, bootstrap.Options(), defaults(with)...)
 }
 
-// NewMCP is the application of the MCP server (ronda:mcp), in its own
-// database transaction like New's.
-func NewMCP(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
-	return laraveltest.New(t, bootstrap.MCPOptions(), defaults(with)...)
-}
-
 func defaults(with []laraveltest.Option) []laraveltest.Option {
 	return append([]laraveltest.Option{
 		laraveltest.Env(map[string]string{

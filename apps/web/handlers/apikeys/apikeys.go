@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"go.laravel.com/config"
 	"go.laravel.com/inertia"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
@@ -14,7 +15,6 @@ import (
 
 	"app/actions"
 	"app/models"
-	"app/services"
 )
 
 type KeyForm struct {
@@ -60,7 +60,7 @@ func Index(r *web.Request) *web.Response {
 		"organizations": organizations,
 		"days":          actions.APIKeyDays,
 		"maxKeys":       actions.MaxActiveAPIKeys,
-		"mcpUrl":        services.From(r).MCPURL,
+		"mcpUrl":        config.From(r).App.URL,
 	})
 }
 

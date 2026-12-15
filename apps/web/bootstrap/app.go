@@ -4,8 +4,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/url"
-	"slices"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -43,7 +41,7 @@ func Options() laravel.Options {
 			Web:      routes.Web,
 			API:      routes.API,
 			Channels: routes.Channels,
-			Bare:     routes.Health,
+			Bare:     routes.Bare,
 			Health:   "/up",
 		},
 		Configure: func(cfg *config.Config, env *config.Env) {
@@ -74,7 +72,7 @@ func Options() laravel.Options {
 		Schema:     schema.Dumps,
 		Seeders:    seeders.All,
 
-		Commands:  append(slices.Clone(commands.All), &commands.ServeMCP{Options: MCPOptions}),
+		Commands:  commands.All,
 		Schedule:  commands.Schedule,
 		Ticks:     commands.Ticks,
 		Listeners: listeners.All,
@@ -83,37 +81,6 @@ func Options() laravel.Options {
 		Services: laravel.BuildServices(services.New),
 		Register: register,
 	}
-}
-
-// mcpProxies and mcpHost are the MCP server's trusted proxies
-// (RONDA_MCP_TRUSTED_PROXIES) and the host it answers in production
-// (RONDA_MCP_URL's).
-var (
-	mcpProxies []string
-	mcpHost    string
-)
-
-// MCPOptions is the application of ronda:mcp (docs/architecture.md, "Server
-// MCP"): the dashboard's database, services and actions, with only the MCP
-// routes, no session, no Inertia, its own proxies and host, and nothing to
-// run but requests.
-func MCPOptions() laravel.Options {
-	o := Options()
-	o.Routes = laravel.Routes{Bare: routes.MCP}
-	o.Configure = func(cfg *config.Config, env *config.Env) {
-		mcpProxies = env.List("RONDA_MCP_TRUSTED_PROXIES")
-		if u, err := url.Parse(env.String("RONDA_MCP_URL", "")); err == nil {
-			mcpHost = u.Hostname()
-		}
-	}
-	o.Middleware = func(m *laravel.Middleware, cfg *config.Config) {
-		m.Proxies = mcpProxies
-		if mcpHost != "" {
-			m.Replace(lmiddleware.TrustHosts{Hosts: []string{mcpHost}})
-		}
-	}
-	o.Commands, o.Schedule, o.Ticks, o.Register = nil, nil, nil, nil
-	return o
 }
 
 // register adds the smtp mailer (docs/architecture.md, "Mail"), refusing to
@@ -129,8 +96,7 @@ func register(app *laravel.Registrar) error {
 		}
 		app.Mailer("smtp", transport)
 	}
-	// mcp sends no mail (RONDA_SENDS_MAIL=false in the Compose): no warning there.
-	if mailer == "log" && env.String("APP_ENV", "") == "production" && env.Bool("RONDA_SENDS_MAIL", true) {
+	if mailer == "log" && env.String("APP_ENV", "") == "production" {
 		slog.Warn("MAIL_MAILER is log in production: emails, with their password reset and invitation links, are written to the log instead of being sent. Set MAIL_MAILER=smtp.")
 	}
 	return nil
@@ -149,7 +115,6 @@ func renderError(r *web.Request, err error) *web.Response {
 func share(r *web.Request) (inertia.Props, error) {
 	props := inertia.Props{
 		"name":      config.From(r).App.Name,
-		"version":   version.Version,
 		"status":    r.Session().Get("status"),
 		"auth.user": nil,
 	}
@@ -157,6 +122,8 @@ func share(r *web.Request) (inertia.Props, error) {
 	if user == nil {
 		return props, nil
 	}
+	// Only to signed-in users: the dashboard is public.
+	props["version"] = version.Version
 	props["auth.user"] = map[string]any{
 		"id":        user.ID,
 		"name":      user.Name,
