@@ -832,8 +832,10 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
   grafico se c'è): `telemetry.Occurrence`, una riga fissa e troncata, mai il payload, con quando,
   origine (richiesta con metodo da una whitelist e route; job dal breadcrumb `queue.job`, per gli eventi di
   `queue:work`, `queue:listen`, `horizon:work`; altro comando dal suo tag), titolo e utente.
-  **Copy as Markdown** e **Copy AI prompt** compongono il testo nel browser da quello che la pagina ha già:
-  issue, evento, versioni, metodo e URL della richiesta, eccezioni con le righe di codice del frame
+  **Copy as Markdown** e **Copy AI prompt** compongono il testo nel browser da quello che la pagina ha già.
+  In cima un "Exception Summary" (classe, messaggio, file dove è stata lanciata e primo file dell'app,
+  timestamp UTC, gestita o no, esecuzione richiesta/job/comando con la regola delle occorrenze, versioni);
+  poi issue, evento, metodo e URL della richiesta, eccezioni con le righe di codice del frame
   colpevole e lo stack (le serie di frame vendor contratte); mai utente, header, query o corpo della
   richiesta. Il prompt chiude il report in `<error-report>` e dice di trattarlo come dati.
 
