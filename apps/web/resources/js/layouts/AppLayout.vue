@@ -30,10 +30,11 @@ import {
     Users,
     Zap,
 } from '@lucide/vue';
-import { type Component, computed } from 'vue';
+import { type Component, computed, watch } from 'vue';
 
 import BrandMark from '@/components/BrandMark.vue';
 import StatusMessage from '@/components/StatusMessage.vue';
+import { keptFilters, rememberFilters } from '@/composables/useRange';
 import { setTheme, themeChoice } from '@/composables/useTheme';
 import { adminTabs } from '@/types/admin';
 import {
@@ -80,17 +81,14 @@ const initials = (name: string | undefined) =>
         .slice(0, 2)
         .toUpperCase();
 
-// Environment and period travel with the project's sections, as the views share them.
-const shared = computed(() => {
-    const query = new URLSearchParams(page.url.split('?')[1] ?? '');
-    const keep = new URLSearchParams();
-    for (const key of ['environment', 'period']) {
-        const v = query.get(key);
-        if (v) keep.set(key, v);
-    }
-    const s = keep.toString();
-    return s ? `?${s}` : '';
-});
+// Environment, period and a range chosen on a chart travel with the project's sections: the last ones a
+// page showed, also through pages whose URL doesn't carry them (composables/useRange).
+watch(
+    () => page.url,
+    (url) => rememberFilters(url, page.props.range !== undefined),
+    { immediate: true },
+);
+const shared = computed(() => keptFilters());
 
 interface Item {
     label: string;

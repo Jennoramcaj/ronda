@@ -759,7 +759,13 @@ bucket (inizio – fine) e il valore di ogni serie. Environment e periodo (1h, 6
 24h) sono condivisi tra le schede e stanno nella query string.
 
 **Periodo personalizzato.** `from` e `to` (ISO 8601, UTC) nella query string prendono il posto del preset
-quando ci sono; `period` resta, ed è il preset a cui torna "Reset".
+quando ci sono; `period` resta, ed è il preset a cui torna "Reset". Environment, periodo e intervallo
+seguono l'utente da una sezione all'altra: il layout ricorda gli ultimi che una pagina ha mostrato
+(`composables/useRange`, per la vita della scheda del browser) e i link della sidebar li portano, anche
+passando da pagine che non li usano (una issue, lo scheduler); il periodo solo dalle viste che ne hanno
+uno, non dalla lista delle issue, che ha il suo. Li tolgono solo un preset o "Reset" (l'intervallo) e
+"All environments" (l'environment). Ogni vista controlla l'intervallo con i suoi limiti e, fuori, torna
+al preset.
 - Durata minima 5 minuti; `to` non oltre adesso (una selezione che arriva al bordo destro del grafico,
   il cui ultimo bucket finisce dopo adesso, finisce adesso; oltre un'ora nel futuro non è valida); `from`
   non più vecchio della retention del dato che la vista mostra (gli aggregati orari per le viste di

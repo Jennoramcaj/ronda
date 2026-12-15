@@ -3,6 +3,7 @@ import { router, usePage } from '@inertiajs/vue3';
 import { computed } from 'vue';
 
 import PeriodSelect from '@/components/PeriodSelect.vue';
+import { forgetFilter } from '@/composables/useRange';
 import SelectField from '@/components/SelectField.vue';
 import UserSelect from '@/components/UserSelect.vue';
 import { periods, type Range, type UserRow } from '@/types/performance';
@@ -37,6 +38,9 @@ const connectionOptions = computed(() => [
 
 function apply(key: 'environment' | 'user' | 'connection', value: string) {
     const url = new URL(page.url, 'http://localhost');
+    if (!value) {
+        forgetFilter(key);
+    }
     if (value) {
         url.searchParams.set(key, value);
     } else {
