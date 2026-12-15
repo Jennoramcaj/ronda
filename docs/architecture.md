@@ -27,8 +27,9 @@ Uptime Kuma).
 
 ## Architettura
 
-Quattro processi costruiti dalla stessa immagine, attorno a un solo database esterno (una risorsa database
-gestita da Coolify). Solo `ingest` e `mcp` sono esposti su internet; dashboard e database restano privati.
+Tre processi costruiti dalla stessa immagine, attorno a un solo database esterno (una risorsa database
+gestita da Coolify). `ingest` e `web` (dashboard e server MCP su `/mcp`) sono pubblici su internet, in
+HTTPS dietro il proxy di Coolify, senza VPN; solo il database e il worker non hanno porte raggiungibili.
 
 ```
 App Laravel (sentry-laravel)             ─┐
@@ -38,15 +39,14 @@ Frontend Vue o React (sentry-javascript) ─┴─► ingest ──────�
                                               parsing, fingerprint,    aggregati continui
                                               COPY a batch + issue     retention e compressione
                                                                           ▲            ▲
-Browser (rete Tailscale) ──────────────► web ─────────────────────────────┘            │ outbox
+Browser ───────────────────────────────► web ─────────────────────────────┘            │ outbox
                                          Laravel Go + Inertia + Vue                     ▼
                                          dashboard e impostazioni,               worker
-                                         solo via Tailscale                      Laravel Go: coda, tick,
+                                         pubblico, proxy di Coolify              Laravel Go: coda, tick,
                                                                                  alert email e webhook,
                                                                                  stati dei monitor,
                                                                                  manutenzione
-Claude Code, Codex (chiave API) ───────► mcp ── stessi dati e azioni di web
-                                         Laravel Go + SDK MCP, pubblico, solo POST /mcp e /healthz
+Claude Code, Codex (chiave API) ───────► web, POST /mcp: SDK MCP, senza sessione
 ```
 
 Gli SDK inviano gli envelope a `ingest`, che li valida, calcola il fingerprint e scrive a batch la
@@ -57,8 +57,9 @@ la dashboard.
 - **ingest** si scala e si riavvia da solo: un deploy della dashboard non fa perdere eventi.
 - **worker** isola il lavoro lento (alert, monitor, manutenzione) dal percorso di scrittura.
 - **web** non scrive mai sulla telemetria: legge aggregati e dettagli e gestisce i metadati.
-- **mcp** è il codice di `web` dietro un'altra porta: legge come `web` e cambia le issue con le sue
-  stesse azioni, per i client MCP con una chiave API (vedi [Server MCP](#server-mcp)).
+- **`/mcp`** è il server MCP dentro `web`, sullo stesso dominio: una route senza sessione che legge come
+  la dashboard e cambia le issue con le sue stesse azioni, per i client MCP con una chiave API (vedi
+  [Server MCP](#server-mcp)).
 
 ## Stack tecnologico
 
@@ -959,28 +960,22 @@ massimo 200 byte).
 ## Server MCP
 
 Claude Code, Codex e gli altri client MCP leggono errori e performance da Ronda e cambiano stato e
-assegnazione delle issue con una **chiave API personale**. Il server MCP è un quarto processo, pubblico,
-con una superficie minima.
+assegnazione delle issue con una **chiave API personale**. Il server MCP è la route `POST /mcp` di
+`web`, sullo stesso dominio pubblico della dashboard (`APP_URL` + `/mcp`).
 
 ### Servizio
 
-- Stessa immagine, comando `ronda-web ronda:mcp`. Il comando costruisce con `laravel.New` una seconda
-  applicazione, con le sole route `POST /mcp` e `GET /healthz`, e la serve con un proprio `http.Server`
-  (la documentazione di Laravel Go, "Standard handlers": l'applicazione è un `http.Handler` che si può
-  servire con un server proprio). Davanti c'è un `http.ServeMux` che inoltra solo quei due pattern: ogni
-  altro URL (dashboard, login, asset, `/storage`, `/up`, `/.well-known/…`) risponde `404` senza entrare
-  nell'applicazione, qualunque route il framework aggiunga da sé.
-- Non migra: parte dopo che `web` è sano (`depends_on` con `service_healthy`), quindi a migrazioni fatte.
-- Timeout del server: header 5 s, lettura 10 s, scrittura 40 s, idle 60 s; ogni richiesta ha i 30 s del
-  framework, le ricerche nei log i 5 s della UI.
-- Nella Compose è un quarto servizio con un dominio pubblico in HTTPS tramite il proxy di Coolify
-  (`SERVICE_FQDN_MCP_8095`), senza porte pubblicate sull'host. `web` resta solo su Tailscale.
-- Proxy fidati propri: `RONDA_MCP_TRUSTED_PROXIES` (la rete del proxy di Coolify), come ingest. In
-  produzione il servizio risponde solo all'host di `RONDA_MCP_URL` (`TrustHosts`); `APP_URL` resta
-  quello della dashboard, da cui escono i link.
-- Si collega al database come `web` (l'owner). Un ruolo dedicato con i soli permessi degli strumenti è un
-  miglioramento futuro (vedi [Limiti noti](#limiti-noti)).
-- `/healthz` controlla il database; `ronda-web ronda:healthcheck --mcp` lo interroga in locale.
+- `POST /mcp` è una route `Bare` di `web`, come `/healthz`: fuori dal gruppo `web`, quindi senza
+  sessione, cookie né CSRF, con il middleware `mcp.Authenticate` sulla route. Davanti ci sono solo i
+  middleware globali della dashboard: proxy fidati (`RONDA_WEB_TRUSTED_PROXIES`), `TrustHosts` sull'host
+  di `APP_URL`, header di sicurezza. `GET` e `DELETE` su `/mcp` rispondono `405`.
+- Nessun servizio, porta, variabile o monitor propri: l'URL per i client è `APP_URL` + `/mcp`, e il
+  `/healthz` della dashboard copre anche lui. Fino alla 4E era un quarto servizio con un dominio suo,
+  perché la dashboard stava su Tailscale; con la dashboard pubblica (4F) non serve più.
+- Timeout: quelli del server di `web` (header 10 s, idle 2 minuti) e i 30 s del framework per richiesta;
+  le ricerche nei log hanno i 5 s della UI, gli hotspot 5 s per query.
+- Si collega al database come `web` (l'owner). Un ruolo dedicato con i soli permessi degli strumenti
+  vorrebbe un processo separato (vedi [Limiti noti](#limiti-noti)).
 
 ### Protocollo
 
@@ -1031,8 +1026,7 @@ con una superficie minima.
   utente già esistente sui cambi delle issue (30 al minuto, condiviso con la UI). Per IP (per /64 in
   IPv6), i tentativi falliti: 20 al minuto, in memoria con il limitatore con eviction di ingest (spostato
   in `pkg/telemetry/ratelimit`); oltre, `429` senza toccare il database, anche con una chiave valida.
-- `get_performance_hotspots` gira in una transazione di sola lettura con 5 s per query; `/healthz` dice
-  solo se il database risponde, senza versione.
+- `get_performance_hotspots` gira in una transazione di sola lettura con 5 s per query.
 - Nessun cookie, nessuna sessione, nessun CSRF: niente da rubare a un browser, e il `403` su `Origin`
   chiude le richieste cross-site.
 
@@ -1267,8 +1261,10 @@ sotto.
 
 ### Dashboard
 
-- Pensata per stare dietro una rete privata (nel deploy di riferimento, solo Tailscale), ma sicura anche
-  se esposta: sessioni con CSRF, cookie `Secure` e `HttpOnly`, `SESSION_SAME_SITE=lax`, header CSP.
+- Pubblica su internet, dietro il proxy di Coolify, senza VPN: sessioni con CSRF, cookie `Secure` e
+  `HttpOnly` cifrati, `SESSION_SAME_SITE=lax`, header CSP e HSTS, `TrustHosts` sull'host di `APP_URL`.
+  Login e sfida 2FA limitati per IP, per email e per utente; registrazione aperta solo al primo utente,
+  poi solo inviti; 2FA TOTP facoltativa per ogni account.
 - Messaggi, stack trace, SQL, body e attributi dei log, slug e frasi dello schedule mostrati sempre come
   testo: niente `v-html`, nessun evidenziatore di sintassi.
 - Le policy rispondono `404` (`auth.DenyAsNotFound`) a chi non è membro dell'organizzazione e `403` a un
@@ -1342,8 +1338,8 @@ sotto.
 - Immagine distroless con utente non root, senza shell; `govulncheck`, `npm audit` e Trivy a ogni
   chiusura di fase (ultimo esito: puliti sui binari, quattro avvisi Debian di gravità sconosciuta,
   `ca-certificates` e `tzdata`, sull'immagine di base).
-- `web` è pubblicato solo su `127.0.0.1` dell'host e raggiunto da Tailscale; `ingest` solo dietro il
-  proxy di Coolify; il worker non ha porte.
+- `web` e `ingest` sono raggiungibili solo attraverso il proxy di Coolify, in HTTPS; nessuna porta
+  pubblicata sull'host, nessuna VPN; il worker non ha porte.
 
 ## Deploy su Coolify
 
@@ -1380,8 +1376,6 @@ La guida passo per passo è [`docs/deploy.md`](deploy.md); qui le decisioni.
     `Host` di `APP_URL` (in produzione il framework risponde solo a quell'host);
   - `ronda-web ronda:healthcheck --worker` verifica il database e l'heartbeat del tick `worker.heartbeat`
     nella cache `database`: fallisce se è più vecchio di 2 minuti.
-- `ronda-web ronda:mcp` non migra: parte dopo `web` e serve solo `POST /mcp` e `GET /healthz`;
-  `ronda-web ronda:healthcheck --mcp` interroga il suo `/healthz` in locale.
 - `web` ha `/healthz` (route `Bare`: niente sessioni né CSRF) che controlla il database e risponde con la
   versione, accanto a `/up` del framework.
 - Log in JSON su stdout in produzione: `LOG_CHANNEL=stdout`, `LOG_FORMAT=json` per web e worker,
@@ -1407,19 +1401,16 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` fissata pe
 ### Rete
 
 - `ingest`: dominio pubblico in HTTPS tramite il proxy di Coolify (`SERVICE_FQDN_INGEST_8090`).
-- `web`: pubblicato solo su `127.0.0.1:${RONDA_WEB_PORT}` dell'host ed esposto in HTTPS sulla tailnet con
-  `tailscale serve`. `APP_URL` è l'indirizzo `https://<host>.<tailnet>.ts.net`.
-- `mcp`: dominio pubblico in HTTPS tramite il proxy di Coolify (`SERVICE_FQDN_MCP_8095`), nessuna porta
-  sull'host. `RONDA_MCP_URL` è quel dominio: `web` lo mostra nei comandi per i client, `mcp` risponde solo
-  a quell'host.
+- `web`: dominio pubblico in HTTPS tramite il proxy di Coolify (`SERVICE_FQDN_WEB_8080`), nessuna porta
+  sull'host. `APP_URL` è quel dominio: la dashboard su `/`, il server MCP su `/mcp`.
 - `worker`: nessuna porta.
 - La risorsa Compose usa "Connect To Predefined Network" per raggiungere la risorsa database; il database
   non pubblica porte.
 - Proxy fidati: `RONDA_TRUSTED_PROXIES` nei binari, valorizzata nella Compose da due variabili
   obbligatorie, una per servizio, ognuna con il solo suo proxy: `RONDA_INGEST_TRUSTED_PROXIES` (la rete
-  del proxy di Coolify) e `RONDA_WEB_TRUSTED_PROXIES` (il gateway da cui arriva `tailscale serve`, un
-  /32). Vuote, ogni browser condividerebbe un solo limite per IP in ingest, e ogni utente un solo
-  limite di login in `web`. `mcp` ha la sua, `RONDA_MCP_TRUSTED_PROXIES` (la rete del proxy di Coolify).
+  del proxy di Coolify) e `RONDA_WEB_TRUSTED_PROXIES` (la stessa rete). Vuote, ogni browser
+  condividerebbe un solo limite per IP in ingest, e ogni utente un solo limite di login e di tentativi
+  falliti su `/mcp` in `web`.
 
 ### Rilascio, migrazioni e backup
 
@@ -1461,11 +1452,13 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` fissata pe
 - **Corsa tra unione delle issue e ingest** (vedi [Unione delle issue](#unione-delle-issue)).
 - **Una consegna email ripartita** dopo un errore a metà arriva due volte a chi l'aveva già ricevuta.
 - **Percentili non pesati:** con `sample_rate` diversi nello stesso bucket sono i percentili del campione.
-- **`mcp` con l'owner del database.** Il server MCP pubblico si collega come `web`: un bug nel suo codice
-  ha gli stessi permessi della dashboard. Un ruolo dedicato con i soli `SELECT` e le scritture delle
-  azioni sulle issue è un miglioramento futuro; oggi lo limitano la superficie (due route), le chiavi e i
-  test di isolamento.
-- **Limiti in memoria per processo:** il limite per IP sui tentativi falliti di `mcp` e i posti delle
+- **`/mcp` con l'owner del database.** Il server MCP gira in `web` e ha i suoi permessi sul database. Un
+  ruolo dedicato con i soli `SELECT` e le scritture delle azioni sulle issue vorrebbe un processo
+  separato; oggi lo limitano le chiavi, i permessi ricalcolati a ogni richiesta e i test di isolamento.
+- **Prima registrazione.** Finché l'istanza non ha utenti, chi apre per primo `/register` diventa admin:
+  con la dashboard pubblica, il primo utente si registra subito dopo il primo deploy (`docs/deploy.md`).
+  Chi arrivasse prima troverebbe un'istanza vuota, e la registrazione chiusa lo direbbe al proprietario.
+- **Limiti in memoria per processo:** il limite per IP sui tentativi falliti su `/mcp` e i posti delle
   ricerche nei log valgono per processo; con più repliche si moltiplicano.
 
 ## Fasi e gate
@@ -1484,7 +1477,7 @@ Le fasi in sintesi: 0 fixture reali degli SDK; 1 errori, issue, account, organiz
 tecnico (4A), release health, unione delle issue e area admin (4B), preparazione al primo deploy (4C),
 poi, prima del deploy, Laravel Go 0.3.0, inviti con scadenza e link rigenerabile, assegnazione con
 notifiche, webhook di progetto e periodo personalizzato dai grafici (4D), server MCP con chiavi API
-personali (4E).
+personali (4E), tutto pubblico senza VPN, con il server MCP su `/mcp` della dashboard (4F).
 
 ## Struttura del repository
 
@@ -1558,7 +1551,7 @@ percorso critico (ingestion) è Go puro.
 | SMTP con un transport sopra `go-mail`; SDK text mai negli header | 1C-1 |
 | Webhook con controllo dell'IP risolto alla connessione, niente redirect | 1C-1 |
 | Immagine distroless senza shell, healthcheck come sottocomandi, `syscall.Exec` dopo le migrazioni | 1C-2 |
-| Dashboard solo su Tailscale, ingest pubblico dietro il proxy di Coolify | 1C-2 |
+| Dashboard e ingest pubblici dietro il proxy di Coolify, nessuna VPN (fino alla 4E la dashboard stava su Tailscale) | 1C-2, 4F |
 | Span senza descrizione grezza: `span_groups` e `group_hash` | 2A |
 | Aggregati continui al minuto, orari (e giornalieri) con `uddsketch`; schema `aggregates` | 2A, 2B |
 | Conteggi pesati con `sample_rate`; percentili del campione | 2A |
@@ -1590,7 +1583,7 @@ percorso critico (ingestion) è Go puro.
 | Mail personali come consegne a un utente, non come canale; preferenze per tipo | 4D |
 | Periodo personalizzato `from`/`to`, scelto trascinando (`brush`), arrotondato come i preset; `Range` sceglie per durata ed età | 4D |
 | Nessun supporto dedicato a React Native: via la sandbox Expo, resta l'etichetta | 4D |
-| Server MCP come quarto servizio pubblico (`ronda:mcp`): una seconda applicazione con solo `POST /mcp` e `/healthz`, SDK ufficiale stateless, senza OAuth | 4E |
+| Server MCP come route `POST /mcp` di `web` senza sessione, sullo stesso dominio (nella 4E un quarto servizio con un dominio suo), SDK ufficiale stateless, senza OAuth | 4E, 4F |
 | Chiavi API personali con scadenza obbligatoria; permessi = chiave ∩ utente attuale, a ogni richiesta | 4E |
 | Contenuti degli SDK tra `<sdk-data>` neutralizzati; scritture MCP con le azioni della UI, "via API key" nella cronologia | 4E |
 | Limitatore con eviction di ingest condiviso in `pkg/telemetry/ratelimit` | 4E |
