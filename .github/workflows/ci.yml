@@ -1,0 +1,121 @@
+# Ronda's pipeline: tests, then the image in GitHub's registry (ghcr.io/<owner>/ronda). The deploy on
+# Coolify is a separate, manual workflow (deploy.yml). Guide: docs/deploy.md.
+#
+# Jobs run in the same pinned images as production and the local tools (Go, Node, TimescaleDB);
+# actions are pinned by commit sha.
+
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOFLAGS: -mod=readonly
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    container: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+    services:
+      db:
+        image: timescale/timescaledb-ha:pg17.12-ts2.32.3-r638.1@sha256:92e315f96bfcaa0cf2a9d59040c92529fb7960d457a6485b6e9df7b45a72de14
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ronda
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ronda"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      # apps/web tests and ingest's integration tests (which create their own databases).
+      DATABASE_URL: postgres://postgres:postgres@db:5432/ronda?sslmode=disable
+      RONDA_TEST_DATABASE_URL: postgres://postgres:postgres@db:5432/ronda?sslmode=disable
+      APP_ENV: testing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /go/pkg/mod
+          key: go-${{ hashFiles('go.work.sum', 'apps/web/go.sum', 'apps/ingest/go.sum') }}
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l apps/web apps/ingest pkg | grep -v node_modules || true)
+          test -z "$unformatted" || { echo "$unformatted"; exit 1; }
+      - run: go vet app/... ronda/...
+      - name: go test
+        run: |
+          export APP_KEY=$(cd apps/web && go run . key:generate --show)
+          go test app/... ronda/... -count=1
+
+  frontend:
+    runs-on: ubuntu-24.04
+    container: node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-${{ hashFiles('apps/web/package-lock.json') }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm run types:check
+      - run: npm run check
+      - run: npm run build
+
+  govulncheck:
+    runs-on: ubuntu-24.04
+    container: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /go/pkg/mod
+          key: go-${{ hashFiles('go.work.sum', 'apps/web/go.sum', 'apps/ingest/go.sum') }}
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - run: for m in apps/web apps/ingest pkg/telemetry; do (cd $m && govulncheck ./...) || exit 1; done
+
+  npm-audit:
+    runs-on: ubuntu-24.04
+    container: node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: npm audit --audit-level=low
+
+  # The image, tagged with the commit sha, and latest on main: Coolify pulls RONDA_IMAGE.
+  image:
+    if: github.event_name == 'push'
+    needs: [go, frontend, govulncheck, npm-audit]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: build and push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -f deploy/Dockerfile --build-arg VERSION=${GITHUB_SHA::7} \
+            --label org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY \
+            --label org.opencontainers.image.revision=$GITHUB_SHA \
+            -t $image:$GITHUB_SHA .
+          docker push $image:$GITHUB_SHA
+          if [ "$GITHUB_REF" = "refs/heads/${{ github.event.repository.default_branch }}" ]; then
+            docker tag $image:$GITHUB_SHA $image:latest
+            docker push $image:latest
+          fi

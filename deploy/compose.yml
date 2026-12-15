@@ -1,4 +1,4 @@
-# Ronda on Coolify: a Docker Compose resource with the image built by GitLab CI.
+# Ronda on Coolify: a Docker Compose resource with the image built by GitHub Actions (ghcr.io).
 # The database is a separate Coolify resource, reached with "Connect To Predefined Network".
 # Variables: deploy/ronda.env.example. Guide: docs/deploy.md.
 

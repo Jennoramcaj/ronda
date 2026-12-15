@@ -1,0 +1,32 @@
+# Manual deploy on Coolify: Actions → deploy → Run workflow, on main. Coolify pulls RONDA_IMAGE (latest,
+# which the last ci run on main pushed) and restarts the services: run it once that run is green
+# (docs/deploy.md). The token goes only over https, redirects included (docs/security-review.md,
+# deploy 2).
+#
+# Secrets of the production environment (Settings → Environments → production):
+#   COOLIFY_WEBHOOK  the resource's deploy webhook (Coolify → resource → Webhooks), an https URL
+#   COOLIFY_TOKEN    a Coolify API token with the deploy permission
+
+name: deploy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production
+
+jobs:
+  deploy:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Coolify webhook
+        env:
+          COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_WEBHOOK }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+        run: >-
+          curl --fail --silent --show-error --max-time 60 --proto '=https' --proto-redir '=https' -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"

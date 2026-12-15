@@ -22,16 +22,16 @@ La sequenza completa; ogni passo rimanda alla sezione con i dettagli. L'ordine c
 Compose scarica un'immagine che la CI deve aver già pubblicato, e le variabili del deploy nella CI
 esistono solo dopo la risorsa.
 
-1. **GitLab: progetto e registry.**
-   - Crea un progetto **privato** su GitLab e manda il repository: `git remote add origin
-     git@gitlab.com:<group>/ronda.git && git push -u origin main`.
-   - Il Container Registry è attivo di default (Settings → General → Visibility: Container registry).
-   - La pipeline (`.gitlab-ci.yml`) vuole un runner con executor Docker e Docker-in-Docker: vanno bene i
-     runner condivisi di GitLab.com, altrimenti un runner tuo privilegiato (sezione 9).
-   - Il primo push fa girare test, govulncheck, controlli del frontend e l'immagine
-     `registry.gitlab.com/<group>/ronda:<sha>` più `:latest`. Aspetta la pipeline verde.
-2. **GitLab: deploy token** con scope `read_registry` (Settings → Repository → Deploy tokens), e login
-   del server al registry ([1. Requisiti](#1-requisiti)).
+1. **GitHub: repository e immagine.**
+   - Il repository **privato** su GitHub (`git@github.com:<owner>/ronda.git`). Il workflow `ci`
+     (`.github/workflows/ci.yml`) gira sui runner di GitHub a ogni push: test con TimescaleDB,
+     govulncheck, controlli del frontend, `npm audit`, e su un push l'immagine
+     `ghcr.io/<owner>/ronda:<sha>` più `:latest` su `main`, nel GitHub Container Registry con il
+     `GITHUB_TOKEN` del workflow (niente segreti da configurare).
+   - Aspetta il workflow verde in Actions. Il pacchetto `ronda` (profilo → Packages) è privato come il
+     repository e collegato a lui.
+2. **GitHub: token di lettura** per il server: un personal access token (classic) con il solo scope
+   `read:packages`, e login del server a `ghcr.io` ([1. Requisiti](#1-requisiti)).
 3. **Coolify: risorsa database** con l'immagine fissata, `PGDATA` e `--user root`, la memoria, il
    setup con `deploy/db-setup.sql` e il test di persistenza ([2. Risorsa database](#2-risorsa-database)).
 4. **Coolify: risorsa Compose** con `deploy/compose.yml`, "Connect To Predefined Network", le
@@ -48,10 +48,11 @@ esistono solo dopo la risorsa.
 8. **Smoke test** con la sandbox ([6. Smoke test](#6-smoke-test)) e **monitoraggio** con Uptime Kuma
    ([7. Monitoraggio](#7-monitoraggio)).
 9. **Backup** verso S3 e prova di ripristino del primo backup ([8. Backup e ripristino](#8-backup-e-ripristino)).
-10. **GitLab: variabili del deploy** in Settings → CI/CD → Variables, protette e mascherate:
+10. **GitHub: segreti del deploy** nell'environment `production` (Settings → Environments → New
+    environment `production`; se vuoi, "Required reviewers" e "Deployment branches: main"):
     `COOLIFY_WEBHOOK` (Coolify → risorsa Compose → Webhooks; un URL `https`) e `COOLIFY_TOKEN` (Coolify
-    → Keys & Tokens → API tokens, permesso di deploy). Prova il job manuale **deploy** dall'ultima
-    pipeline di `main` ([9. Aggiornamento e rollback](#9-aggiornamento-e-rollback)).
+    → Keys & Tokens → API tokens, permesso di deploy). Prova il workflow manuale **deploy** (Actions →
+    deploy → Run workflow, su `main`) ([9. Aggiornamento e rollback](#9-aggiornamento-e-rollback)).
 11. **Progetti e SDK:** limiti, SDK, retention, spazio ([9b](#9b-progetti-sdk-e-spazio)), poi le app,
     una alla volta ([10. Migrazione da GlitchTip](#10-migrazione-da-glitchtip)).
 12. **Da verificare su Coolify:** l'elenco [in fondo](#da-verificare-su-coolify), durante i passi sopra.
@@ -63,12 +64,14 @@ guardare quando qualcosa non va) sono in [`docs/operations.md`](operations.md).
 ## 1. Requisiti
 
 - Un server collegato a Coolify (v4), con almeno 2 GB di RAM: 1 GB al database, il resto ai servizi.
-- Il progetto su GitLab con il Container Registry attivo e la pipeline (`.gitlab-ci.yml`) verde su `main`.
-- Un **deploy token** del progetto (Settings → Repository → Deploy tokens) con lo scope
-  `read_registry`. Sul server, come l'utente che esegue Docker per Coolify:
+- Il repository su GitHub con il workflow `ci` verde su `main` (l'immagine `ghcr.io/<owner>/ronda`).
+- Un **personal access token (classic)** con il solo scope `read:packages` (GitHub → Settings →
+  Developer settings → Personal access tokens → Tokens (classic); i token fine-grained non leggono il
+  Container Registry), con una scadenza da ricordare. Sul server, come l'utente che esegue Docker per
+  Coolify:
 
   ```sh
-  docker login registry.gitlab.com -u <nome-del-token> --password-stdin   # incolla il token, poi Ctrl-D
+  docker login ghcr.io -u <utente-github> --password-stdin   # incolla il token, poi Ctrl-D
   ```
 
   **Verifica** che Coolify usi queste credenziali per scaricare l'immagine (altrimenti aggiungile in
@@ -100,8 +103,8 @@ guardare quando qualcosa non va) sono in [`docs/operations.md`](operations.md).
    impostato), pubblicata nel registry del progetto:
 
    ```sh
-   docker build -f deploy/db.Dockerfile -t registry.gitlab.com/<group>/ronda/db:pg17.12-ts2.32.3 deploy
-   docker push registry.gitlab.com/<group>/ronda/db:pg17.12-ts2.32.3
+   docker build -f deploy/db.Dockerfile -t ghcr.io/<owner>/ronda-db:pg17.12-ts2.32.3 deploy
+   docker push ghcr.io/<owner>/ronda-db:pg17.12-ts2.32.3   # dopo docker login ghcr.io con un token write:packages
    ```
 
    e mettila come **Image** della risorsa, senza le opzioni sopra.
@@ -160,12 +163,12 @@ guardare quando qualcosa non va) sono in [`docs/operations.md`](operations.md).
 2. Nelle impostazioni della risorsa attiva **Connect To Predefined Network**: i servizi raggiungono il
    database con l'hostname del suo container.
 3. **Environment Variables**: copia tutte le variabili di `deploy/ronda.env.example` con i valori veri:
-   - `RONDA_IMAGE=registry.gitlab.com/<group>/ronda:latest`;
+   - `RONDA_IMAGE=ghcr.io/<owner>/ronda:latest`;
    - `APP_KEY`, generata una volta e conservata (cambiarla rende illeggibili i segreti 2FA e i canali di
      alert):
 
      ```sh
-     docker run --rm registry.gitlab.com/<group>/ronda:latest ronda-web key:generate --show
+     docker run --rm ghcr.io/<owner>/ronda:latest ronda-web key:generate --show
      ```
 
    - `DATABASE_URL` con `ronda` e `RONDA_DATABASE_URL` con `ronda_ingest`, entrambi verso
@@ -459,21 +462,22 @@ sul database ripristinato per verificare che scriva.
 
 ## 9. Aggiornamento e rollback
 
-**Aggiornamento.** Ogni push su `main` fa girare la pipeline: test, immagine con tag = sha del commit e
-`latest`. Il job **deploy** è manuale: avvialo da GitLab quando vuoi rilasciare, **dall'ultima pipeline
-di `main`**. Chiama il webhook di Coolify, che scarica `RONDA_IMAGE` (`latest`, cioè l'ultima immagine di
-`main`, qualunque pipeline lo avvii) e ricrea i servizi; `web` e `worker` eseguono le migrazioni nuove
+**Aggiornamento.** Ogni push su `main` fa girare il workflow `ci`: test, immagine con tag = sha del
+commit e `latest`. Il workflow **deploy** è manuale: avvialo da Actions → deploy → Run workflow, su
+`main`, **quando l'ultimo `ci` di `main` è verde**. Chiama il webhook di Coolify, che scarica
+`RONDA_IMAGE` (`latest`, cioè l'ultima immagine di `main`) e ricrea i servizi; `web` e `worker` eseguono le migrazioni nuove
 all'avvio. Anche un **Redeploy** fatto da Coolify per altri motivi scarica l'ultima `latest`: per
-fissare una versione, metti in `RONDA_IMAGE` il suo tag sha. `COOLIFY_WEBHOOK` è un URL `https` (il job
-rifiuta `http`, che manderebbe il token in chiaro), e l'API di Coolify, se è raggiungibile da internet
-per i runner condivisi di GitLab, va protetta: un token con il solo permesso di deploy, e se puoi un runner tuo sul server invece dei condivisi. **Verifica** al primo rilascio che Coolify scarichi davvero l'immagine nuova
+fissare una versione, metti in `RONDA_IMAGE` il suo tag sha. `COOLIFY_WEBHOOK` è un URL `https` (il
+workflow rifiuta `http`, che manderebbe il token in chiaro). L'API di Coolify deve essere raggiungibile
+dai runner di GitHub, quindi da internet: il token ha il solo permesso di deploy, e i segreti stanno
+nell'environment `production`, leggibili solo dal workflow di deploy su `main`. **Verifica** al primo rilascio che Coolify scarichi davvero l'immagine nuova
 con lo stesso tag `latest` (altrimenti metti in `RONDA_IMAGE` il tag sha a ogni rilascio).
 
 Prima di un rilascio con migrazioni, controlla che il backup notturno sia recente o premi **Backup
 Now**.
 
-**Rollback.** Metti in `RONDA_IMAGE` il tag sha precedente (`registry.gitlab.com/<group>/ronda:<sha>`,
-lo trovi in Deploy → Container Registry) e fai **Redeploy**. Le migrazioni vanno solo in avanti: il codice
+**Rollback.** Metti in `RONDA_IMAGE` il tag sha precedente (`ghcr.io/<owner>/ronda:<sha>`, lo trovi nel
+pacchetto `ronda` su GitHub o nel commit di `main`) e fai **Redeploy**. Le migrazioni vanno solo in avanti: il codice
 vecchio gira sullo schema nuovo. Funziona quando la release ha solo aggiunto tabelle o colonne
 (la regola per ogni migrazione); se una release ha tolto o rinominato qualcosa, il rollback del codice
 non basta e serve il ripristino di un backup precedente (sezione 8), perdendo i dati ricevuti dopo.
@@ -587,7 +591,7 @@ Non provabile in locale; da controllare al primo deploy, in quest'ordine:
 
 1. La risorsa database accetta `PGDATA` e `--user root` (passo 2.2); altrimenti l'immagine di ripiego.
 2. Il test di persistenza (passo 2.6) passa dopo Restart **e** dopo Redeploy.
-3. Coolify scarica l'immagine dal registry GitLab con il deploy token (passo 1).
+3. Coolify scarica l'immagine da `ghcr.io` con il token `read:packages` (passo 1).
 4. **Connect To Predefined Network** fa risolvere l'hostname del database dai servizi della Compose.
 5. `SERVICE_FQDN_WEB_8080` (scritta nella forma a mappa, `SERVICE_FQDN_WEB_8080:`, perché `web` unisce
    le variabili comuni) e `SERVICE_FQDN_INGEST_8090` instradano i due domini sulle porte 8080 e 8090 con

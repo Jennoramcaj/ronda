@@ -8,10 +8,11 @@ Nei comandi, `$DB` è il container della risorsa database (l'UUID della risorsa,
 
 ## Aggiornare Ronda
 
-1. Push su `main`: la pipeline esegue i test e pubblica l'immagine con tag = sha del commit e `latest`.
+1. Push su `main`: il workflow `ci` esegue i test e pubblica l'immagine con tag = sha del commit e
+   `latest` (`ghcr.io/<owner>/ronda`).
 2. Se la release ha migrazioni, controlla che il backup notturno sia recente (risorsa database →
    Backups) o premi **Backup Now**.
-3. Avvia a mano il job **deploy** della pipeline: chiama il webhook di Coolify, che scarica
+3. Avvia a mano il workflow **deploy** (Actions → deploy → Run workflow, su `main`): chiama il webhook di Coolify, che scarica
    `RONDA_IMAGE` e ricrea i servizi. `web` e `worker` eseguono le migrazioni nuove all'avvio, una volta
    sola anche se partono insieme.
 4. Controlla: i tre servizi `healthy` in Coolify; il footer della dashboard (dopo il login) mostra lo sha
@@ -22,8 +23,8 @@ stessa release del codice che smette di usarle. È questo che rende possibile il
 
 ## Rollback
 
-1. In Deploy → Container Registry di GitLab trova lo sha dell'immagine precedente.
-2. Nella risorsa Compose metti `RONDA_IMAGE=registry.gitlab.com/<group>/ronda:<sha>` e fai **Redeploy**.
+1. Nel pacchetto `ronda` su GitHub (o nella cronologia di `main`) trova lo sha dell'immagine precedente.
+2. Nella risorsa Compose metti `RONDA_IMAGE=ghcr.io/<owner>/ronda:<sha>` e fai **Redeploy**.
 3. Il codice vecchio gira sullo schema nuovo: le migrazioni non si annullano, e quelle già eseguite
    restano. Funziona perché le release aggiungono soltanto; se una release avesse tolto o rinominato
    qualcosa, il rollback del codice non basterebbe e servirebbe il ripristino di un backup (sotto),

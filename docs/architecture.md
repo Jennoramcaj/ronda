@@ -1421,8 +1421,8 @@ Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` fissata pe
 
 ### Rilascio, migrazioni e backup
 
-- La CI GitLab esegue i test, costruisce e pubblica l'immagine nel registry del progetto con tag = sha
-  del commit (più `latest` su `main`), poi, su richiesta manuale, chiama il webhook di deploy di Coolify.
+- GitHub Actions (`.github/workflows/ci.yml`) esegue i test, costruisce e pubblica l'immagine in
+  `ghcr.io/<owner>/ronda` con tag = sha del commit (più `latest` su `main`), poi, su richiesta manuale, chiama il webhook di deploy di Coolify.
   Coolify non compila: scarica l'immagine `RONDA_IMAGE`.
 - **Migrazioni.** Prima del primo deploy la catena è stata riscritta una volta (4C): una migrazione per
   dominio nell'ordine di dipendenza (framework, account e organizzazioni, progetti e chiavi, issue, alert,
@@ -1598,3 +1598,4 @@ percorso critico (ingestion) è Go puro.
 | Chiavi API personali con scadenza obbligatoria; permessi = chiave ∩ utente attuale, a ogni richiesta | 4E |
 | Contenuti degli SDK tra `<sdk-data>` neutralizzati; scritture MCP con le azioni della UI, "via API key" nella cronologia | 4E |
 | Limitatore con eviction di ingest condiviso in `pkg/telemetry/ratelimit` | 4E |
+| CI e immagine su GitHub (Actions, `ghcr.io`), deploy manuale con un workflow e i segreti nell'environment `production` (prima GitLab CI e il suo registry) | 4F |
