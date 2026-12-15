@@ -98,16 +98,13 @@ guardare quando qualcosa non va) sono in [`docs/operations.md`](operations.md).
    - in **Custom Docker Options** aggiungi `--user root`: l'entrypoint dell'immagine crea `PGDATA` per
      `postgres` e avvia il server come `postgres`, non come `root`.
 
-   **Verifica** che Coolify accetti le due opzioni. Se non le accetta, usa l'immagine di ripiego
+   **Provato su Coolify 4.7:** la variabile `PGDATA` passa, ma `--user root` nelle Custom Docker Options
+   viene ignorato (il container gira come `postgres` e il log dice `mkdir: cannot create directory
+   '/var/lib/postgresql/data/pgdata': Permission denied`). Usa quindi l'immagine di ripiego
    `deploy/db.Dockerfile` (stessa immagine, con la cartella del volume già di `postgres` e `PGDATA`
-   impostato), pubblicata nel registry del progetto:
-
-   ```sh
-   docker build -f deploy/db.Dockerfile -t ghcr.io/<owner>/ronda-db:pg17.12-ts2.32.3 deploy
-   docker push ghcr.io/<owner>/ronda-db:pg17.12-ts2.32.3   # dopo docker login ghcr.io con un token write:packages
-   ```
-
-   e mettila come **Image** della risorsa, senza le opzioni sopra.
+   impostato): la pubblica il workflow manuale **db-image** (Actions → db-image → Run workflow) come
+   `ghcr.io/<owner>/ronda-db:pg17.12-ts2.32.3`, privata come l'altra e letta con lo stesso login del
+   server. Mettila come **Image** della risorsa, senza le opzioni sopra.
 3. **Memoria.** Nei limiti della risorsa metti 1 GB (o 512 MB su un server piccolo) e in **Custom
    PostgreSQL Configuration**:
 

@@ -1,0 +1,29 @@
+# The database image of the Coolify resource (deploy/db.Dockerfile): TimescaleDB with the volume's mount
+# point owned by postgres and PGDATA inside it, since Coolify's databases ignore `--user root` in their
+# Custom Docker Options (docs/deploy.md, step 2). Manual: run it again only to change TimescaleDB's
+# version, with the tag below.
+
+name: db-image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: build and push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}-db:pg17.12-ts2.32.3
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -f deploy/db.Dockerfile \
+            --label org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY \
+            -t $image deploy
+          docker push $image
