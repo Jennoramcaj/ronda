@@ -37,20 +37,8 @@ declare module '@inertiajs/core' {
             organizations?: OrganizationSummary[];
             organization?: OrganizationSummary;
             projects?: ProjectSummary[];
-            /** The project of the route, on project pages, with the views it has data for. */
+            /** The project of the route, on project pages. */
             currentProject?: ProjectSummary & {
-                tabs: {
-                    releases: boolean;
-                    requests: boolean;
-                    jobs: boolean;
-                    commands: boolean;
-                    scheduler: boolean;
-                    logs: boolean;
-                    queries: boolean;
-                    n_plus_one: boolean;
-                    outgoing_http: boolean;
-                    cache: boolean;
-                };
                 /** Its unresolved issues, for the navigation. */
                 unresolved: number;
             };

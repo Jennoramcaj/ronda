@@ -109,51 +109,48 @@ const nav = computed<{ groups: Group[]; end: Item[] }>(() => {
     const p = current.value;
     if (o && p) {
         const base = `/orgs/${o.slug}/projects/${p.slug}`;
-        const t = p.tabs;
         const at = (suffix: string) =>
             suffix === ''
                 ? path.value === base || path.value.startsWith(`${base}/issues`)
                 : path.value.startsWith(base + suffix);
-        // A view without data stays out of the way, unless it's the one open.
-        const views = (list: [string, string, Component, boolean][]) =>
-            list
-                .filter(([, suffix, , shown]) => shown || at(suffix))
-                .map(([label, suffix, icon]) => ({
-                    label,
-                    icon,
-                    href: base + suffix + shared.value,
-                    active: at(suffix),
-                }));
+        // Every view, with or without data: an empty one says so on its page.
+        const views = (list: [string, string, Component][]) =>
+            list.map(([label, suffix, icon]) => ({
+                label,
+                icon,
+                href: base + suffix + shared.value,
+                active: at(suffix),
+            }));
         return {
             groups: [
                 {
                     items: [
-                        ...views([['Dashboard', '/dashboard', LayoutDashboard, true]]),
-                        { ...views([['Issues', '', CircleAlert, true]])[0], badge: p.unresolved },
+                        ...views([['Dashboard', '/dashboard', LayoutDashboard]]),
+                        { ...views([['Issues', '', CircleAlert]])[0], badge: p.unresolved },
                     ],
                 },
                 {
                     label: 'Activity',
                     items: views([
-                        ['Requests', '/requests', Globe, t.requests],
-                        ['Jobs', '/jobs', BriefcaseBusiness, t.jobs],
-                        ['Commands', '/commands', Terminal, t.commands],
-                        ['Scheduler', '/scheduler', Clock, t.scheduler],
-                        ['Queries', '/queries', Database, t.queries],
-                        ['N+1', '/n-plus-one', Repeat, t.n_plus_one],
-                        ['Outgoing HTTP', '/outgoing-http', Send, t.outgoing_http],
-                        ['Cache', '/cache', HardDrive, t.cache],
+                        ['Requests', '/requests', Globe],
+                        ['Jobs', '/jobs', BriefcaseBusiness],
+                        ['Commands', '/commands', Terminal],
+                        ['Scheduler', '/scheduler', Clock],
+                        ['Queries', '/queries', Database],
+                        ['N+1', '/n-plus-one', Repeat],
+                        ['Outgoing HTTP', '/outgoing-http', Send],
+                        ['Cache', '/cache', HardDrive],
                     ]),
                 },
                 {
                     label: 'Monitoring',
                     items: views([
-                        ['Users', '/users', Users, t.requests],
-                        ['Logs', '/logs', ScrollText, t.logs],
-                        ['Releases', '/releases', Tag, t.releases],
+                        ['Users', '/users', Users],
+                        ['Logs', '/logs', ScrollText],
+                        ['Releases', '/releases', Tag],
                     ]),
                 },
-            ].filter((g) => g.items.length),
+            ],
             end: [
                 { label: 'Alerts', href: `${base}/alerts`, icon: Bell, active: at('/alerts') },
                 { label: 'Settings', href: `${base}/settings`, icon: Settings, active: at('/settings') },
@@ -474,10 +471,10 @@ const navButton =
                 <div id="page-filters" class="ml-auto flex min-w-0 items-center gap-2" />
             </header>
 
-            <main class="flex w-full min-w-0 flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
+            <div class="flex w-full min-w-0 flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
                 <StatusMessage />
                 <slot />
-            </main>
+            </div>
             <footer class="w-full px-4 pb-6 text-xs text-muted-foreground sm:px-6 lg:px-8">
                 {{ $page.props.name }} {{ $page.props.version }}
             </footer>

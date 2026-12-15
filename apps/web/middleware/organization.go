@@ -45,21 +45,17 @@ func (Organization) Handle(r *web.Request, next web.Next) *web.Response {
 	r.Session().Put(LastOrganizationKey, org.Slug)
 	inertia.Share(r, "organization", models.OrganizationSummary{ID: org.ID, Name: org.Name, Slug: org.Slug, Role: role})
 	inertia.Share(r, "projects", projects)
-	// On a project's routes, the layout draws its tabs: only the views it has data for.
+	// On a project's routes, the layout shows the project and its unresolved issues.
 	if slug := r.PathValue("project"); slug != "" {
 		for _, p := range projects {
 			if p.Slug != slug {
 				continue
 			}
-			tabs, err := telemetry.ProjectTabs(r, p.ID, p.NPlusOneThreshold)
-			if err != nil {
-				return web.Fail(err)
-			}
 			unresolved, err := telemetry.UnresolvedIssues(r, p.ID)
 			if err != nil {
 				return web.Fail(err)
 			}
-			inertia.Share(r, "currentProject", CurrentProject{ProjectSummary: p, Tabs: tabs, Unresolved: unresolved})
+			inertia.Share(r, "currentProject", CurrentProject{ProjectSummary: p, Unresolved: unresolved})
 		}
 	}
 	return next(r.WithContext(context.WithValue(r.Context(), organizationKey{}, currentOrganization{org, role})))
@@ -68,8 +64,7 @@ func (Organization) Handle(r *web.Request, next web.Next) *web.Response {
 // CurrentProject is the project of the route, as the layout shows it.
 type CurrentProject struct {
 	models.ProjectSummary
-	Tabs       telemetry.Tabs `json:"tabs"`
-	Unresolved int64          `json:"unresolved"`
+	Unresolved int64 `json:"unresolved"`
 }
 
 // LastOrganizationKey and LastProjectKey hold, in the session, the slugs

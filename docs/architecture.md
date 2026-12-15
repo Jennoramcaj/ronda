@@ -623,8 +623,8 @@ impostazioni.
 - **Impostazioni per progetto:** nome, piattaforma (Laravel, JavaScript, React Native, altro: per React
   Native solo l'etichetta e lo snippet di configurazione, nessun supporto dedicato), rate limit
   per categoria, origini CORS consentite, soglia N+1, chiavi DSN.
-- **Viste:** le schede di un progetto compaiono quando il progetto riceve quei dati, non in base alla
-  piattaforma dichiarata.
+- **Viste:** ogni progetto ha tutte le sezioni nel menu, con o senza dati e qualunque sia la
+  piattaforma dichiarata; una vista senza dati lo dice nella pagina ("No jobs in this period" e simili).
 
 ### Registrazione e admin dell'istanza
 
@@ -743,8 +743,8 @@ CSP lo applica prima del primo disegno.
 Layout persistente: sidebar a sinistra (shadcn-vue), richiudibile alle sole icone (pulsante in alto o
 Cmd/Ctrl+B, stato in un cookie del browser) e a scomparsa sui telefoni. In cima il selettore del progetto
 e dell'organizzazione, in fondo il menu utente (con l'area admin per l'admin dell'istanza); in mezzo le
-sezioni del contesto: del progetto (solo quelle con dati, condivise dal middleware come
-`currentProject`, con il numero delle issue non risolte accanto a Issues), dell'organizzazione,
+sezioni del contesto: del progetto (tutte, con il numero delle issue non risolte accanto a Issues,
+condiviso dal middleware in `currentProject`), dell'organizzazione,
 dell'account o dell'area admin. Sopra la pagina, una barra con il percorso (progetto / sezione) e, a
 destra, environment e periodo delle viste che li hanno. `/` porta all'ultima organizzazione e all'ultimo progetto visitati (in sessione) oppure
 all'onboarding.
