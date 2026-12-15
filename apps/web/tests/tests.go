@@ -15,7 +15,9 @@ func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
 func defaults(with []laraveltest.Option) []laraveltest.Option {
 	return append([]laraveltest.Option{
 		laraveltest.Env(map[string]string{
-			"APP_ENV":              "testing",
+			"APP_ENV": "testing",
+			// The links the tests check, whatever .env says (CI has none).
+			"APP_URL":              "http://localhost:8000",
 			"APP_DEBUG":            "true",
 			"BCRYPT_ROUNDS":        "4",
 			"BROADCAST_CONNECTION": "discard",

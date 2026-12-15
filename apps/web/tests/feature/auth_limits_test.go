@@ -206,7 +206,9 @@ func TestAnExpiredFormGoesBackWithAMessage(t *testing.T) {
 	stale := client.ActingAs(&user).WithHeader("Sec-Fetch-Site", "cross-site").WithHeader("Referer", page)
 
 	stale.Put("/settings/profile", form("name", "Changed", "email", user.Email)).AssertForbidden()
-	stale.WithHeader("X-Inertia", "true").Put("/settings/profile", form("name", "Changed", "email", user.Email)).
+	// Without following the redirect: followed as an Inertia visit, it would read the flash itself
+	// whenever the asset version matches (no build, as in CI).
+	stale.WithoutRedirects().WithHeader("X-Inertia", "true").Put("/settings/profile", form("name", "Changed", "email", user.Email)).
 		AssertRedirect(page)
 	client.ActingAs(&user).Get("/settings").AssertFlash("status", "The page expired. Please try again.")
 	client.AssertDatabaseHas("users", db.Values{"id": user.ID, "name": user.Name})

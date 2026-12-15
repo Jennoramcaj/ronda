@@ -45,6 +45,9 @@ jobs:
         with:
           path: /go/pkg/mod
           key: go-${{ hashFiles('go.work.sum', 'apps/web/go.sum', 'apps/ingest/go.sum') }}
+      # The checkout belongs to the runner's user, not the container's root: without this, git refuses
+      # it and go build can't stamp the VCS info (ingest's integration tests build apps/web).
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: gofmt
         run: |
           unformatted=$(gofmt -l apps/web apps/ingest pkg | grep -v node_modules || true)
