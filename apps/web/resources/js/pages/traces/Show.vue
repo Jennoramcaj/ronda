@@ -3,6 +3,7 @@ import { Head, Link, usePage } from '@inertiajs/vue3';
 import { TriangleAlert } from '@lucide/vue';
 import { computed, ref } from 'vue';
 
+import BackLink from '@/components/BackLink.vue';
 import Button from '@/components/Button.vue';
 import LogList from '@/components/LogList.vue';
 import PairsTable from '@/components/PairsTable.vue';
@@ -12,6 +13,7 @@ import SqlBlock from '@/components/SqlBlock.vue';
 import StatTiles from '@/components/StatTiles.vue';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import WaterfallRows from '@/components/WaterfallRows.vue';
+import { backFor } from '@/composables/useBack';
 import { opColor, opFamilies, opFamily } from '@/lib/ops';
 import { absolute } from '@/lib/time';
 import type { LogRow } from '@/types/logs';
@@ -54,6 +56,22 @@ const transaction = computed(() =>
 
 // A request's trace opens on the request: its http.server transaction.
 const request = computed(() => props.trace.transactions.find((t) => t.op === 'http.server'));
+
+// Back to the page the trace was opened from, as it was; opened from a link, to the request's route, or the
+// project's requests.
+const project = usePage().props.currentProject;
+const back = computed(() => {
+    if (!project) return null;
+    const from = backFor(project.slug);
+    if (from) return from;
+    const base = `/orgs/${org.slug}/projects/${project.slug}`;
+    const r = request.value;
+    if (r && r.project_id === project.id) {
+        const q = new URLSearchParams({ method: r.http_method, name: r.name });
+        return { url: `${base}/requests/route?${q}`, label: `Back to ${r.http_method} ${r.name}`.trim() };
+    }
+    return { url: `${base}/requests`, label: 'Back to Requests' };
+});
 
 const projectOf = (id: number) => props.trace.projects.find((p) => p.id === id);
 const projectBase = (id: number) => `/orgs/${org.slug}/projects/${projectOf(id)?.slug}`;
@@ -104,6 +122,7 @@ const fields = computed(() => {
 <template>
     <Head :title="`Trace ${trace.trace_id.slice(0, 8)}`" />
     <div>
+        <BackLink v-if="back" :href="back.url" :label="back.label" />
         <h1 class="text-2xl font-semibold tracking-tight">Trace</h1>
         <p class="mt-1 text-sm text-muted-foreground">
             <span class="font-mono">{{ trace.trace_id }}</span>, started {{ absolute(trace.start) }}

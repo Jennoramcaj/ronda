@@ -34,6 +34,7 @@ import { type Component, computed, ref, watch } from 'vue';
 
 import BrandMark from '@/components/BrandMark.vue';
 import StatusMessage from '@/components/StatusMessage.vue';
+import { rememberPage } from '@/composables/useBack';
 import { keptFilters, rememberFilters } from '@/composables/useRange';
 import { setTheme, themeChoice } from '@/composables/useTheme';
 import { adminTabs } from '@/types/admin';
@@ -242,6 +243,16 @@ watch(
     section,
     (s) => {
         if (s) lastSection.value = s.label;
+    },
+    { immediate: true },
+);
+// Every project page but a trace is where a trace goes back to.
+watch(
+    () => page.url,
+    (url) => {
+        if (current.value && section.value && !path.value.includes('/traces/')) {
+            rememberPage(url, current.value.slug, section.value.label);
+        }
     },
     { immediate: true },
 );

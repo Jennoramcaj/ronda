@@ -910,6 +910,9 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
   `404`. Aperta dalle viste di un progetto (richieste, query, job, log, scheduler, issue) la stessa pagina
   sta sotto il progetto, `/orgs/{org}/projects/{project}/traces/{trace_id}`, così tiene la sua
   navigazione, con evidenziata la sezione da cui si arriva; mostra comunque tutti i progetti della trace.
+  In cima un link torna alla pagina da cui si è aperta, così com'era (filtri e pagina dell'elenco
+  compresi: il layout ricorda l'ultima pagina del progetto, `composables/useBack`); aperta da un link,
+  alla route della richiesta, o alle Requests.
   Un progetto fuori dall'organizzazione è `404`. I link dal server MCP restano quelli dell'organizzazione.
 - **Richiesta:** se la trace ha una transaction `http.server`, la pagina si apre su di lei: URL, stato,
   data, durata, environment, release e server (`server_name`), l'utente, gli eventi che ha fatto (query,
