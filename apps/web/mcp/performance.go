@@ -273,7 +273,7 @@ func readHotspots(c *call, in hotspotsInput) (string, error) {
 		b.WriteString("\n")
 	}
 
-	queries, err := telemetry.Queries(c.ctx, pid, env, "", rng, "total_time")
+	queries, err := telemetry.Queries(c.ctx, pid, env, "", "", rng, "total_time")
 	if err != nil {
 		return "", err
 	}

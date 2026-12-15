@@ -94,7 +94,12 @@ const tiles = computed(() => [
 
         <section v-if="spans.queries.length" class="flex flex-col gap-2">
             <h2 class="text-base font-semibold">Queries</h2>
-            <SpanGroupTable label="Query" :groups="spans.queries" :href="(g) => link(`/queries/${g.group_hash}`)" />
+            <SpanGroupTable
+                label="Query"
+                :groups="spans.queries"
+                queries
+                :href="(g) => link(`/queries/${g.group_hash}`)"
+            />
         </section>
         <section v-if="spans.outgoing_http.length" class="flex flex-col gap-2">
             <h2 class="text-base font-semibold">Outgoing HTTP</h2>

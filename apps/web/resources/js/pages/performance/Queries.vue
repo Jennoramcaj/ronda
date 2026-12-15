@@ -28,6 +28,7 @@ const props = defineProps<{
     overview: Stats;
     series: StatPoint[];
     queries: SpanGroup[];
+    connections: string[];
 }>();
 
 const { link } = usePerformance(props);
@@ -37,13 +38,23 @@ const times = computed(() => props.series.map((p) => p.t));
 <template>
     <Head :title="`Queries · ${project.name}`" />
     <PageHeader title="Queries">
-        <ViewFilters :environment="filters.environment" :period="filters.period" :environments="environments" />
+        <ViewFilters
+            :environment="filters.environment"
+            :period="filters.period"
+            :environments="environments"
+            :connection="filters.connection"
+            :connections="connections"
+        />
     </PageHeader>
 
     <EmptyState
         v-if="!overview.count"
         title="No queries in this period"
-        description="Try a longer period or another environment."
+        :description="
+            filters.connection
+                ? `No queries of ${filters.connection}: try another connection or a longer period.`
+                : 'Try a longer period or another environment.'
+        "
     />
     <template v-else>
         <div class="grid gap-4 xl:grid-cols-2">
@@ -91,7 +102,9 @@ const times = computed(() => props.series.map((p) => p.t));
             label="Query"
             :groups="queries"
             :sort="filters.sort"
+            default-sort="calls"
             sortable
+            queries
             show-routes
             :href="(g) => link(`/queries/${g.group_hash}`)"
         />

@@ -146,7 +146,8 @@ func childSpan(m, attrs map[string]any, dscSampleRate string) (Span, bool) {
 		SampleRate: sampleRate(dscSampleRate, attr(attrs, "sentry.sample_rate")),
 	}
 	s.Description = normalize.Description(op, spanDescription(op, str(m["name"]), attrs))
-	s.GroupHash = normalize.GroupHash(op, s.Description)
+	s.Connection = connection(op, cmp.Or(attr(attrs, "db.namespace"), attr(attrs, "db.name")))
+	s.GroupHash = normalize.GroupHash(op, s.Description, s.Connection)
 	if hit, ok := attr(attrs, "cache.hit").(bool); ok && strings.HasPrefix(op, "cache.") {
 		s.CacheHit = &hit
 	}
@@ -174,6 +175,15 @@ func spanDescription(op, name string, attrs map[string]any) string {
 		}
 	}
 	return name
+}
+
+// connection is a query's database, as the SDK names it (db.name, or
+// db.namespace in span v2): only for db spans, at most 100 bytes.
+func connection(op string, name any) string {
+	if !strings.HasPrefix(op, "db") {
+		return ""
+	}
+	return limit(strings.TrimSpace(str(name)), 100)
 }
 
 // attr reads a typed span v2 attribute ({"type": ..., "value": ...}).

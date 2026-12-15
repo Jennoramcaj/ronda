@@ -50,7 +50,7 @@ func writeTraces(ctx context.Context, tx pgx.Tx, traces []Items, res *Result) er
 			ts timestamptz, project_id bigint, environment text, trace_id uuid, segment_id bigint, span_id bigint,
 			parent_span_id bigint, op text, group_hash bigint, segment_name text, segment_op text, status text,
 			duration_ms double precision, sample_rate double precision, http_status smallint, cache_hit boolean,
-			description text
+			description text, connection text
 		) on commit drop;
 		create temp table repeat_staging (
 			ts timestamptz, project_id bigint, environment text, segment_op text, segment_name text, trace_id uuid,
@@ -94,7 +94,7 @@ func writeTraces(ctx context.Context, tx pgx.Tx, traces []Items, res *Result) er
 			}
 			spanRows = append(spanRows, []any{s.Start, t.ProjectID, nullable(s.Environment), s.TraceID, int64(s.SegmentID),
 				int64(s.SpanID), parent, s.Op, s.GroupHash, nullable(s.SegmentName), nullable(s.SegmentOp), nullable(s.Status),
-				s.DurationMS, s.SampleRate, nullableInt(s.HTTPStatus), s.CacheHit, s.Description})
+				s.DurationMS, s.SampleRate, nullableInt(s.HTTPStatus), s.CacheHit, s.Description, nullable(s.Connection)})
 		}
 	}
 
@@ -115,7 +115,7 @@ func writeTraces(ctx context.Context, tx pgx.Tx, traces []Items, res *Result) er
 		return nil
 	}
 
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"span_staging"}, append(spanColumns, "description"), pgx.CopyFromRows(spanRows)); err != nil {
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"span_staging"}, append(spanColumns, "description", "connection"), pgx.CopyFromRows(spanRows)); err != nil {
 		return err
 	}
 	if len(limited) > 0 {
@@ -134,8 +134,8 @@ func writeTraces(ctx context.Context, tx pgx.Tx, traces []Items, res *Result) er
 
 	// Ordered by key, so concurrent batches take the row locks in the same order.
 	_, err = tx.Exec(ctx, `
-		insert into span_groups (project_id, group_hash, op, description, first_seen)
-		select distinct on (project_id, group_hash) project_id, group_hash, op, description, ts
+		insert into span_groups (project_id, group_hash, op, description, connection, first_seen)
+		select distinct on (project_id, group_hash) project_id, group_hash, op, description, connection, ts
 		from span_staging
 		order by project_id, group_hash, ts
 		on conflict (project_id, group_hash) do nothing`)
@@ -168,7 +168,7 @@ func limitGroups(ctx context.Context, tx pgx.Tx, limited map[int64]time.Time, re
 	}
 	rows, err := tx.Query(ctx, `
 		with moved as (
-			update span_staging s set group_hash = 0, description = $2
+			update span_staging s set group_hash = 0, description = $2, connection = null
 			where s.project_id = any($1) and s.group_hash <> 0
 			  and not exists (select 1 from span_groups g where g.project_id = s.project_id and g.group_hash = s.group_hash)
 			returning s.project_id

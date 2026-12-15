@@ -329,7 +329,10 @@ corregge unendo le issue (vedi [Unione delle issue](#unione-delle-issue)).
   estrapolano anche con campionamento attivo.
 - **Nessuna descrizione grezza negli span:** la descrizione normalizzata va in `span_groups` una volta
   per gruppo, e lo span tiene solo `group_hash` = FNV-1a 64 di `op + "\x00" + descrizione normalizzata`,
-  salvato come `bigint` (mai 0). Il payload della transaction si salva ripulito e senza gli span, che
+  più `"\x00" + connessione` per una query che ne ha una, salvato come `bigint` (mai 0). La connessione è
+  il database che l'SDK nomina (`db.name`, `db.namespace` negli span v2; al massimo 100 byte): la stessa
+  SQL su due database sono due gruppi, e `span_groups.connection` la tiene (vuota per gli altri span, per
+  le query senza e per il gruppo 0 oltre il tetto). Il payload della transaction si salva ripulito e senza gli span, che
   sarebbero la parte grande e duplicata.
 - **Normalizzazione** in `pkg/telemetry/normalize`, con test a tabella su SQL reale di MySQL, Postgres e
   SQLite e fuzzing:
@@ -482,7 +485,7 @@ telemetria in hypertable TimescaleDB scritte da ingest in SQL a mano e lette da 
 | `issue_activity`, `monitor_activity` | outbox degli alert, consumate dal worker: issue nuove e regressioni da ingest, assegnazioni e cambi di stato dagli utenti (con `actor_id` e `data`) |
 | `issue_history` | azioni degli utenti: risolta, ignorata, riaperta, assegnata, unita (`data` in `jsonb`, con `api_key` e `note` per le azioni via MCP) |
 | `monitors` | monitor dello scheduler: configurazione dall'SDK, stato dal worker |
-| `span_groups` | (project_id, group_hash) → op, descrizione normalizzata, first_seen |
+| `span_groups` | (project_id, group_hash) → op, descrizione normalizzata, connessione (le query), first_seen |
 | `alert_channels`, `alert_rules`, `alert_rule_channel`, `alert_deliveries` | canali dell'organizzazione o di un progetto (`project_id`), regole per progetto (quella di un webhook di progetto legata al suo canale), coda e registro delle consegne, verso un canale o un utente (`user_id`) |
 | `notification_settings` | per utente, le mail personali (assegnazione, cambio di stato) attive o no; senza riga, attive |
 | `api_keys`, `api_key_organizations` | chiavi API personali per il server MCP: sha256, permesso, organizzazioni (tutte o un elenco), scadenza, ultimo uso e IP, revoca |
@@ -866,7 +869,11 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
 - **Requests:** transaction con `op = http.server`, una route è metodo + nome; le richieste si dividono
   in 1/2/3xx, 4xx, 5xx, e la durata mostra p50 – p99 (gli aggregati non hanno minimo e massimo), media e
   p95. Il dettaglio di una route ha le transaction più lente e le issue dei suoi eventi.
-- **Queries:** gruppi con `op` che comincia per `db` (non `db.transaction`).
+- **Queries:** gruppi con `op` che comincia per `db` (non `db.transaction`), i più chiamati per primi.
+  Filtro per connessione (`connection` nella query string, in alto accanto all'environment, o dalla
+  colonna della tabella) su lista, totali e grafici. Tipo (read, write, schema, transazione, altro) e
+  colori dell'SQL li calcola il browser dal testo (`lib/sql.ts`), come testo, mai markup; il dettaglio
+  mostra l'SQL anche impaginato, una clausola per riga.
 - **N+1:** coppie (route, query) di `query_repeats` con `repeats >= soglia`.
 - **Outgoing HTTP:** `op = http.client`, per host (estratto dalla descrizione normalizzata) e per
   endpoint.

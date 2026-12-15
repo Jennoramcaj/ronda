@@ -243,6 +243,24 @@ func TestPerformanceDetails(t *testing.T) {
 	if len(slow) != 20 || slow[0].DurationMS < slow[19].DurationMS || slow[0].TraceID == "" || !strings.HasSuffix(slow[0].SegmentName, " /scenarios/n-plus-one") {
 		t.Errorf("slowest runs = %d, %+v", len(slow), slow[:min(len(slow), 2)])
 	}
+	if g := query.Prop[telemetry.SpanGroup]("group"); g.Connection == nil || *g.Connection != "sandbox" {
+		t.Errorf("query group connection = %v, want the fixture's db.name", g.Connection)
+	}
+
+	// The list: most called first by default, and filtered by connection, the charts with it.
+	list := w.as.Get(w.base + "/queries?period=24h").AssertOK().AssertProp("connections", []string{"sandbox"})
+	all := list.Prop[[]telemetry.SpanGroup]("queries")
+	for j := 1; j < len(all); j++ {
+		if all[j-1].Count < all[j].Count {
+			t.Errorf("queries not most called first: %+v", all)
+		}
+	}
+	same := w.as.Get(w.base + "/queries?period=24h&connection=sandbox").AssertOK().Prop[[]telemetry.SpanGroup]("queries")
+	if len(same) != len(all) {
+		t.Errorf("connection sandbox: %d queries, want all %d", len(same), len(all))
+	}
+	w.as.Get(w.base+"/queries?period=24h&connection=other").AssertOK().
+		AssertProp("queries", []telemetry.SpanGroup{}).AssertProp("overview.count", 0)
 	w.as.Get(w.base + "/queries/12345?period=24h").AssertNotFound()
 	w.as.Get(w.base + "/queries/x").AssertNotFound()
 

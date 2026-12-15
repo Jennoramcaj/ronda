@@ -18,19 +18,24 @@ func Index(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	p, env := v.Project.ID, v.Filter.Environment
-	overview, err := telemetry.QueriesOverview(r, p, env, v.Range)
+	p, env, conn := v.Project.ID, v.Filter.Environment, v.Filter.Connection
+	connections, err := telemetry.QueryConnections(r, p)
 	if err != nil {
 		return web.Fail(err)
 	}
-	series, err := telemetry.QueriesSeries(r, p, env, v.Range)
+	overview, err := telemetry.QueriesOverview(r, p, env, conn, v.Range)
 	if err != nil {
 		return web.Fail(err)
 	}
-	queries, err := telemetry.Queries(r, p, env, v.Filter.Query, v.Range, v.Filter.Sort)
+	series, err := telemetry.QueriesSeries(r, p, env, conn, v.Range)
 	if err != nil {
 		return web.Fail(err)
 	}
+	queries, err := telemetry.Queries(r, p, env, conn, v.Filter.Query, v.Range, v.Filter.Sort)
+	if err != nil {
+		return web.Fail(err)
+	}
+	v.Props["connections"] = connections
 	v.Props["overview"] = overview
 	v.Props["series"] = series
 	v.Props["queries"] = queries

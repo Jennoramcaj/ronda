@@ -13,9 +13,10 @@ import (
 // SpanGroup is a group of spans (span_groups) with its measures over a range.
 // GroupHash is a string: it is a 64-bit integer, past JavaScript's precision.
 type SpanGroup struct {
-	GroupHash   string `json:"group_hash"`
-	Op          string `json:"op"`
-	Description string `json:"description"`
+	GroupHash   string  `json:"group_hash"`
+	Op          string  `json:"op"`
+	Description string  `json:"description"`
+	Connection  *string `json:"connection"` // a query's database, when the SDK named it
 	Stats
 	Routes int64 `json:"routes"`
 }
@@ -53,7 +54,7 @@ func (r Range) spanGroups(ctx context.Context, projectID int64, environment, whe
 			group by group_hash, op
 			order by `+order+`, group_hash limit ?
 		)
-		select t.group_hash::text as group_hash, t.op, g.description, t.count, t.errors, t.total_time, t.avg, t.routes,
+		select t.group_hash::text as group_hash, t.op, g.description, g.connection, t.count, t.errors, t.total_time, t.avg, t.routes,
 			`+percentiles+`
 		from (
 			select top.*, (select rollup(durations) from `+from+` and group_hash = top.group_hash and op = top.op) as sketch
@@ -63,24 +64,47 @@ func (r Range) spanGroups(ctx context.Context, projectID int64, environment, whe
 		order by `+order+`, t.group_hash`, slices.Concat(scoped, []any{limit}, scoped, []any{projectID})...)
 }
 
-// Queries lists the query groups of a project whose SQL contains query, at most 100.
-func Queries(ctx context.Context, projectID int64, environment, query string, r Range, sort string) ([]SpanGroup, error) {
-	if query == "" {
-		return r.spanGroups(ctx, projectID, environment, isQuery, sort, 100)
+// queriesWhere picks the query groups, of one connection when it isn't
+// empty: the connection is part of a group (span_groups.connection).
+func queriesWhere(projectID int64, connection string) (string, []any) {
+	if connection == "" {
+		return isQuery, nil
 	}
-	return r.spanGroups(ctx, projectID, environment,
-		isQuery+` and group_hash in (select group_hash from span_groups where project_id = ? and description ilike ?)`,
-		sort, 100, projectID, "%"+escapeLike(query)+"%")
+	return isQuery + ` and group_hash in (select group_hash from span_groups where project_id = ? and connection = ?)`,
+		[]any{projectID, connection}
+}
+
+// Queries lists the query groups of a project whose SQL contains query, at
+// most 100, most called first unless sort says otherwise.
+func Queries(ctx context.Context, projectID int64, environment, connection, query string, r Range, sort string) ([]SpanGroup, error) {
+	where, args := queriesWhere(projectID, connection)
+	if query != "" {
+		where += ` and group_hash in (select group_hash from span_groups where project_id = ? and description ilike ?)`
+		args = append(args, projectID, "%"+escapeLike(query)+"%")
+	}
+	if _, ok := spanSorts[sort]; !ok {
+		sort = "calls"
+	}
+	return r.spanGroups(ctx, projectID, environment, where, sort, 100, args...)
 }
 
 // QueriesOverview totals the queries of a project over a range.
-func QueriesOverview(ctx context.Context, projectID int64, environment string, r Range) (Stats, error) {
-	return r.statsOf(ctx, r.aggregate("span_stats"), projectID, environment, spanErrors, isQuery)
+func QueriesOverview(ctx context.Context, projectID int64, environment, connection string, r Range) (Stats, error) {
+	where, args := queriesWhere(projectID, connection)
+	return r.statsOf(ctx, r.aggregate("span_stats"), projectID, environment, spanErrors, where, args...)
 }
 
 // QueriesSeries charts the queries of a project.
-func QueriesSeries(ctx context.Context, projectID int64, environment string, r Range) ([]StatPoint, error) {
-	return r.seriesOf(ctx, r.aggregate("span_stats"), projectID, environment, spanErrors, false, isQuery)
+func QueriesSeries(ctx context.Context, projectID int64, environment, connection string, r Range) ([]StatPoint, error) {
+	where, args := queriesWhere(projectID, connection)
+	return r.seriesOf(ctx, r.aggregate("span_stats"), projectID, environment, spanErrors, false, where, args...)
+}
+
+// QueryConnections are the connections of a project's query groups, for the filter.
+func QueryConnections(ctx context.Context, projectID int64) ([]string, error) {
+	return db.Select[string](ctx, `
+		select distinct connection from span_groups
+		where project_id = ? and connection is not null order by 1 limit 50`, projectID)
 }
 
 // RouteSpans are the queries, outgoing requests and cache operations of a
@@ -118,7 +142,7 @@ func RouteSpanGroups(ctx context.Context, k Kind, projectID int64, environment s
 // project's group is not found, like a missing one.
 func QueryGroup(ctx context.Context, projectID, groupHash int64) (SpanGroup, error) {
 	return db.SelectOne[SpanGroup](ctx, `
-		select group_hash::text as group_hash, op, description from span_groups
+		select group_hash::text as group_hash, op, description, connection from span_groups
 		where project_id = ? and group_hash = ? and `+isQuery, projectID, groupHash)
 }
 

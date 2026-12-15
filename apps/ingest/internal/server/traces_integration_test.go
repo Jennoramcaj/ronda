@@ -342,6 +342,10 @@ func TestIntegrationSpanGroupLimit(t *testing.T) {
 	}
 	send("queries-transaction.envelope")
 	groups := query[int64](t, admin, `select count(*) from span_groups`)
+	// A query group keeps its connection, the SDK's db.name; other groups have none.
+	if c := query[string](t, admin, `select string_agg(distinct coalesce(connection, '-'), ',') from span_groups where op like 'db%'`); c != "sandbox" {
+		t.Errorf("query groups' connections: %q, want the fixture's db.name", c)
+	}
 	known := query[int64](t, admin, `select count(*) from spans`)
 
 	h.srv.cfg.MaxSpanGroups = groups
@@ -358,6 +362,9 @@ func TestIntegrationSpanGroupLimit(t *testing.T) {
 		       (select count(*) from query_repeats r where not exists (
 		           select 1 from span_groups g where g.project_id = r.project_id and g.group_hash = r.group_hash))`)
 	moved := query[int64](t, admin, `select count(*) from spans where group_hash = 0`)
+	if n := query[int64](t, admin, `select count(*) from span_groups where group_hash = 0 and connection is not null`); n != 0 {
+		t.Error("the group past the limit took a connection")
+	}
 	if moved == 0 {
 		t.Fatalf("no span went to group 0: %s", got)
 	}

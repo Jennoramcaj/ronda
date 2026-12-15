@@ -181,8 +181,8 @@ func storeTrace(t *testing.T, client *laraveltest.Client, projectID int64, fixtu
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(ctx, `
-			insert into span_groups (project_id, group_hash, op, description, first_seen) values (?, ?, ?, ?, ?)
-			on conflict do nothing`, projectID, s.GroupHash, s.Op, s.Description, ts); err != nil {
+			insert into span_groups (project_id, group_hash, op, description, connection, first_seen) values (?, ?, ?, ?, nullif(?, ''), ?)
+			on conflict do nothing`, projectID, s.GroupHash, s.Op, s.Description, s.Connection, ts); err != nil {
 			t.Fatal(err)
 		}
 	}

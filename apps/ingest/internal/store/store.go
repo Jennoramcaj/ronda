@@ -49,7 +49,7 @@ var columns = map[string][]string{
 	"events":             {"ts", "received_at", "project_id", "event_id", "fingerprint", "level", "platform", "environment", "release", "title", "culprit", "trace_id", "transaction", "user", "tags", "payload"},
 	"transactions":       transactionColumns,
 	"spans":              spanColumns,
-	"span_groups":        {"project_id", "group_hash", "op", "description", "first_seen"},
+	"span_groups":        {"project_id", "group_hash", "op", "description", "connection", "first_seen"},
 	"query_repeats":      repeatColumns,
 	"issues":             {"id", "project_id", "fingerprint", "fingerprint_parts", "title", "culprit", "level", "platform", "status", "first_seen", "last_seen", "times_seen", "first_release", "last_release", "resolved_at", "regressed_at", "created_at", "updated_at"},
 	"issue_environments": {"issue_id", "environment", "first_seen", "last_seen", "times_seen"},

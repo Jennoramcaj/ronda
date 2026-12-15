@@ -181,9 +181,10 @@ type PerformanceFilter struct {
 	Environment string `json:"environment"`
 	Period      string `json:"period"`
 	Sort        string `json:"sort"`
-	User        string `json:"user"`  // a user's id: only the requests views read it
-	Query       string `json:"query"` // text searched in the names of a list
-	From        string `json:"from"`  // a custom range, RFC 3339 (CustomRange)
+	User        string `json:"user"`       // a user's id: only the requests views read it
+	Query       string `json:"query"`      // text searched in the names of a list
+	Connection  string `json:"connection"` // a query's database: only the queries view reads it
+	From        string `json:"from"`       // a custom range, RFC 3339 (CustomRange)
 	To          string `json:"to"`
 }
 
@@ -202,6 +203,9 @@ func (f PerformanceFilter) Normalize() PerformanceFilter {
 	}
 	if len(f.Query) > 200 {
 		f.Query = ""
+	}
+	if len(f.Connection) > 100 {
+		f.Connection = ""
 	}
 	if len(f.From) > 40 || len(f.To) > 40 {
 		f.From, f.To = "", ""

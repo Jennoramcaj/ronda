@@ -82,7 +82,7 @@ func TestQueriesThatDifferOnlyInValuesShareAHash(t *testing.T) {
 		{"select * from t where x = $1", "select * from t where x = :x"},
 	}
 	for _, p := range same {
-		if a, b := GroupHash("db.sql.query", SQL(p[0])), GroupHash("db.sql.query", SQL(p[1])); a != b {
+		if a, b := GroupHash("db.sql.query", SQL(p[0]), ""), GroupHash("db.sql.query", SQL(p[1]), ""); a != b {
 			t.Errorf("%q and %q have different hashes (%q, %q)", p[0], p[1], SQL(p[0]), SQL(p[1]))
 		}
 	}
@@ -93,11 +93,17 @@ func TestQueriesThatDifferOnlyInValuesShareAHash(t *testing.T) {
 		{"select * from `t`", `select * from "t"`},
 	}
 	for _, p := range different {
-		if GroupHash("db.sql.query", SQL(p[0])) == GroupHash("db.sql.query", SQL(p[1])) {
+		if GroupHash("db.sql.query", SQL(p[0]), "") == GroupHash("db.sql.query", SQL(p[1]), "") {
 			t.Errorf("%q and %q share a hash", p[0], p[1])
 		}
 	}
-	if GroupHash("db.sql.query", "select ?") == GroupHash("cache.get", "select ?") {
+	if GroupHash("db.sql.query", "select ?", "app") == GroupHash("db.sql.query", "select ?", "logs") {
+		t.Error("the same query on two connections is two groups")
+	}
+	if GroupHash("db.sql.query", "select ?", "") == GroupHash("db.sql.query", "select ?", "app") {
+		t.Error("a query with and without a connection is two groups")
+	}
+	if GroupHash("db.sql.query", "select ?", "") == GroupHash("cache.get", "select ?", "") {
 		t.Error("the op is not part of the hash")
 	}
 }

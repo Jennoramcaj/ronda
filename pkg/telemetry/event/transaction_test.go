@@ -469,3 +469,19 @@ func TestTransactionValuesFitTheirColumns(t *testing.T) {
 		t.Errorf("event user id of %d bytes, want at most %d (%v)", len(u.ID), MaxUserID, err)
 	}
 }
+
+func TestQuerySpansCarryTheirConnection(t *testing.T) {
+	tx, err := ParseTransaction(fixtureItem1(t, "transaction", "n-plus-one-transaction.envelope").payload, "1", Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range tx.Spans {
+		want := ""
+		if strings.HasPrefix(s.Op, "db") {
+			want = "sandbox" // the fixture's db.name
+		}
+		if s.Connection != want {
+			t.Errorf("%s span: connection %q, want %q", s.Op, s.Connection, want)
+		}
+	}
+}

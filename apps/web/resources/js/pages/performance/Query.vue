@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { Head, Link } from '@inertiajs/vue3';
-import { computed, defineAsyncComponent } from 'vue';
+import { Copy } from '@lucide/vue';
+import { computed, ref } from 'vue';
 
 import BackLink from '@/components/BackLink.vue';
+import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
+import ChartPanel from '@/components/ChartPanel.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import DataTable from '@/components/DataTable.vue';
 import DurationBadge from '@/components/DurationBadge.vue';
-import PageHeader from '@/components/PageHeader.vue';
 import ViewFilters from '@/components/ViewFilters.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
-import SqlBlock from '@/components/SqlBlock.vue';
-import StatTiles from '@/components/StatTiles.vue';
+import QueryTypeBadge from '@/components/QueryTypeBadge.vue';
+import SqlText from '@/components/SqlText.vue';
 import { usePerformance } from '@/composables/usePerformance';
 import {
     count,
@@ -25,8 +27,6 @@ import {
     type StatPoint,
     type Stats,
 } from '@/types/performance';
-
-const TimeSeriesChart = defineAsyncComponent(() => import('@/components/TimeSeriesChart.vue'));
 
 const props = defineProps<{
     project: { name: string; slug: string; platform: string };
@@ -43,31 +43,42 @@ const props = defineProps<{
 
 const { link, trace } = usePerformance(props);
 const times = computed(() => props.series.map((p) => p.t));
-const short = computed(() =>
-    props.group.description.length > 60 ? props.group.description.slice(0, 60) + '…' : props.group.description,
-);
-
-const tiles = computed(() => [
+const info = computed(() => [
     { label: 'Calls', value: count(props.stats.count) },
+    { label: 'Total time', value: duration(props.stats.total_time) },
     { label: 'Average', value: duration(props.stats.avg) },
-    { label: 'Median', value: duration(props.stats.p50) },
-    { label: '95th percentile', value: duration(props.stats.p95) },
-    { label: '99th percentile', value: duration(props.stats.p99) },
-    { label: 'Time spent', value: duration(props.stats.total_time) },
+    { label: 'p50', value: duration(props.stats.p50) },
+    { label: 'p95', value: duration(props.stats.p95) },
+    { label: 'p99', value: duration(props.stats.p99) },
+    { label: 'Transactions', value: String(props.routes.length) },
+    { label: 'Connection', value: props.group.connection ?? '—' },
+    { label: 'Environment', value: props.filters.environment || 'All' },
 ]);
+
+const copied = ref(false);
+async function copySql() {
+    await navigator.clipboard.writeText(props.group.description);
+    copied.value = true;
+    setTimeout(() => (copied.value = false), 2000);
+}
 </script>
 
 <template>
     <Head :title="`Query · ${project.name}`" />
-    <PageHeader :title="short">
-        <template #above><BackLink :href="link('/queries')" label="All queries" /></template>
-        <ViewFilters :environment="filters.environment" :period="filters.period" :environments="environments" />
-    </PageHeader>
-
-    <Card>
-        <span class="mb-2 block text-xs text-muted-foreground">{{ group.op }}</span>
-        <SqlBlock :text="group.description" />
-    </Card>
+    <ViewFilters :environment="filters.environment" :period="filters.period" :environments="environments" />
+    <div class="flex flex-col gap-3">
+        <BackLink :href="link('/queries')" label="All queries" />
+        <h1 class="min-w-0 font-semibold [&_code]:text-base" :title="group.description">
+            <SqlText :text="group.description" />
+        </h1>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+            <QueryTypeBadge :sql="group.description" />
+            <span v-if="group.connection" class="rounded border px-2 py-0.5 font-mono text-muted-foreground">{{
+                group.connection
+            }}</span>
+            <span class="font-mono text-muted-foreground">{{ group.op }}</span>
+        </div>
+    </div>
 
     <EmptyState
         v-if="!stats.count"
@@ -76,31 +87,58 @@ const tiles = computed(() => [
     />
 
     <template v-else>
-        <StatTiles :items="tiles" />
         <div class="grid gap-4 xl:grid-cols-2">
-            <Card title="Calls" flush
-                ><div class="px-3 pb-3">
-                    <TimeSeriesChart
-                        :times="times"
-                        :step="range.step"
-                        unit="count"
-                        label="Calls over time"
-                        :series="[{ name: 'Calls', values: series.map((p) => p.count), color: 'var(--data-info)' }]"
-                    /></div
-            ></Card>
-            <Card title="Duration" description="Median and 95th percentile." flush
-                ><div class="px-3 pb-3">
-                    <TimeSeriesChart
-                        :times="times"
-                        :step="range.step"
-                        unit="ms"
-                        label="p50 and p95 durations over time"
-                        :series="[
-                            { name: 'p50', values: series.map((p) => p.p50), color: 'var(--data-info)', type: 'line' },
-                            { name: 'p95', values: series.map((p) => p.p95), color: 'var(--data-p95)', type: 'line' },
-                        ]"
-                    /></div
-            ></Card>
+            <ChartPanel
+                label="Calls"
+                :value="count(stats.count)"
+                :legend="[]"
+                :times="times"
+                :step="range.step"
+                unit="count"
+                height="h-48"
+                :series="[{ name: 'Calls', values: series.map((p) => p.count), color: 'var(--data-info)' }]"
+            />
+            <ChartPanel
+                label="Duration"
+                :value="`${duration(stats.avg)} avg`"
+                :legend="[
+                    { label: 'p50', value: duration(stats.p50), color: 'var(--data-muted)' },
+                    { label: 'p95', value: duration(stats.p95), color: 'var(--data-p95)' },
+                ]"
+                :times="times"
+                :step="range.step"
+                unit="ms"
+                height="h-48"
+                :series="[
+                    { name: 'p50', values: series.map((p) => p.p50), color: 'var(--data-muted)', type: 'line' },
+                    {
+                        name: 'p95',
+                        values: series.map((p) => p.p95),
+                        color: 'var(--data-p95)',
+                        type: 'line',
+                        area: true,
+                    },
+                ]"
+            />
+        </div>
+
+        <div class="grid items-start gap-4 xl:grid-cols-2">
+            <Card title="Info">
+                <dl class="grid grid-cols-2 gap-x-6 gap-y-2.5 font-mono text-sm sm:grid-cols-3">
+                    <div v-for="item in info" :key="item.label">
+                        <dt class="text-[11px] tracking-wider text-muted-foreground uppercase">{{ item.label }}</dt>
+                        <dd class="mt-0.5 tabular-nums">{{ item.value }}</dd>
+                    </div>
+                </dl>
+            </Card>
+            <Card title="SQL">
+                <template #actions>
+                    <Button variant="secondary" size="sm" @click="copySql"
+                        ><Copy class="size-3.5" /> {{ copied ? 'Copied' : 'Copy' }}</Button
+                    >
+                </template>
+                <SqlText :text="group.description" format />
+            </Card>
         </div>
 
         <section class="flex flex-col gap-2">

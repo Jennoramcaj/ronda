@@ -158,7 +158,7 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `SELECT transactions.(project_id, trace_id, segment_id, ts)` | Chiave di `ON CONFLICT DO NOTHING`: una transaction rimandata non si duplica |
 | `INSERT spans` | Scrittura degli span dalla tabella di staging |
 | `SELECT spans.(project_id, segment_id, span_id, ts)` | Chiave di `ON CONFLICT DO NOTHING`: gli span di una transaction o di un item v2 rimandati non si duplicano |
-| `INSERT span_groups` | Un gruppo nuovo con la sua descrizione normalizzata |
+| `INSERT span_groups` | Un gruppo nuovo con la sua descrizione normalizzata e, per una query, la connessione (`db.name`) |
 | `SELECT span_groups.(project_id, group_hash)` | Chiave di `ON CONFLICT DO NOTHING`; numero di gruppi per progetto alla ricarica delle chiavi; gruppi già noti nel tetto e nelle ripetizioni |
 | `INSERT query_repeats` | Le query ripetute almeno 2 volte in una transaction statica (N+1) |
 | `SELECT query_repeats.(project_id, segment_id, group_hash, ts)` | Chiave di `ON CONFLICT DO NOTHING`: una transaction rimandata non duplica le sue ripetizioni |

@@ -8,6 +8,8 @@ export interface PerformanceFilters {
     sort: string;
     user: string;
     query: string;
+    /** The queries view's connection (a query's database). */
+    connection?: string;
     from?: string;
     to?: string;
 }
@@ -112,6 +114,8 @@ export interface SpanGroup extends Stats {
     group_hash: string;
     op: string;
     description: string;
+    /** A query's database, when the SDK named it. */
+    connection: string | null;
     routes: number;
 }
 

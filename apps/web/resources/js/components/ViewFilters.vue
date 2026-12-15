@@ -15,6 +15,9 @@ const props = defineProps<{
     environments: string[];
     user?: string;
     users?: UserRow[];
+    /** The queries view: its connections, and the one chosen. */
+    connection?: string;
+    connections?: string[];
 }>();
 
 const page = usePage();
@@ -27,7 +30,12 @@ const environmentOptions = computed(() => [
     ...props.environments.map((e) => ({ value: e === '' ? '(none)' : e, label: e === '' ? '(none)' : e })),
 ]);
 
-function apply(key: 'environment' | 'user', value: string) {
+const connectionOptions = computed(() => [
+    { value: '', label: 'All connections' },
+    ...(props.connections ?? []).map((c) => ({ value: c, label: c })),
+]);
+
+function apply(key: 'environment' | 'user' | 'connection', value: string) {
     const url = new URL(page.url, 'http://localhost');
     if (value) {
         url.searchParams.set(key, value);
@@ -41,6 +49,15 @@ function apply(key: 'environment' | 'user', value: string) {
 <template>
     <Teleport to="#page-filters" defer>
         <div class="flex items-center gap-2">
+            <SelectField
+                v-if="connections?.length"
+                :model-value="connection ?? ''"
+                label="Connection"
+                name="connection"
+                hide-label
+                :options="connectionOptions"
+                @update:model-value="apply('connection', $event ?? '')"
+            />
             <UserSelect
                 v-if="users"
                 :users="users"

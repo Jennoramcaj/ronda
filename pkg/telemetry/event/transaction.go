@@ -107,6 +107,7 @@ type Span struct {
 	ParentSpanID uint64
 	Op           string
 	Description  string // normalized
+	Connection   string // a query's database (db.name), part of its group
 	GroupHash    int64
 	SegmentName  string
 	SegmentOp    string // "" when the segment came in another envelope
@@ -234,7 +235,8 @@ func transactionSpans(raw []any, t *Transaction, lim Limits) ([]Span, int) {
 			HTTPStatus: httpStatus(data["http.response.status_code"]),
 		}
 		s.Description = normalize.Description(op, description)
-		s.GroupHash = normalize.GroupHash(op, s.Description)
+		s.Connection = connection(op, data["db.name"])
+		s.GroupHash = normalize.GroupHash(op, s.Description, s.Connection)
 		if hit, ok := data["cache.hit"].(bool); ok && strings.HasPrefix(op, "cache.") {
 			s.CacheHit = &hit
 		}

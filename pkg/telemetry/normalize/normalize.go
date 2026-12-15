@@ -407,14 +407,20 @@ func Description(op, description string) string {
 	return truncate(description)
 }
 
-// GroupHash identifies a group of spans: the FNV-1a 64 hash of the op and the
-// normalized description, as the signed integer Postgres stores in a bigint.
-// It is never 0, the group of the spans past a project's group limit.
-func GroupHash(op, normalized string) int64 {
+// GroupHash identifies a group of spans: the FNV-1a 64 hash of the op, the
+// normalized description and, for a query, its connection (the database), as
+// the signed integer Postgres stores in a bigint. Without a connection the
+// hash is the op's and the description's alone. It is never 0, the group of
+// the spans past a project's group limit.
+func GroupHash(op, normalized, connection string) int64 {
 	h := fnv.New64a()
 	h.Write([]byte(op))
 	h.Write([]byte{0})
 	h.Write([]byte(normalized))
+	if connection != "" {
+		h.Write([]byte{0})
+		h.Write([]byte(connection))
+	}
 	return cmp.Or(int64(h.Sum64()), 1)
 }
 

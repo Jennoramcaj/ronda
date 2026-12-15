@@ -487,6 +487,8 @@ CREATE INDEX sessions_last_activity_index ON public.sessions USING btree (last_a
 
 CREATE INDEX sessions_user_id_index ON public.sessions USING btree (user_id);
 
+CREATE INDEX span_groups_project_id_connection_index ON public.span_groups USING btree (project_id, connection) WHERE (connection IS NOT NULL);
+
 CREATE INDEX spans_project_id_group_hash_ts_index ON public.spans USING btree (project_id, group_hash, ts DESC);
 
 CREATE INDEX spans_ts_idx ON public.spans USING btree (ts DESC);
@@ -1068,7 +1070,8 @@ CREATE TABLE public.span_groups (
     group_hash bigint NOT NULL,
     op text NOT NULL,
     description text NOT NULL,
-    first_seen timestamp with time zone NOT NULL
+    first_seen timestamp with time zone NOT NULL,
+    connection text
 );
 
 CREATE TABLE public.spans (
@@ -1770,6 +1773,7 @@ public | session_updates | started | INSERT
 public | session_updates | ts | INSERT
 public | session_updates | ts | SELECT
 public | session_updates | unhandled | INSERT
+public | span_groups | connection | INSERT
 public | span_groups | description | INSERT
 public | span_groups | first_seen | INSERT
 public | span_groups | group_hash | INSERT
