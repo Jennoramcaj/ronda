@@ -52,13 +52,13 @@ func FromEnv() (Config, error) {
 		FlushRows:            r.int("RONDA_FLUSH_ROWS", 1000),
 		// A project alone uses three quarters of the buffer (batch.Buffer): 15000
 		// gives it the 10000 rows the buffer had before the quarter of the others.
-		BufferRows:           r.int("RONDA_BUFFER_ROWS", 15000),
-		BufferBytes:          r.int("RONDA_BUFFER_BYTES", 64<<20),
-		WriteRetries:         r.int("RONDA_WRITE_RETRIES", 3),
-		ShutdownWait:         r.duration("RONDA_SHUTDOWN_TIMEOUT", 15*time.Second),
-		MaxConcurrent:        r.int("RONDA_MAX_CONCURRENT", 32),
-		IPPerMinute:          r.int("RONDA_IP_PER_MINUTE", 600),
-		RateLimitKeys:        r.int("RONDA_RATE_LIMIT_KEYS", 100000),
+		BufferRows:    r.int("RONDA_BUFFER_ROWS", 15000),
+		BufferBytes:   r.int("RONDA_BUFFER_BYTES", 64<<20),
+		WriteRetries:  r.int("RONDA_WRITE_RETRIES", 3),
+		ShutdownWait:  r.duration("RONDA_SHUTDOWN_TIMEOUT", 15*time.Second),
+		MaxConcurrent: r.int("RONDA_MAX_CONCURRENT", 32),
+		IPPerMinute:   r.int("RONDA_IP_PER_MINUTE", 600),
+		RateLimitKeys: r.int("RONDA_RATE_LIMIT_KEYS", 100000),
 	}
 	// Client IPs come from X-Forwarded-For only behind these proxies (CIDRs, comma separated).
 	for _, cidr := range strings.FieldsFunc(r.str("RONDA_TRUSTED_PROXIES", ""), func(c rune) bool { return c == ',' || c == ' ' }) {
