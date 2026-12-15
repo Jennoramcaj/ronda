@@ -76,12 +76,37 @@ watch(
     apply,
 );
 
+// The list refreshes every 5 seconds (and after an action on it). Rows already shown update in place, in
+// their order; issues new to the page, or back on it with a new event, wait behind a notice, so the table
+// doesn't move under the pointer. Other filters or another page replace the list at once.
 if (props.started) {
-    usePoll(15000, { only: ['issues'] }, { background: 'pause' });
+    usePoll(5000, { only: ['issues', 'currentProject'] }, { background: 'pause' });
+}
+const rows = ref<IssueRow[]>(props.issues?.data ?? []);
+const waiting = ref(0);
+let shownUrl = page.url;
+watch(
+    () => props.issues?.data,
+    (fresh = []) => {
+        if (page.url !== shownUrl) {
+            shownUrl = page.url;
+            rows.value = fresh;
+            waiting.value = 0;
+            return;
+        }
+        const byId = new Map(fresh.map((r) => [r.id, r]));
+        const known = new Set(rows.value.map((r) => r.id));
+        rows.value = rows.value.filter((r) => byId.has(r.id)).map((r) => byId.get(r.id)!);
+        waiting.value = fresh.filter((r) => !known.has(r.id)).length;
+    },
+);
+function showWaiting() {
+    rows.value = props.issues?.data ?? [];
+    waiting.value = 0;
+    router.reload({ only: ['sparklines', 'users'] });
 }
 
 const selected = ref<Set<number>>(new Set());
-const rows = computed(() => props.issues?.data ?? []);
 watch(rows, (now) => {
     const ids = new Set(now.map((r) => r.id));
     selected.value = new Set([...selected.value].filter((id) => ids.has(id)));
@@ -233,6 +258,15 @@ const environmentOptions = computed(() => [
             <SelectField v-model="assignTo" label="Assign" name="assign" hide-label :options="assignOptions" />
             <Button v-if="canMerge && selected.size >= 2" variant="secondary" @click="merge">Merge</Button>
         </div>
+
+        <button
+            v-if="waiting"
+            type="button"
+            class="flex items-center justify-center gap-2 rounded-lg border border-primary/40 bg-primary/10 px-4 py-2 text-sm font-medium text-primary hover:bg-primary/15"
+            @click="showWaiting"
+        >
+            {{ waiting }} {{ waiting === 1 ? 'issue' : 'issues' }} new or with new events · Show
+        </button>
 
         <div v-if="rows.length" class="overflow-x-auto rounded-xl border bg-card">
             <table class="w-full text-left text-sm">

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Head, Link, router, usePage } from '@inertiajs/vue3';
+import { Head, Link, router, usePage, usePoll } from '@inertiajs/vue3';
 import {
     Check,
     ChevronLeft,
@@ -11,7 +11,7 @@ import {
     RotateCcw,
     Sparkles,
 } from '@lucide/vue';
-import { computed, defineAsyncComponent, ref } from 'vue';
+import { computed, defineAsyncComponent, ref, watch } from 'vue';
 
 import Badge from '@/components/Badge.vue';
 import BackLink from '@/components/BackLink.vue';
@@ -69,7 +69,15 @@ function setStatus(status: IssueStatus) {
     router.put(`${projectUrl.value}/issues`, { ids: [props.issue.id], status }, { preserveScroll: true });
 }
 
+// Status, assignee, history and environments follow what others change, every 10 seconds; the event shown
+// stays, so the page doesn't change while it's read.
+usePoll(10000, { only: ['issue', 'history', 'environments', 'currentProject'] }, { background: 'pause' });
+
 const assignee = ref(props.issue.assignee_id === null ? '' : String(props.issue.assignee_id));
+watch(
+    () => props.issue.assignee_id,
+    (id) => (assignee.value = id === null ? '' : String(id)),
+);
 const assigneeOptions = computed(() => [
     { value: '', label: 'Unassigned' },
     ...props.members.map((m) => ({ value: String(m.id), label: m.name })),

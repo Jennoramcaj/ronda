@@ -810,7 +810,12 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
 - **Lista:** filtri per stato (`unresolved` di default), environment (attraverso `issue_environments`),
   periodo su `last_seen` e ricerca su title e culprit (`ILIKE`, con `%`, `_` e `\` escapati).
   Ordinamento per `last_seen` (default), `first_seen` o `times_seen`, con paginazione keyset su
-  `(colonna, id)`. Si aggiorna con un polling ogni 15 secondi, fermo quando la scheda non è visibile.
+  `(colonna, id)`. Si aggiorna con un polling ogni 5 secondi, fermo quando la scheda non è visibile, che
+  porta anche il conteggio delle issue aperte della sidebar: le righe già mostrate si aggiornano al loro
+  posto, senza cambiare ordine; le issue nuove per la pagina (nuove, o tornate in cima con un evento)
+  aspettano dietro un avviso "N … · Show", così la tabella non si sposta sotto il puntatore. Altri
+  filtri o un'altra pagina sostituiscono la lista subito. Niente WebSocket: il broadcasting di Laravel
+  for Go vuole Reverb, che in self-hosted sarebbe un servizio in più, e le issue nuove nascono in ingest.
   Una tabella: id, livello, titolo e culprit, andamento nelle 24 ore, eventi, utenti colpiti (gli id
   distinti negli eventi conservati, issue unite comprese, caricati dopo la lista), prima e ultima volta,
   assegnatario; le intestazioni di eventi e date cambiano l'ordinamento, e l'assegnatario si cambia dalla
@@ -834,7 +839,9 @@ della transaction usa lo stesso normalizzatore per request, utente, tag e contes
   `issue_counts_1m`/`_1h` con `Range`, gli utenti colpiti contano gli `events`. Eventi di una issue:
   ultimo, primo, precedente e successivo in keyset su `(ts, event_id)`; un `event_id` nell'URL deve
   appartenere a quella issue, altrimenti `404`. Le release della issue portano alla pagina della release;
-  la cronologia unisce `issue_history` con `first_seen` e `regressed_at`.
+  la cronologia unisce `issue_history` con `first_seen` e `regressed_at`. Ogni 10 secondi (fermo con la
+  scheda nascosta) la pagina rilegge issue, cronologia ed environment, così stato e assegnatario seguono
+  quello che cambiano gli altri; l'evento mostrato resta quello.
   In cima l'eccezione (gestita o no, tipo, messaggio, il file del primo frame dell'app) con lo stack
   trace, e le versioni di framework e runtime dell'evento (`EventView.versions`: Laravel dai `modules`,
   il linguaggio da `contexts.runtime`). Sotto, le ultime 15 occorrenze (deferred, nel range scelto sul
