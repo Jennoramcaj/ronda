@@ -514,7 +514,13 @@ avvio:
      estrapolano); `SENTRY_TRACE_MISSING_ROUTES_ENABLED=true` per avere le 404 senza route tra le
      richieste; `->sentryMonitor('<slug>')` sui comandi schedulati da sorvegliare (`checkInMargin` e
      `maxRuntime` in minuti; senza, 1 e 30); `SENTRY_ENABLE_LOGS=true` e il canale `sentry_logs` nello
-     stack per i log. I job in coda arrivano da soli con il tracing attivo.
+     stack per i log. I job in coda arrivano da soli con il tracing attivo. Le variabili da copiare
+     sono nella pagina del progetto (DSN, `SENTRY_SEND_DEFAULT_PII`, `SENTRY_TRACES_SAMPLE_RATE`,
+     `SENTRY_TRACE_MISSING_ROUTES_ENABLED`, `SENTRY_ENVIRONMENT`). **Dopo ogni modifica alle `SENTRY_*`**
+     non basta `php artisan config:cache`: PHP-FPM (con opcache e `validate_timestamps=0`) o Octane e i
+     worker della coda tengono la configurazione vecchia finché non si ricaricano, e il sintomo è che
+     arriva solo qualche richiesta (`config:show` da console legge già la nuova). Quindi
+     `sudo systemctl reload php8.x-fpm` (o `php artisan octane:reload`) e `php artisan queue:restart`.
    - JavaScript: `tracePropagationTargets` con il dominio del backend, così la trace va dal browser al
      server.
 4. **Worker.** Lo stato dei monitor lo calcola il tick `monitors.evaluate` (ogni 30 s): senza worker i
@@ -574,10 +580,11 @@ Ronda riceve gli stessi SDK Sentry: per ogni app basta cambiare il DSN.
    salva i dati ma non manda gli header CORS: il browser non legge le risposte e l'SDK conta tutto come
    perso (`network_error` nella pagina Usage).
 2. Nell'app sostituisci il DSN di GlitchTip con quello di Ronda:
-   - Laravel: `SENTRY_LARAVEL_DSN` nel `.env`, poi `php artisan config:cache`;
+   - Laravel: `SENTRY_LARAVEL_DSN` nel `.env`, poi `php artisan config:cache`, il reload di PHP-FPM (o
+     Octane) e `php artisan queue:restart` (sezione SDK sopra);
    - JavaScript/Vue: la variabile del DSN del build (es. `VITE_SENTRY_DSN`), poi un nuovo build;
-   Controlla anche le impostazioni consigliate nella pagina del progetto (`send_default_pii` spento,
-   `dataCollection` ristretto).
+   Controlla anche le impostazioni nella pagina del progetto (`SENTRY_SEND_DEFAULT_PII`, acceso solo se
+   all'app sta bene mandare id ed email dell'utente; `dataCollection` ristretto).
 3. Rilascia l'app e verifica che gli eventi arrivino (pagina del progetto e `/metrics`).
 4. Passa all'app successiva. Le issue di GlitchTip non si migrano: tieni GlitchTip in sola lettura
    finché ti servono, poi spegnilo quando tutte le app mandano a Ronda e il gate è superato.
