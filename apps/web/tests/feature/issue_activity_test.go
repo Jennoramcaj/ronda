@@ -172,15 +172,15 @@ func TestABulkChangeIsOneMessagePerChannel(t *testing.T) {
 	var s struct {
 		Text string `json:"text"`
 	}
-	var d struct {
-		Content string `json:"content"`
-	}
 	json.Unmarshal([]byte(bodies["/slack"]), &s)
-	json.Unmarshal([]byte(bodies["/discord"]), &d)
 	if !strings.Contains(s.Text, "resolved Issue") || !strings.Contains(s.Text, "And 20 more") {
 		t.Errorf("Slack text = %s", s.Text)
 	}
-	for name, text := range map[string]string{"Slack": s.Text, "Discord": d.Content} {
+	d := discordMessage(t, bodies["/discord"]).Embeds[0]
+	if !strings.Contains(d.Description, "resolved Issue") || !strings.Contains(d.Description, "And 20 more · [View all](http") {
+		t.Errorf("Discord description = %s", d.Description)
+	}
+	for name, text := range map[string]string{"Slack": s.Text, "Discord": d.Description} {
 		for _, live := range []string{"@everyone", "<!here>", "*bold*"} {
 			if name == "Slack" && live == "*bold*" {
 				continue // markdown is off in Slack's message

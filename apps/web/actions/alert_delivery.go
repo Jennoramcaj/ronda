@@ -363,7 +363,7 @@ func environmentsText(envs []string) string {
 // 429 and 5xx are retried; any other status, a URL that is no longer valid
 // or a forbidden address fail at once.
 func sendWebhook(ctx context.Context, cfg models.ChannelConfig, m alertMessage) error {
-	body, err := webhookBody(cfg.Format, m)
+	body, err := webhookBody(cfg.Format, m, date.Now(ctx))
 	if err != nil {
 		return err
 	}
@@ -419,18 +419,14 @@ func MaskURL(raw string) string {
 	return u.Scheme + "://" + u.Host + "/…"
 }
 
-func webhookBody(format models.WebhookFormat, m alertMessage) ([]byte, error) {
+func webhookBody(format models.WebhookFormat, m alertMessage, now time.Time) ([]byte, error) {
 	switch format {
 	case models.SlackFormat:
 		// No previews: a link in an issue title would make Slack fetch it.
 		return json.Marshal(map[string]any{"text": plainText(m, slackEscape), "mrkdwn": false,
 			"unfurl_links": false, "unfurl_media": false})
 	case models.DiscordFormat:
-		return json.Marshal(map[string]any{
-			"content":          truncate(plainText(m, discordEscape), 2000),
-			"allowed_mentions": map[string]any{"parse": []string{}},
-			"flags":            4, // SUPPRESS_EMBEDS: no previews of links
-		})
+		return discordBody(m, now)
 	}
 	issues := make([]map[string]any, 0, len(m.Issues))
 	for _, l := range m.Issues {
@@ -518,6 +514,108 @@ func plainText(m alertMessage, escape func(string) string) string {
 		fmt.Fprintf(&b, "And %d more: %s\n", more, m.ProjectURL)
 	}
 	return b.String()
+}
+
+// Colors of a Discord embed's side bar.
+const (
+	discordRed    = 0xe5484d
+	discordOrange = 0xf76b15
+	discordGreen  = 0x30a46c
+	discordBlue   = 0x3e63dd
+	discordGray   = 0x8b8d98
+)
+
+// discordDescription keeps the embed under Discord's 4096 characters for a
+// description and 6000 for a message: blocks that don't fit become "And N more".
+const discordDescription = 3800
+
+// discordBody is the message as one embed: the organization and project
+// above, the headline as a title that opens the project, and a block per
+// issue, monitor or change with a View link. Text from SDKs and names go
+// only in the description, escaped; the content is empty, so no link in it
+// gets a preview, and mentions are off.
+func discordBody(m alertMessage, now time.Time) ([]byte, error) {
+	embed := map[string]any{
+		"color": discordColor(m), "footer": map[string]any{"text": "Ronda"}, "timestamp": now.UTC().Format(time.RFC3339),
+	}
+	if m.Test {
+		embed["title"] = "Test notification"
+		embed["description"] = fmt.Sprintf("The **%s** channel of %s is ready.",
+			discordEscape(truncate(m.Channel, 100)), discordEscape(truncate(m.Organization, 100)))
+	} else {
+		embed["author"] = map[string]any{"name": truncate(flat(m.Organization+" / "+m.Project), 250)}
+		embed["title"], embed["url"], embed["description"] = m.Headline, m.ProjectURL, discordBlocks(m)
+	}
+	return json.Marshal(map[string]any{"allowed_mentions": map[string]any{"parse": []string{}}, "embeds": []any{embed}})
+}
+
+func discordColor(m alertMessage) int {
+	switch {
+	case m.Test:
+		return discordGray
+	case m.Changes > 0 && m.Missed+m.Failed == 0:
+		return discordGreen
+	case m.Changes > 0:
+		return discordRed
+	case m.Changed > 0:
+		return discordBlue
+	case m.New == 0 && m.Regressed > 0:
+		return discordOrange
+	}
+	return discordRed
+}
+
+func discordBlocks(m alertMessage) string {
+	var blocks []string
+	for _, mon := range m.Monitors {
+		blocks = append(blocks, fmt.Sprintf("**%s** · %s · %s\nLast check-in: %s · Next run: %s · [View](%s)",
+			monitorChange(mon), discordEscape(truncate(mon.Slug, 200)), discordEscape(environmentsText([]string{mon.Environment})),
+			checkinText(mon), timeText(mon.NextExpectedAt), m.ProjectURL))
+	}
+	for _, c := range m.Activity {
+		actor, title := discordEscape(truncate(actorName(c.Actor), 100)), discordEscape(truncate(c.Title, 200))
+		var line string
+		switch {
+		case c.Kind == models.ActivityAssigned && c.Assignee != nil:
+			line = fmt.Sprintf("**%s** assigned %s to **%s**", actor, title, discordEscape(truncate(*c.Assignee, 100)))
+		case c.Kind == models.ActivityAssigned:
+			line = fmt.Sprintf("**%s** unassigned %s", actor, title)
+		default:
+			line = fmt.Sprintf("**%s** %s %s", actor, c.Kind, title)
+		}
+		blocks = append(blocks, fmt.Sprintf("%s · [View](%s)", line, c.URL))
+	}
+	for _, l := range m.Issues {
+		kind := "New"
+		if l.Kind == models.TriggerRegressed {
+			kind = "Regression"
+		}
+		b := fmt.Sprintf("**%s** · %s", kind, discordEscape(truncate(l.Title, 200)))
+		if l.Culprit != "" {
+			b += "\n*" + discordEscape(truncate(l.Culprit, 200)) + "*"
+		}
+		events := fmt.Sprintf("%d events", l.TimesSeen)
+		if l.TimesSeen == 1 {
+			events = "1 event"
+		}
+		if len(l.Environments) > 0 {
+			events += " · " + discordEscape(environmentsText(l.Environments))
+		}
+		blocks = append(blocks, fmt.Sprintf("%s\n%s · [View](%s)", b, events, l.URL))
+	}
+	var desc strings.Builder
+	more := m.more()
+	for i, b := range blocks {
+		if desc.Len()+len(b) > discordDescription {
+			more += len(blocks) - i
+			break
+		}
+		desc.WriteString(b + "\n\n")
+	}
+	if more > 0 {
+		fmt.Fprintf(&desc, "And %d more · [View all](%s)", more, m.ProjectURL)
+	}
+	return strings.TrimSpace(desc.String())
 }
 
 // actorName is who did something, or a stand-in once their account is gone.

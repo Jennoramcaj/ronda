@@ -1247,8 +1247,10 @@ cancellando e non deve aspettare.
   - nelle mail li escapa `html/template`, e non entrano mai negli header (l'oggetto contiene solo il nome
     del progetto e i conteggi);
   - in Slack: `&`, `<`, `>` escapati, `"mrkdwn": false`, uno spazio di larghezza zero dopo ogni `@`;
-  - in Discord: markdown escapato con `\`, `allowed_mentions: {"parse": []}`, anteprime dei link
-    disattivate;
+  - in Discord: un embed (organizzazione e progetto, titolo che apre il progetto, colore per tipo, un
+    blocco per issue, monitor o cambio con il link "View"); il testo dell'SDK solo nella descrizione, con
+    il markdown escapato con `\` e su una riga, `allowed_mentions: {"parse": []}`, `content` vuoto (nessun
+    link fuori dall'embed, quindi nessuna anteprima);
   - nel `generic`: solo dentro stringhe JSON.
 - **Protezione SSRF dei webhook** (`support/webhook`, l'unico client HTTP verso URL scelti dagli utenti):
   il dialer controlla l'IP **risolto**, al momento della connessione (contro il DNS rebinding), e

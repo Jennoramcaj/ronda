@@ -279,21 +279,22 @@ func TestWebhookFormatsSignAndNeutralize(t *testing.T) {
 		t.Errorf("Slack body = %s", bodies["/slack"])
 	}
 
-	var d struct {
-		Content         string              `json:"content"`
-		AllowedMentions map[string][]string `json:"allowed_mentions"`
-	}
-	json.Unmarshal([]byte(bodies["/discord"]), &d)
+	d := discordMessage(t, bodies["/discord"])
 	if parse, ok := d.AllowedMentions["parse"]; !ok || len(parse) != 0 {
 		t.Errorf("Discord allowed_mentions = %v", d.AllowedMentions)
 	}
+	e := d.Embeds[0]
+	if d.Content != "" || e.Author.Name != "Acme / Shop" || e.Title != "New issue" || !strings.HasSuffix(e.URL, "/orgs/acme/projects/shop") ||
+		!strings.Contains(e.Description, "[View](http") || !strings.Contains(e.Description, "/orgs/acme/projects/shop/issues/") {
+		t.Errorf("Discord body = %s", bodies["/discord"])
+	}
 	for _, live := range []string{"@everyone", "*bold*", "`code`", "[x](https"} {
-		if strings.Contains(d.Content, live) {
-			t.Errorf("Discord content keeps %q: %s", live, d.Content)
+		if strings.Contains(e.Description, live) {
+			t.Errorf("Discord description keeps %q: %s", live, e.Description)
 		}
 	}
 	// SDK text can't start a line of its own (docs/security-review.md, outbound 5).
-	for name, text := range map[string]string{"Slack": s.Text, "Discord": d.Content} {
+	for name, text := range map[string]string{"Slack": s.Text, "Discord": e.Description} {
 		for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' }) {
 			if strings.Contains(line, "Forged") && !strings.Contains(line, "Boom") {
 				t.Errorf("%s: SDK text forged a line: %q", name, line)
@@ -369,4 +370,25 @@ func TestADeletedChannelFailsItsDeliveries(t *testing.T) {
 	if d := deliveries(t, client)[0]; d.Status != models.DeliveryFailed || *d.LastError != "the channel was deleted" {
 		t.Errorf("delivery = %+v", d)
 	}
+}
+
+type discordBody struct {
+	Content         string              `json:"content"`
+	AllowedMentions map[string][]string `json:"allowed_mentions"`
+	Embeds          []struct {
+		Author      struct{ Name string } `json:"author"`
+		Title       string                `json:"title"`
+		URL         string                `json:"url"`
+		Description string                `json:"description"`
+		Color       int                   `json:"color"`
+	} `json:"embeds"`
+}
+
+func discordMessage(t *testing.T, body string) discordBody {
+	t.Helper()
+	var d discordBody
+	if err := json.Unmarshal([]byte(body), &d); err != nil || len(d.Embeds) != 1 {
+		t.Fatalf("Discord body = %s", body)
+	}
+	return d
 }
