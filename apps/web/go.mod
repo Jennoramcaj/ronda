@@ -9,7 +9,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/wneessen/go-mail v0.8.2
-	go.laravel.com v0.3.0
+	go.laravel.com v0.4.0
 	rsc.io/qr v0.2.0
 )
 
