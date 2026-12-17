@@ -130,6 +130,12 @@ func TestRulesUseOnlyChannelsOfTheOrganization(t *testing.T) {
 	}
 	as.Get("/orgs/acme/projects/shop/alerts").AssertOK().AssertInertia("projects/Alerts").
 		AssertProp("rules.1.channel_ids", []int64{mine.ID}).AssertProp("rules.1.environments", []string{"", "production"})
+
+	// The channel lists the rules that send to it, so a channel nothing uses shows.
+	used := as.Get("/orgs/acme/alerts").AssertOK().Prop[[]map[string]any]("channels.0.rules")
+	if len(used) != 2 || used[1]["name"] != "Prod" || used[1]["project"] != "Shop" || used[1]["project_slug"] != "shop" {
+		t.Errorf("channel rules = %v", used)
+	}
 }
 
 func TestEmailChange(t *testing.T) {

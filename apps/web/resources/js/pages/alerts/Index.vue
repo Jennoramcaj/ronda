@@ -1,22 +1,30 @@
 <script setup lang="ts">
-import { Head, router, usePage } from '@inertiajs/vue3';
-import { ref } from 'vue';
+import { Head, Link, router, usePage } from '@inertiajs/vue3';
+import { Copy, EllipsisVertical, KeyRound, Pencil, Plus, Send, Trash2, TriangleAlert } from '@lucide/vue';
+import { computed, ref } from 'vue';
 
 import Badge from '@/components/Badge.vue';
 import Button from '@/components/Button.vue';
 import Card from '@/components/Card.vue';
 import ChannelForm from '@/components/ChannelForm.vue';
 import Dialog from '@/components/Dialog.vue';
+import Dropdown from '@/components/Dropdown.vue';
+import EmptyState from '@/components/EmptyState.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import RelativeTime from '@/components/RelativeTime.vue';
-import { type AlertChannel, deliveryTones } from '@/types/issues';
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
+import { channelIcon, formats as formatInfo, rolesText } from '@/lib/alerts';
+import type { AlertChannel, Delivery } from '@/types/issues';
 
-defineProps<{ channels: AlertChannel[]; canManage: boolean; roles: string[]; formats: string[] }>();
+const props = defineProps<{ channels: AlertChannel[]; canManage: boolean; roles: string[]; formats: string[] }>();
 
 const page = usePage();
 const org = page.props.organization!;
 const creating = ref(false);
-const editing = ref<number | null>(null);
+const editing = ref<AlertChannel | null>(null);
+const copied = ref(false);
+
+const unused = computed(() => props.channels.filter((c) => !c.rules.length).length);
 
 function base(channel: AlertChannel) {
     return `/orgs/${org.slug}/alerts/channels/${channel.id}`;
@@ -33,83 +41,185 @@ function regenerate(channel: AlertChannel) {
 }
 
 function remove(channel: AlertChannel) {
-    if (confirm(`Delete the "${channel.name}" channel? Its rules stop sending to it.`)) {
+    const rules = channel.rules.length ? ` ${channel.rules.length} rule(s) stop sending to it.` : '';
+    if (confirm(`Delete the "${channel.name}" channel?${rules}`)) {
         router.delete(base(channel), { preserveScroll: true });
     }
 }
+
+async function copySecret() {
+    await navigator.clipboard.writeText(page.flash.webhookSecret ?? '');
+    copied.value = true;
+}
+
+function destination(channel: AlertChannel) {
+    return channel.type === 'email'
+        ? `Email · ${rolesText(channel.roles ?? [])}`
+        : `${formatInfo[channel.format]?.label ?? 'Webhook'} · ${channel.url}`;
+}
+
+// The latest delivery that was not a test says whether the channel works.
+function health(channel: AlertChannel): { tone: 'green' | 'red' | 'gray'; text: string; at?: string } {
+    const last: Delivery | undefined = channel.deliveries[0];
+    if (!last) return { tone: 'gray', text: 'Nothing sent yet' };
+    if (last.status === 'failed') return { tone: 'red', text: 'Last delivery failed', at: last.created_at };
+    if (last.status === 'pending') return { tone: 'gray', text: 'Sending', at: last.created_at };
+    return { tone: 'green', text: 'Delivering', at: last.sent_at ?? last.created_at };
+}
+
+const dot = { green: 'bg-data-ok', red: 'bg-data-error', gray: 'bg-muted-foreground/50' };
 </script>
 
 <template>
-    <Head title="Alerts" />
+    <Head title="Alert channels" />
     <PageHeader
         title="Alert channels"
-        description="Where alerts go: email to roles, or webhooks. Each project picks its channels in its alert rules."
-    />
+        description="Where alerts go. Each project's alert rules choose which of these channels to notify."
+    >
+        <Button v-if="canManage" @click="creating = true"><Plus class="size-4" /> New channel</Button>
+    </PageHeader>
 
-    <Card v-if="page.flash.webhookSecret" title="Signing secret">
-        <p class="text-sm">
-            Verify the <span class="font-mono">X-Ronda-Signature</span> header with this secret. It's shown only once.
-        </p>
-        <p class="mt-2 rounded-md bg-muted p-3 font-mono text-sm break-all select-all">
-            {{ page.flash.webhookSecret }}
-        </p>
+    <Dialog v-model:open="creating" title="New channel" description="Add a place where alerts are sent." size="lg">
+        <ChannelForm :roles="roles" :formats="formats" @saved="creating = false" @cancel="creating = false" />
+    </Dialog>
+    <Dialog
+        :open="!!editing"
+        :title="`Edit ${editing?.name ?? 'channel'}`"
+        size="lg"
+        @update:open="(open) => !open && (editing = null)"
+    >
+        <ChannelForm
+            v-if="editing"
+            :channel="editing"
+            :roles="roles"
+            :formats="formats"
+            @saved="editing = null"
+            @cancel="editing = null"
+        />
+    </Dialog>
+
+    <Card
+        v-if="page.flash.webhookSecret"
+        title="Signing secret"
+        description="Verify the X-Ronda-Signature header with this secret. It's shown only once: copy it now."
+    >
+        <div class="flex items-center gap-2">
+            <p class="grow rounded-md bg-muted p-3 font-mono text-sm break-all select-all">
+                {{ page.flash.webhookSecret }}
+            </p>
+            <Button variant="secondary" @click="copySecret"
+                ><Copy class="size-4" /> {{ copied ? 'Copied' : 'Copy' }}</Button
+            >
+        </div>
     </Card>
 
-    <div class="flex items-center justify-between">
-        <p class="text-sm text-muted-foreground">
-            Channels receive the alerts of the rules in each project's settings.
-        </p>
-        <Dialog v-if="canManage" v-model:open="creating" title="New channel">
-            <template #trigger><Button>New channel</Button></template>
-            <ChannelForm :roles="roles" :formats="formats" @saved="creating = false" />
-        </Dialog>
-    </div>
+    <p v-if="unused" class="flex items-center gap-2 text-sm text-data-warn">
+        <TriangleAlert class="size-4" />
+        {{ unused === 1 ? 'One channel is' : `${unused} channels are` }} not used by any rule, so
+        {{ unused === 1 ? 'it receives' : 'they receive' }} nothing. Add {{ unused === 1 ? 'it' : 'them' }} to a rule in
+        a project's Alerts.
+    </p>
 
-    <Card v-for="channel in channels" :key="channel.id" :title="channel.name">
-        <div class="flex flex-wrap items-start justify-between gap-4">
-            <div class="flex flex-col gap-1 text-sm">
-                <p class="flex items-center gap-2">
-                    <Badge tone="indigo">{{ channel.type }}</Badge>
-                    <template v-if="channel.type === 'email'">to {{ (channel.roles ?? []).join(', ') }}</template>
-                    <template v-else>
-                        <Badge>{{ channel.format }}</Badge>
-                        <span class="font-mono">{{ channel.url }}</span>
-                    </template>
+    <EmptyState
+        v-if="!channels.length"
+        title="No channels yet"
+        description="Without a channel no alert is sent. Start with an email to owners and admins, or a Discord or Slack webhook."
+    >
+        <Button v-if="canManage" @click="creating = true"><Plus class="size-4" /> New channel</Button>
+    </EmptyState>
+
+    <div class="grid gap-4 xl:grid-cols-2">
+        <section v-for="channel in channels" :key="channel.id" class="flex flex-col rounded-xl border bg-card">
+            <header class="flex items-start gap-3 p-4">
+                <span class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
+                    <component :is="channelIcon(channel.type, channel.format)" class="size-5" />
+                </span>
+                <div class="min-w-0 grow">
+                    <h2 class="truncate font-semibold">{{ channel.name }}</h2>
+                    <p class="truncate text-sm text-muted-foreground">{{ destination(channel) }}</p>
+                </div>
+                <div v-if="canManage" class="flex shrink-0 items-center gap-1">
+                    <Button variant="secondary" size="sm" @click="sendTest(channel)"
+                        ><Send class="size-3.5" /> Test</Button
+                    >
+                    <Dropdown align="end">
+                        <template #trigger>
+                            <Button variant="ghost" size="sm" :aria-label="`More for ${channel.name}`"
+                                ><EllipsisVertical class="size-4"
+                            /></Button>
+                        </template>
+                        <DropdownMenuItem @select="editing = channel"><Pencil /> Edit</DropdownMenuItem>
+                        <DropdownMenuItem v-if="channel.format === 'generic'" @select="regenerate(channel)"
+                            ><KeyRound /> New signing secret</DropdownMenuItem
+                        >
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem variant="destructive" @select="remove(channel)"
+                            ><Trash2 /> Delete</DropdownMenuItem
+                        >
+                    </Dropdown>
+                </div>
+            </header>
+
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-2.5 text-xs">
+                <span class="flex items-center gap-1.5">
+                    <span class="size-2 rounded-full" :class="dot[health(channel).tone]" />
+                    <span class="font-medium">{{ health(channel).text }}</span>
+                    <span v-if="health(channel).at" class="text-muted-foreground"
+                        ><RelativeTime :at="health(channel).at!"
+                    /></span>
+                </span>
+                <span class="text-muted-foreground">
+                    {{
+                        channel.rules.length === 1
+                            ? 'Used by 1 rule'
+                            : channel.rules.length
+                              ? `Used by ${channel.rules.length} rules`
+                              : 'Not used by any rule'
+                    }}
+                </span>
+            </div>
+
+            <div v-if="channel.rules.length" class="flex flex-wrap gap-1.5 border-t px-4 py-3">
+                <Link
+                    v-for="rule in channel.rules"
+                    :key="`${rule.project_slug}-${rule.name}`"
+                    :href="`/orgs/${org.slug}/projects/${rule.project_slug}/alerts`"
+                    class="rounded-md focus-visible:ring-3 focus-visible:ring-ring/40 focus-visible:outline-none"
+                >
+                    <Badge :tone="rule.enabled ? 'indigo' : 'gray'" class="hover:opacity-80">
+                        {{ rule.project }} · {{ rule.name }}<template v-if="!rule.enabled"> (off)</template>
+                    </Badge>
+                </Link>
+            </div>
+
+            <div class="mt-auto border-t px-4 py-3">
+                <h3 class="mb-2 text-xs font-medium text-muted-foreground">Recent deliveries</h3>
+                <ul v-if="channel.deliveries.length" class="flex flex-col gap-1.5 text-sm">
+                    <li v-for="d in channel.deliveries" :key="d.id" class="flex flex-col gap-0.5">
+                        <div class="flex items-center gap-2">
+                            <span
+                                class="size-1.5 shrink-0 rounded-full"
+                                :class="dot[d.status === 'sent' ? 'green' : d.status === 'failed' ? 'red' : 'gray']"
+                            />
+                            <span class="truncate">{{
+                                d.test ? 'Test notification' : (d.project ?? 'Deleted project')
+                            }}</span>
+                            <span v-if="d.attempts > 1" class="text-xs text-muted-foreground"
+                                >{{ d.attempts }} attempts</span
+                            >
+                            <span class="ml-auto shrink-0 text-xs text-muted-foreground"
+                                ><RelativeTime :at="d.created_at"
+                            /></span>
+                        </div>
+                        <p v-if="d.last_error" class="pl-3.5 font-mono text-xs break-all text-destructive">
+                            {{ d.last_error }}
+                        </p>
+                    </li>
+                </ul>
+                <p v-else class="text-sm text-muted-foreground">
+                    None yet. <template v-if="canManage">Send a test to check it works.</template>
                 </p>
             </div>
-            <div v-if="canManage" class="flex flex-wrap gap-2">
-                <Button variant="secondary" @click="sendTest(channel)">Send test notification</Button>
-                <Dialog
-                    :open="editing === channel.id"
-                    title="Edit channel"
-                    @update:open="(open) => (editing = open ? channel.id : null)"
-                >
-                    <template #trigger><Button variant="secondary">Edit</Button></template>
-                    <ChannelForm :channel="channel" :roles="roles" :formats="formats" @saved="editing = null" />
-                </Dialog>
-                <Button v-if="channel.format === 'generic'" variant="secondary" @click="regenerate(channel)"
-                    >New secret</Button
-                >
-                <Button variant="danger" @click="remove(channel)">Delete</Button>
-            </div>
-        </div>
-
-        <h3 class="mt-4 mb-2 text-sm font-medium">Recent deliveries</h3>
-        <ul v-if="channel.deliveries.length" class="flex flex-col gap-2 text-sm">
-            <li v-for="d in channel.deliveries" :key="d.id" class="flex flex-wrap items-baseline gap-2">
-                <Badge :tone="deliveryTones[d.status]">{{ d.status }}</Badge>
-                <span>{{ d.test ? 'Test' : (d.project ?? 'Deleted project') }}</span>
-                <span class="text-muted-foreground"><RelativeTime :at="d.created_at" /></span>
-                <span v-if="d.attempts > 1" class="text-muted-foreground">{{ d.attempts }} attempts</span>
-                <span v-if="d.last_error" class="w-full font-mono text-xs break-all text-destructive">{{
-                    d.last_error
-                }}</span>
-            </li>
-        </ul>
-        <p v-else class="text-sm text-muted-foreground">None yet.</p>
-    </Card>
-
-    <Card v-if="!channels.length" title="No channels">
-        <p class="text-sm text-muted-foreground">Without a channel, no alert is sent.</p>
-    </Card>
+        </section>
+    </div>
 </template>

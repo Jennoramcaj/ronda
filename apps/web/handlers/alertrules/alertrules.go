@@ -25,9 +25,11 @@ type Rule struct {
 }
 
 type ChannelOption struct {
-	ID   int64              `json:"id"`
-	Name string             `json:"name"`
-	Type models.ChannelType `json:"type"`
+	ID     int64                `json:"id"`
+	Name   string               `json:"name"`
+	Type   models.ChannelType   `json:"type"`
+	Format models.WebhookFormat `json:"format"`
+	Roles  []models.Role        `json:"roles"`
 }
 
 func Index(r *web.Request) *web.Response {
@@ -48,10 +50,15 @@ func Index(r *web.Request) *web.Response {
 		}
 		out = append(out, Rule{AlertRule: rl, ChannelIDs: ids})
 	}
-	channels, err := db.Select[ChannelOption](r, `
-		select id, name, type from alert_channels where organization_id = ? and project_id is null order by name, id`, org.ID)
+	rows, err := model.Query[models.AlertChannel]().WhereEq("organization_id", org.ID).WhereNull("project_id").
+		OrderBy("name").OrderBy("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
+	}
+	channels := make([]ChannelOption, 0, len(rows))
+	for _, c := range rows {
+		cfg := c.Settings()
+		channels = append(channels, ChannelOption{ID: c.ID, Name: c.Name, Type: c.Type, Format: cfg.Format, Roles: cfg.Roles})
 	}
 	return inertia.Render("projects/Alerts", inertia.Props{
 		"project":   project,

@@ -8,14 +8,14 @@ import {
     DialogTrigger,
 } from '@/components/ui/dialog';
 
-defineProps<{ title: string; description?: string }>();
+withDefaults(defineProps<{ title: string; description?: string; size?: 'md' | 'lg' }>(), { size: 'md' });
 const open = defineModel<boolean>('open', { default: false });
 </script>
 
 <template>
     <Dialog v-model:open="open">
         <DialogTrigger v-if="$slots.trigger" as-child><slot name="trigger" /></DialogTrigger>
-        <DialogContent class="sm:max-w-md">
+        <DialogContent :class="size === 'lg' ? 'max-h-[90vh] overflow-y-auto sm:max-w-2xl' : 'sm:max-w-md'">
             <DialogHeader>
                 <DialogTitle>{{ title }}</DialogTitle>
                 <DialogDescription v-if="description">{{ description }}</DialogDescription>

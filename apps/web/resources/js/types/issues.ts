@@ -178,6 +178,7 @@ export interface AlertChannel {
     format: '' | 'generic' | 'slack' | 'discord';
     url: string;
     deliveries: Delivery[];
+    rules: { project: string; project_slug: string; name: string; enabled: boolean }[];
 }
 
 export interface ProjectWebhook {

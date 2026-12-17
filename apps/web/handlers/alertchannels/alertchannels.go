@@ -33,6 +33,15 @@ type Channel struct {
 	Format     models.WebhookFormat `json:"format"`
 	URL        string               `json:"url"` // scheme and host only
 	Deliveries []Delivery           `json:"deliveries"`
+	Rules      []ChannelRule        `json:"rules"`
+}
+
+// ChannelRule is a project's rule that sends to the channel.
+type ChannelRule struct {
+	Project     string `json:"project"`
+	ProjectSlug string `json:"project_slug"`
+	Name        string `json:"name"`
+	Enabled     bool   `json:"enabled"`
 }
 
 type Delivery struct {
@@ -64,6 +73,15 @@ func Index(r *web.Request) *web.Response {
 			select d.id, d.test, d.status, d.attempts, d.last_error, d.created_at, d.sent_at, p.name as project
 			from alert_deliveries d left join projects p on p.id = d.project_id
 			where d.channel_id = ? order by d.created_at desc, d.id desc limit 5`, c.ID)
+		if err != nil {
+			return web.Fail(err)
+		}
+		view.Rules, err = db.Select[ChannelRule](r, `
+			select p.name as project, p.slug as project_slug, ar.name, ar.enabled
+			from alert_rule_channel arc
+			join alert_rules ar on ar.id = arc.alert_rule_id
+			join projects p on p.id = ar.project_id and p.organization_id = ?
+			where arc.alert_channel_id = ? order by p.name, ar.name`, org.ID, c.ID)
 		if err != nil {
 			return web.Fail(err)
 		}
