@@ -298,6 +298,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, isEnvelope bool)
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			row.KeepNew = project.KeptEvents < store.MaxKeptEvents
 			parsed = append(parsed, limitedItem{category: "error", cost: 1, row: &row})
 		case "transaction":
 			tx, err := event.ParseTransaction(it.Payload, sampleRate, event.DefaultLimits)
@@ -652,6 +653,7 @@ func (s *Server) row(payload []byte, headerEventID string, projectID int64, rece
 		User:             e.User,
 		Tags:             e.Tags,
 		Payload:          e.Payload,
+		Keep:             len(e.Payload) <= store.MaxKeptBytes,
 	}, nil
 }
 

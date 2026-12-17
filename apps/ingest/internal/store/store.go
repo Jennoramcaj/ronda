@@ -53,6 +53,7 @@ var columns = map[string][]string{
 	"query_repeats":      repeatColumns,
 	"issues":             {"id", "project_id", "fingerprint", "fingerprint_parts", "title", "culprit", "level", "platform", "status", "first_seen", "last_seen", "times_seen", "first_release", "last_release", "resolved_at", "regressed_at", "created_at", "updated_at"},
 	"issue_environments": {"issue_id", "environment", "first_seen", "last_seen", "times_seen"},
+	"issue_last_events":  {"issue_id", "project_id", "event_id", "ts", "received_at", "level", "platform", "environment", "release", "trace_id", "payload"},
 	"issue_activity":     {"issue_id", "kind", "environments"},
 	"client_outcomes":    {"bucket", "project_id", "category", "reason", "quantity"},
 	"monitors":           {"id", "project_id", "environment", "slug", "schedule_type", "schedule_value", "schedule_unit", "timezone", "checkin_margin", "max_runtime", "last_checkin_at", "last_status", "updated_at"},
@@ -107,6 +108,7 @@ type Project struct {
 	LogsPerMinute         int
 	AllowedOrigins        []string
 	SpanGroups            int64 // when the keys were loaded
+	KeptEvents            int64 // issue_last_events rows, when the keys were loaded
 }
 
 // EventsRetention is the instance's events retention (instance_settings,
@@ -154,6 +156,24 @@ func (s *Store) Keys(ctx context.Context) (map[string]Project, error) {
 	}
 
 	keys := map[string]Project{}
+	rows, err = s.pool.Query(ctx, `select project_id, count(*) from issue_last_events group by project_id`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, kept int64
+		if err := rows.Scan(&id, &kept); err != nil {
+			return nil, err
+		}
+		if p, ok := projects[id]; ok {
+			p.KeptEvents = kept
+			projects[id] = p
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
 	rows, err = s.pool.Query(ctx, `select public_key, project_id from project_keys where revoked_at is null`)
 	if err != nil {
 		return nil, err
@@ -201,7 +221,19 @@ type Row struct {
 	User             json.RawMessage // nil is NULL
 	Tags             map[string]string
 	Payload          []byte
+	// Keep: the payload is small enough to keep as the issue's latest event
+	// (MaxKeptBytes). KeepNew: and the project may add one for an issue that
+	// has none (MaxKeptEvents, counted when the keys were loaded).
+	Keep, KeepNew bool
 }
+
+// The bounds of issue_last_events, which outlives the events retention: a
+// DSN key, public in a browser, could otherwise fill it for good with a new
+// issue a request. Real Laravel payloads are about 35 KB.
+const (
+	MaxKeptEvents = 10_000
+	MaxKeptBytes  = 256 << 10
+)
 
 type OutcomeKey struct {
 	Bucket           time.Time // truncated to the minute
@@ -251,7 +283,7 @@ type Result struct {
 }
 
 var stagingColumns = []string{"ts", "occurred_at", "received_at", "project_id", "event_id", "fingerprint", "fingerprint_parts",
-	"level", "platform", "environment", "release", "title", "culprit", "trace_id", "transaction", "user", "tags", "payload"}
+	"level", "platform", "environment", "release", "title", "culprit", "trace_id", "transaction", "user", "tags", "payload", "keep", "keep_new"}
 
 // Write stores a batch in one transaction (docs/architecture.md,
 // "Elaborazione nell'ingestion"): events through a staging table without
@@ -291,7 +323,8 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		create temp table staging (
 			ts timestamptz, occurred_at timestamptz, received_at timestamptz, project_id bigint, event_id uuid, fingerprint char(32),
 			fingerprint_parts jsonb, level text, platform text, environment text, release text, title text,
-			culprit text, trace_id uuid, transaction text, "user" jsonb, tags jsonb, payload jsonb, inserted boolean not null default false,
+			culprit text, trace_id uuid, transaction text, "user" jsonb, tags jsonb, payload jsonb, keep boolean, keep_new boolean,
+			inserted boolean not null default false,
 			issue_fingerprint char(32)
 		) on commit drop`)
 	if err != nil {
@@ -321,7 +354,8 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		tags, _ := json.Marshal(r.Tags)
 		src = append(src, []any{r.TS, r.OccurredAt, r.ReceivedAt, r.ProjectID, r.EventID, r.Fingerprint, json.RawMessage(parts),
 			r.Level, r.Platform, nullable(r.Environment), nullable(r.Release), r.Title, r.Culprit,
-			nullableID(r.TraceID), nullable(r.Transaction), nullableJSON(r.User), json.RawMessage(tags), json.RawMessage(r.Payload)})
+			nullableID(r.TraceID), nullable(r.Transaction), nullableJSON(r.User), json.RawMessage(tags), json.RawMessage(r.Payload),
+			r.Keep, r.Keep && r.KeepNew})
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"staging"}, stagingColumns, pgx.CopyFromRows(src)); err != nil {
 		return err
@@ -422,6 +456,20 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 				last_seen = greatest(issue_environments.last_seen, excluded.last_seen),
 				times_seen = issue_environments.times_seen + excluded.times_seen
 		),
+		kept as (
+			insert into issue_last_events (issue_id, project_id, event_id, ts, received_at, level, platform,
+			                               environment, release, trace_id, payload)
+			select distinct on (u.id) u.id, s.project_id, s.event_id, s.ts, s.received_at, s.level, s.platform,
+			       s.environment, s.release, s.trace_id, s.payload
+			from staging s join upserted u on u.project_id = s.project_id and u.fingerprint = s.issue_fingerprint
+			where s.inserted and (s.keep_new or s.keep and exists (select 1 from issue_last_events k where k.issue_id = u.id))
+			order by u.id, s.ts desc, s.event_id desc
+			on conflict (issue_id) do update set
+				event_id = excluded.event_id, ts = excluded.ts, received_at = excluded.received_at,
+				level = excluded.level, platform = excluded.platform, environment = excluded.environment,
+				release = excluded.release, trace_id = excluded.trace_id, payload = excluded.payload
+			where issue_last_events.ts < excluded.ts - interval '`+keptEvery+`'
+		),
 		activity as (
 			insert into issue_activity (issue_id, kind, environments)
 			select r.id, 'new', `+batchEnvironments+` from upserted r where created
@@ -430,6 +478,12 @@ func writeEvents(ctx context.Context, tx pgx.Tx, rows []Row, res *Result) error 
 		select count(*) from activity`).Scan(&res.NewIssues)
 	return err
 }
+
+// keptEvery is how much newer an event must be to replace an issue's kept
+// latest event (issue_last_events): a frequent issue rewrites its row, a
+// whole payload, at most once in this interval. The row matters only once
+// the issue's events are past the retention, which is days.
+const keptEvery = "1 hour"
 
 // batchEnvironments are the environments of the batch's inserted events of
 // the issue r, for the outbox: alert rules filter on them.

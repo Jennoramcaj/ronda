@@ -269,9 +269,18 @@ func getIssue(c *call, in issueInput) (string, error) {
 	}
 
 	event, err := telemetry.LatestEvent(c.ctx, s.Project.ID, fingerprints, nil)
+	kept := false
+	if db.IsNotFound(err) {
+		event, err = telemetry.KeptEvent(c.ctx, s.Project.ID, issue.ID)
+		kept = err == nil
+	}
 	switch {
 	case err == nil:
-		fmt.Fprintf(&b, "\n## Latest event\n\n")
+		if kept {
+			b.WriteString("\n## Latest event (kept: the issue's other events are past the retention)\n\n")
+		} else {
+			b.WriteString("\n## Latest event\n\n")
+		}
 		writeEvent(&b, c, s, &issue, telemetry.NewEventView(event, issue.FingerprintParts.V))
 	case db.IsNotFound(err):
 		b.WriteString("\nNo events: they are past the retention.\n")
@@ -400,6 +409,17 @@ func getEvent(c *call, in eventInput) (string, error) {
 			return "", failf("event must be latest, oldest, or an event id (32 hex characters).")
 		}
 		event, err = telemetry.FindEvent(c.ctx, s.Project.ID, fingerprints, id)
+	}
+	// Every event past the retention: the latest one kept with the issue,
+	// alone, so it has no neighbors.
+	if db.IsNotFound(err) && (which == "" || which == "latest") {
+		if event, err = telemetry.KeptEvent(c.ctx, s.Project.ID, issue.ID); err == nil {
+			var b strings.Builder
+			fmt.Fprintf(&b, "# Event of issue #%d of %s: %s\n\nThe latest event, kept: the issue's other events are past the retention.\n\n",
+				issue.ID, s.name(), sdkText(issue.Title))
+			writeEvent(&b, c, s, &issue, telemetry.NewEventView(event, issue.FingerprintParts.V))
+			return b.String(), nil
+		}
 	}
 	if db.IsNotFound(err) {
 		return "", failf("No such event in issue %d: events past the retention are gone.", issue.ID)

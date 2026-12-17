@@ -304,3 +304,21 @@ Controllato senza esito:
 Accettato in più dalla fase stessa: `/mcp` usa la CPU e le connessioni di `web`, quindi un uso pesante
 di una chiave rallenta la dashboard (limiti noti di `architecture.md`). Nessuna dipendenza nuova: gli
 esiti di `govulncheck`, `npm audit` e Trivy della 4E valgono ancora.
+
+## Dopo il primo deploy: l'ultimo evento di ogni issue
+
+`issue_last_events` tiene l'ultimo evento di ogni issue oltre la retention. Review fatta da chi ha scritto
+la modifica (non un subagent con un contesto nuovo), su migrazione, scrittura di ingest, letture della
+dashboard e dell'MCP, unione delle issue.
+
+| # | Gravità | Segnalazione | Esito |
+|---|---|---|---|
+| 1 | Media | La tabella sopravvive alla retention: con una chiave DSN pubblica (un browser) si creano fino a `errors_per_minute` issue nuove al minuto, ognuna con un payload fino a 1 MiB conservato per sempre. Prima tutto spariva con la retention. | **C**: payload conservato solo fino a 256 KiB (`MaxKeptBytes`) e al più 10.000 eventi conservati per progetto (`MaxKeptEvents`, contati a ogni ricarica delle chiavi); al peggio 2,5 GB per progetto. Test: `TestIntegrationKeptEventsAreCappedPerProject`. |
+| 2 | Bassa | Il payload conservato contiene l'utente, se l'SDK lo manda (`send_default_pii`), anche dopo la retention. | **A**, scritto in "Dati personali" di `architecture.md`: resta finché resta la issue, cioè il progetto. |
+| 3 | Info | `ronda_ingest` ha `SELECT` sulle colonne di `issue_last_events`, payload compreso: Postgres lo chiede per leggere `excluded.*` nel `DO UPDATE`. | **A**: sono dati che ingest stesso scrive; niente `DELETE`. Il README di ingest ha il motivo riga per riga (`TestIntegrationIngestGrants`). |
+
+Controllato senza esito: `telemetry.KeptEvent` filtra per `project_id` e per la issue trovata attraverso il
+progetto; l'evento esce solo come `telemetry.EventView` (pagina) e da `sdkText` (MCP); con una selezione
+sul grafico non compare, né compaiono trace, log o navigazione; l'unione delle issue copia l'evento solo
+dentro lo stesso progetto; la riga si cancella con la issue (`on delete cascade`), quindi anche con il
+progetto. Nessuna dipendenza nuova.

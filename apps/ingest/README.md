@@ -148,6 +148,11 @@ Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della c
 | `UPDATE issue_environments.(first_seen, last_seen, times_seen)` | `DO UPDATE` dell'upsert per environment |
 | `SELECT issue_environments.(issue_id, environment)` | Chiave di `ON CONFLICT` dell'upsert per environment |
 | `SELECT issue_environments.(first_seen, last_seen, times_seen)` | Letti da `DO UPDATE` (`least`, `greatest`, somma) |
+| `INSERT issue_last_events` | L'ultimo evento di ogni issue, conservato oltre la retention degli eventi: scritto con la issue, nella stessa transazione |
+| `UPDATE issue_last_events.(event_id, ts, received_at, level, platform, environment, release, trace_id, payload)` | `DO UPDATE`: un evento più recente di almeno un'ora sostituisce quello conservato |
+| `SELECT issue_last_events.(issue_id, ts)` | Chiave di `ON CONFLICT`, `WHERE` del `DO UPDATE` e la issue che ha già un evento conservato |
+| `SELECT issue_last_events.project_id` | Eventi conservati per progetto, contati a ogni ricarica delle chiavi: oltre `MaxKeptEvents` (10.000) una issue nuova non ne riceve uno |
+| `SELECT issue_last_events.(event_id, received_at, level, platform, environment, release, trace_id, payload)` | Letti da `DO UPDATE` come `excluded.*`: Postgres chiede `SELECT` sulle colonne lette anche dalla riga proposta. Sono dati che ingest stesso scrive |
 | `INSERT issue_activity.(issue_id, kind, environments)` | Outbox delle issue nuove e delle regressioni, con gli environment degli eventi che le hanno prodotte |
 | `USAGE issue_activity_id_seq` | Default `bigserial` dell'id dell'outbox |
 | `INSERT client_outcomes` | Upsert dei conteggi dei client report (`source` `sdk`) e degli scarti di ingest (`server`) |

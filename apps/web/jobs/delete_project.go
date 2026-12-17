@@ -11,9 +11,9 @@ import (
 // DeleteProject deletes a project whose deletion was requested, with its
 // telemetry and issues. Each step is idempotent, so a retry resumes where a
 // failed attempt stopped. Telemetry tables have no foreign key to projects,
-// so they are deleted here explicitly; issue_activity, issue_environments and
-// issue_history go with their issues, alert_rules, alert_deliveries and
-// monitors (with monitor_activity) with the project.
+// so they are deleted here explicitly; issue_activity, issue_environments,
+// issue_last_events and issue_history go with their issues, alert_rules,
+// alert_deliveries and monitors (with monitor_activity) with the project.
 //
 // Deleting raw rows only invalidates the continuous aggregates: a refresh
 // recomputes the buckets inside its window (the last hours), while older

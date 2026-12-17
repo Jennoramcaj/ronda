@@ -481,6 +481,7 @@ telemetria in hypertable TimescaleDB scritte da ingest in SQL a mano e lette da 
 | `projects`, `project_keys` | piattaforma, rate limit, origini CORS, soglia N+1, `deletion_requested_at`; chiavi DSN revocabili |
 | `issues` | fingerprint univoco per progetto con le sue parti, stato, first/last seen, conteggio, prima e ultima release, assegnatario e chi l'ha assegnata (`assigned_by`), `resolved_at`, `regressed_at` |
 | `issue_environments` | per issue ed environment: first/last seen e conteggio |
+| `issue_last_events` | l'ultimo evento di ogni issue (stesse colonne di `events`, payload compreso), conservato oltre la retention degli eventi; cancellato con la issue |
 | `issue_aliases` | fingerprint delle issue unite → issue che le ha assorbite, con parti e titolo |
 | `issue_activity`, `monitor_activity` | outbox degli alert, consumate dal worker: issue nuove e regressioni da ingest, assegnazioni e cambi di stato dagli utenti (con `actor_id` e `data`) |
 | `issue_history` | azioni degli utenti: risolta, ignorata, riaperta, assegnata, unita (`data` in `jsonb`, con `api_key` e `note` per le azioni via MCP) |
@@ -612,6 +613,20 @@ entro questi limiti:
 - `client_outcomes` resta a 30 giorni: la pagina Usage arriva a 30 giorni.
 - **Niente retention per progetto:** su chunk compressi sarebbe una cancellazione riga per riga, che
   decomprime; la retention elimina chunk interi, che contengono tutti i progetti.
+- **L'ultimo evento di ogni issue resta** oltre la retention degli eventi, in `issue_last_events` (una
+  riga per issue, fuori dalle hypertable, cancellata con la issue): le issue restano per sempre, e senza
+  di lui una issue non più vista da 30 giorni non avrebbe stack trace. Lo scrive ingest nella
+  transazione del batch, con l'upsert delle issue; un evento lo sostituisce solo se è più recente di
+  almeno un'ora (`keptEvery`), così una issue frequente riscrive il suo payload al più una volta l'ora e
+  un evento in ritardo, più vecchio, non lo sostituisce mai. La pagina della issue e gli strumenti MCP lo
+  leggono (`telemetry.KeptEvent`) quando nessun evento della issue è più nella retention, senza una
+  selezione sul grafico: da solo, senza trace, log né navigazione tra eventi. Unendo due issue resta
+  il più recente dei due. Contiene ciò che conteneva l'evento, utente compreso se l'SDK lo manda: resta
+  finché resta la issue (cioè il progetto). Due tetti, perché una chiave DSN pubblica in un browser non
+  riempia per sempre la tabella con una issue nuova a richiesta: si conserva solo un payload fino a
+  256 KiB (`MaxKeptBytes`; uno reale di Laravel pesa circa 35 KB), e un progetto con 10.000 eventi
+  conservati (`MaxKeptEvents`, contati a ogni ricarica delle chiavi) non ne aggiunge per issue nuove,
+  mentre quelle che ne hanno uno continuano ad aggiornarlo. Al peggio 2,5 GB per progetto.
 - Con gli span a 1 giorno, un aggregato al minuto rinfrescato fino a 25 ore indietro può ricalcolare un
   bucket dell'ultima ora di retention i cui span sono già stati tolti, se una riga in ritardo lo
   invalida: il caso è raro e costa al più quel bucket.
@@ -1379,6 +1394,8 @@ sotto.
   perdono email, token e credenziali.
 - Il `did` delle sessioni solo come hash con il progetto.
 - La retention è di istanza; non c'è una cancellazione dei dati di un singolo utente su richiesta.
+  L'ultimo evento di ogni issue (`issue_last_events`) resta oltre la retention, con l'utente che
+  conteneva: finché resta la issue.
 - Configurazione degli SDK da documentare per ogni app: in sentry-laravel `send_default_pii` (che
   manda l'utente: serve alla vista Users) e i binding SQL disattivati di default; in sentry-javascript 11
   `dataCollection`, che ha sostituito `sendDefaultPii` e di default raccoglie tutto, va ristretto in modo
@@ -1646,6 +1663,7 @@ percorso critico (ingestion) è Go puro.
 | Release health dalle sessioni, `did` solo come hash con il progetto; sessioni in ritardo salvate | 4B |
 | Unione delle issue con `issue_aliases`, risolti da ingest | 4B |
 | Retention di istanza nell'area admin, niente retention per progetto | 4B |
+| L'ultimo evento di ogni issue conservato oltre la retention (`issue_last_events`), invece di una retention per progetto | dopo il primo deploy |
 | Progetto personale in un repo privato, senza licenza | 4C |
 | Catena di migrazioni riscritta prima del primo deploy; poi solo additive | 4C |
 | Inviti con scadenza scelta; "Resend email" e "Copy link" rigenerano il token | 4D |

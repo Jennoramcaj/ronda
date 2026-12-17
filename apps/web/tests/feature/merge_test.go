@@ -33,6 +33,9 @@ func TestMergeIssues(t *testing.T) {
 	b := storeEvent(t, client, p.ID, "php/captured", now.Add(-2*time.Hour), "staging")
 	storeEvent(t, client, p.ID, "php/captured", now.Add(-90*time.Minute), "production")
 	c := storeEvent(t, client, p.ID, "php/message", now.Add(-time.Hour), "production")
+	for _, s := range []storedEvent{a, b, c} {
+		keepLatestEvent(t, client.Context(), p.ID, s.IssueID)
+	}
 	as := confirmed(client, &admin)
 	issuePath := func(id int64) string { return fmt.Sprintf("/orgs/acme/projects/shop/issues/%d", id) }
 
@@ -62,6 +65,11 @@ func TestMergeIssues(t *testing.T) {
 	}
 	as.Get(issuePath(b.IssueID)).AssertNotFound()
 	as.Get(issuePath(c.IssueID)).AssertNotFound()
+	// The newest kept event, C's, stays with A; B's and C's rows go with their issues.
+	client.AssertDatabaseHas("issue_last_events", map[string]any{"issue_id": a.IssueID, "event_id": c.EventID})
+	if n := issueCount(t, client, `select count(*) from issue_last_events where project_id = ?`, p.ID); n != 1 {
+		t.Errorf("%d kept events left, want A's", n)
+	}
 
 	// A's page reads the events of every fingerprint: a new one with C's is its latest.
 	if _, err := db.Exec(client.Context(), `insert into events (ts, received_at, project_id, event_id, fingerprint, level, platform, title, culprit, payload)

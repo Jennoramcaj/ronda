@@ -135,6 +135,20 @@ func TestMCPReadsIssuesAndEvents(t *testing.T) {
 		t.Errorf("an unknown event: %v %q", isErr, text)
 	}
 
+	// Past the retention, the latest event kept with the issue answers, alone.
+	keepLatestEvent(t, s.Context(), shop.ID, latest.IssueID)
+	db.Exec(s.Context(), `delete from events where project_id = ?`, shop.ID)
+	text, _ = s.call(t, session, "get_issue", map[string]any{"issue": url})
+	mustContain(t, "get_issue kept", text, "## Latest event (kept", strings.ReplaceAll(latest.EventID, "-", ""), "### Exceptions")
+	text, _ = s.call(t, session, "get_event", map[string]any{"issue": url})
+	mustContain(t, "get_event kept", text, "The latest event, kept", strings.ReplaceAll(latest.EventID, "-", ""))
+	if strings.Contains(text, "## Other events") {
+		t.Errorf("a kept event has neighbors:\n%s", text)
+	}
+	if text, isErr = s.call(t, session, "get_event", map[string]any{"issue": url, "event": "oldest"}); !isErr {
+		t.Errorf("the oldest event past the retention: %q", text)
+	}
+
 	// Every call is in the log, with its project and outcome.
 	var calls []struct {
 		Tool    string

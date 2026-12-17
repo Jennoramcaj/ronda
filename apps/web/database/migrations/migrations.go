@@ -26,4 +26,5 @@ var All = []db.Migration{
 	{Name: "2026_12_17_100004_restrict_activity_of_ingest", Run: restrictActivityOfIngest},
 	{Name: "2026_12_18_100000_create_api_keys", Run: createAPIKeys},
 	{Name: "2026_12_19_100000_add_span_group_connection", Run: addSpanGroupConnection},
+	{Name: "2026_12_20_100000_create_issue_last_events", Run: createIssueLastEvents},
 }

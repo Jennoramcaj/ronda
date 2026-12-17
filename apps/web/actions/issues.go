@@ -275,6 +275,16 @@ func MergeIssues(ctx context.Context, project *models.Project, ids []int64, user
 						first_seen = least(issue_environments.first_seen, excluded.first_seen),
 						last_seen = greatest(issue_environments.last_seen, excluded.last_seen),
 						times_seen = issue_environments.times_seen + excluded.times_seen`, []any{target.ID, b.ID}},
+				// The newer of the two kept latest events stays with the target.
+				{`insert into issue_last_events (issue_id, project_id, event_id, ts, received_at, level, platform,
+						environment, release, trace_id, payload)
+					select ?, project_id, event_id, ts, received_at, level, platform, environment, release, trace_id, payload
+					from issue_last_events where project_id = ? and issue_id = ?
+					on conflict (issue_id) do update set
+						event_id = excluded.event_id, ts = excluded.ts, received_at = excluded.received_at,
+						level = excluded.level, platform = excluded.platform, environment = excluded.environment,
+						release = excluded.release, trace_id = excluded.trace_id, payload = excluded.payload
+					where issue_last_events.ts < excluded.ts`, []any{target.ID, project.ID, b.ID}},
 				{`delete from issues where project_id = ? and id = ?`, []any{project.ID, b.ID}},
 			} {
 				if _, err := db.Exec(ctx, sql.query, sql.args...); err != nil {

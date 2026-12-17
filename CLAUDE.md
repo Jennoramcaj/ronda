@@ -15,7 +15,8 @@ commit per step; niente branch per le fasi.
 Cosa c'è: errori, issue (unione compresa) e alert; transaction e span con aggregati continui, viste di
 performance e trace (`apps/web/telemetry`, `Range` sceglie gli aggregati); job, comandi, scheduler (stato
 dei monitor solo dal tick `monitors.evaluate` del worker) e log; release health dalle sessioni (`did` solo
-come hash con il progetto); area admin `/admin` (retention di istanza, Storage, Users). **Timestamp
+come hash con il progetto); l'ultimo evento di ogni issue resta oltre la retention (`issue_last_events`,
+scritto da ingest al più una volta l'ora, con un tetto per progetto); area admin `/admin` (retention di istanza, Storage, Users). **Timestamp
 vecchi:** dopo la correzione dell'orologio con `sent_at` (oltre 55 minuti), un evento o una sessione più
 vecchi di 24 ore (`store.LateAfter`) si salvano alla ricezione, le righe delle altre hypertable si
 scartano (`too_old`), anche span per span: nessuna riga finisce in un chunk compresso. **Batch:** le

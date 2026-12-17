@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Head, Link, router, usePage, usePoll } from '@inertiajs/vue3';
 import {
+    Archive,
     Check,
     ChevronLeft,
     ChevronRight,
@@ -46,6 +47,7 @@ const props = defineProps<{
     project: { name: string; slug: string };
     issue: Issue;
     event: EventView | null;
+    eventKept: boolean;
     neighbors: { first: string; previous: string; next: string; latest: string } | null;
     traceUrl: string | null;
     traceLogs: LogRow[];
@@ -233,6 +235,17 @@ const timeline = computed(() => {
             />
 
             <template v-else>
+                <p
+                    v-if="eventKept"
+                    class="flex items-start gap-2 rounded-lg border border-data-info/25 bg-data-info/10 px-4 py-3 text-sm"
+                >
+                    <Archive class="mt-0.5 size-4 shrink-0 text-data-info" />
+                    <span>
+                        The issue's latest event, kept from
+                        <RelativeTime :at="event.occurred_at" />: its other events, trace and logs are past the
+                        retention.
+                    </span>
+                </p>
                 <section class="overflow-hidden rounded-xl border bg-card" aria-label="Exception">
                     <div class="flex flex-col gap-3 p-5">
                         <div class="flex flex-wrap items-center gap-2">

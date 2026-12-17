@@ -1,6 +1,7 @@
 package feature_test
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"reflect"
@@ -123,7 +124,45 @@ func TestIssueWithoutEventsStillShows(t *testing.T) {
 	db.Exec(client.Context(), `delete from events where project_id = ?`, p.ID)
 
 	client.ActingAs(&user).Get(fmt.Sprintf("/orgs/acme/projects/shop/issues/%d", a.IssueID)).AssertOK().
-		AssertProp("event", nil).AssertProp("neighbors", nil)
+		AssertProp("event", nil).AssertProp("eventKept", false).AssertProp("neighbors", nil)
+}
+
+func TestIssuePastTheRetentionShowsItsKeptEvent(t *testing.T) {
+	client := tests.New(t)
+	org := organization(t, client, "Acme")
+	user := member(t, client, &org, models.Member)
+	p := project(t, client, &org, "Shop")
+	a := storeEvent(t, client, p.ID, "php/unhandled", client.Now().Add(-time.Hour), "")
+	keepLatestEvent(t, client.Context(), p.ID, a.IssueID)
+	db.Exec(client.Context(), `delete from events where project_id = ?`, p.ID)
+	page := fmt.Sprintf("/orgs/acme/projects/shop/issues/%d", a.IssueID)
+	as := client.ActingAs(&user)
+
+	res := as.Get(page).AssertOK().AssertProp("eventKept", true).AssertProp("neighbors", nil).AssertProp("traceUrl", nil)
+	if got := res.Prop[string]("event.event_id"); strings.ReplaceAll(got, "-", "") != strings.ReplaceAll(a.EventID, "-", "") {
+		t.Errorf("kept event = %q, want %q", got, a.EventID)
+	}
+	if len(res.Prop[[]any]("event.exceptions")) == 0 {
+		t.Error("the kept event has no exceptions")
+	}
+	// A selection on the chart shows its own events: none, not the kept one.
+	from, to := client.Now().Add(-30*time.Minute).UTC().Format(time.RFC3339), client.Now().UTC().Format(time.RFC3339)
+	as.Get(fmt.Sprintf("%s?chart=24h&from=%s&to=%s", page, from, to)).AssertOK().
+		AssertProp("event", nil).AssertProp("eventKept", false)
+}
+
+// keepLatestEvent copies the issue's latest event into issue_last_events, as
+// ingest does in the batch that stores it.
+func keepLatestEvent(t *testing.T, ctx context.Context, projectID, issueID int64) {
+	t.Helper()
+	if _, err := db.Exec(ctx, `
+		insert into issue_last_events (issue_id, project_id, event_id, ts, received_at, level, platform,
+		                               environment, release, trace_id, payload)
+		select i.id, e.project_id, e.event_id, e.ts, e.received_at, e.level, e.platform, e.environment, e.release, e.trace_id, e.payload
+		from issues i join events e on e.project_id = i.project_id and e.fingerprint = i.fingerprint
+		where i.project_id = ? and i.id = ? order by e.ts desc limit 1`, projectID, issueID); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestIssueAssignmentAndHistory(t *testing.T) {

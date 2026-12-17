@@ -893,3 +893,75 @@ func fixtureEventID(t *testing.T) string {
 	}
 	return h.EventID
 }
+
+// Each issue keeps its latest event past the events retention, rewritten at
+// most once an hour; an older event, arriving late, never replaces it.
+func TestIntegrationIssueKeepsItsLatestEvent(t *testing.T) {
+	h, admin, _, _ := integrationHarness(t)
+	now := time.Now()
+	kept := func() string {
+		return query[string](t, admin, `select k.event_id::text from issue_last_events k join issues i on i.id = k.issue_id`)
+	}
+	event := func(at time.Time) string {
+		return query[string](t, admin, `select event_id::text from events where ts = to_timestamp(`+strconv.FormatInt(at.Unix(), 10)+`.5)`)
+	}
+
+	sendBody(t, h, lateEvent(t, "c8", now.Add(-3*time.Hour)))
+	first := kept()
+	if first != event(now.Add(-3*time.Hour)) {
+		t.Fatalf("kept event %q, want the issue's only one", first)
+	}
+	sendBody(t, h, lateEvent(t, "c9", now.Add(-150*time.Minute)))
+	if got := kept(); got != first {
+		t.Errorf("an event 30 minutes newer replaced the kept one: %s", got)
+	}
+	sendBody(t, h, lateEvent(t, "ca", now.Add(-30*time.Minute)))
+	latest := kept()
+	if latest != event(now.Add(-30*time.Minute)) {
+		t.Errorf("kept event %q, want the one more than an hour newer", latest)
+	}
+	sendBody(t, h, lateEvent(t, "cb", now.Add(-2*time.Hour)))
+	if got := kept(); got != latest {
+		t.Errorf("an older event replaced the kept one: %s", got)
+	}
+	if got := query[string](t, admin, `select count(*) || ' ' || bool_and(k.payload = e.payload)
+		from issue_last_events k join events e on e.event_id = k.event_id`); got != "1 true" {
+		t.Errorf("kept rows and payloads: %s, want one row with its event's payload", got)
+	}
+}
+
+// Past MaxKeptEvents, counted at key reload, a new issue keeps no event; an
+// issue that has one still updates it. A payload over MaxKeptBytes is never kept.
+func TestIntegrationKeptEventsAreCappedPerProject(t *testing.T) {
+	h, admin, db, keys := integrationHarness(t)
+	ctx := context.Background()
+	for _, sql := range []string{
+		`insert into issues (id, project_id, fingerprint, fingerprint_parts, title, culprit, level, platform, first_seen, last_seen, times_seen, created_at, updated_at)
+		select 100000 + n, 1, md5(n::text), '[]', 'filler', '', 'error', 'php', now(), now(), 1, now(), now() from generate_series(1, $1) n`,
+		`insert into issue_last_events (issue_id, project_id, event_id, ts, received_at, level, platform, payload)
+		select 100000 + n, 1, gen_random_uuid(), now(), now(), 'error', 'php', '{}' from generate_series(1, $1) n`,
+	} {
+		if _, err := admin.Exec(ctx, sql, store.MaxKeptEvents); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := keys.Load(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	sendBody(t, h, lateEvent(t, "c8", now.Add(-3*time.Hour)))
+	issue := query[int64](t, admin, `select id from issues where title <> 'filler'`)
+	if n := query[int64](t, admin, `select count(*) from issue_last_events where issue_id = `+strconv.FormatInt(issue, 10)); n != 0 {
+		t.Fatalf("a new issue over the cap kept its event")
+	}
+
+	// An issue with a kept event still replaces it.
+	if _, err := admin.Exec(ctx, `insert into issue_last_events (issue_id, project_id, event_id, ts, received_at, level, platform, payload)
+		select id, project_id, gen_random_uuid(), now() - interval '5 hours', now(), 'error', 'php', '{}' from issues where id = $1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	sendBody(t, h, lateEvent(t, "c9", now.Add(-time.Hour)))
+	if got := query[string](t, admin, `select (payload <> '{}')::text from issue_last_events where issue_id = `+strconv.FormatInt(issue, 10)); got != "true" {
+		t.Error("an issue over the cap did not update its kept event")
+	}
+}

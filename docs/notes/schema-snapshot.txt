@@ -235,6 +235,12 @@ ALTER TABLE ONLY public.issue_history
 
 ALTER TABLE ONLY public.issue_history ALTER COLUMN id SET DEFAULT nextval('public.issue_history_id_seq'::regclass);
 
+ALTER TABLE ONLY public.issue_last_events
+    ADD CONSTRAINT issue_last_events_issue_id_fkey FOREIGN KEY (issue_id) REFERENCES public.issues(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.issue_last_events
+    ADD CONSTRAINT issue_last_events_pkey PRIMARY KEY (issue_id);
+
 ALTER TABLE ONLY public.issues
     ADD CONSTRAINT issues_assigned_by_foreign FOREIGN KEY (assigned_by) REFERENCES public.users(id) ON DELETE SET NULL;
 
@@ -382,6 +388,8 @@ ALTER TABLE public.issue_aliases OWNER TO postgres;
 ALTER TABLE public.issue_environments OWNER TO postgres;
 
 ALTER TABLE public.issue_history OWNER TO postgres;
+
+ALTER TABLE public.issue_last_events OWNER TO postgres;
 
 ALTER TABLE public.issues OWNER TO postgres;
 
@@ -866,6 +874,20 @@ CREATE TABLE public.issue_history (
     CONSTRAINT issue_history_action_check CHECK (((action)::text = ANY ((ARRAY['resolved'::character varying, 'ignored'::character varying, 'reopened'::character varying, 'assigned'::character varying, 'merged'::character varying])::text[])))
 );
 
+CREATE TABLE public.issue_last_events (
+    issue_id bigint NOT NULL,
+    project_id bigint NOT NULL,
+    event_id uuid NOT NULL,
+    ts timestamp with time zone NOT NULL,
+    received_at timestamp with time zone NOT NULL,
+    level text NOT NULL,
+    platform text NOT NULL,
+    environment text,
+    release text,
+    trace_id uuid,
+    payload jsonb NOT NULL
+);
+
 CREATE TABLE public.issues (
     id bigint NOT NULL,
     project_id bigint NOT NULL,
@@ -1163,6 +1185,8 @@ GRANT INSERT ON TABLE public.client_outcomes TO ronda_ingest;
 
 GRANT INSERT ON TABLE public.events TO ronda_ingest;
 
+GRANT INSERT ON TABLE public.issue_last_events TO ronda_ingest;
+
 GRANT INSERT ON TABLE public.logs TO ronda_ingest;
 
 GRANT INSERT ON TABLE public.query_repeats TO ronda_ingest;
@@ -1211,9 +1235,13 @@ GRANT SELECT(environment),INSERT(environment) ON TABLE public.issue_environments
 
 GRANT SELECT(environment),INSERT(environment) ON TABLE public.monitors TO ronda_ingest;
 
+GRANT SELECT(environment),UPDATE(environment) ON TABLE public.issue_last_events TO ronda_ingest;
+
 GRANT SELECT(errors_per_minute) ON TABLE public.projects TO ronda_ingest;
 
 GRANT SELECT(event_id) ON TABLE public.events TO ronda_ingest;
+
+GRANT SELECT(event_id),UPDATE(event_id) ON TABLE public.issue_last_events TO ronda_ingest;
 
 GRANT SELECT(events_days) ON TABLE public.instance_settings TO ronda_ingest;
 
@@ -1237,6 +1265,8 @@ GRANT SELECT(id) ON TABLE public.projects TO ronda_ingest;
 
 GRANT SELECT(issue_id) ON TABLE public.issue_aliases TO ronda_ingest;
 
+GRANT SELECT(issue_id) ON TABLE public.issue_last_events TO ronda_ingest;
+
 GRANT SELECT(issue_id),INSERT(issue_id) ON TABLE public.issue_environments TO ronda_ingest;
 
 GRANT SELECT(key) ON TABLE public.session_updates TO ronda_ingest;
@@ -1249,7 +1279,13 @@ GRANT SELECT(last_seen),INSERT(last_seen),UPDATE(last_seen) ON TABLE public.issu
 
 GRANT SELECT(last_seen),INSERT(last_seen),UPDATE(last_seen) ON TABLE public.issues TO ronda_ingest;
 
+GRANT SELECT(level),UPDATE(level) ON TABLE public.issue_last_events TO ronda_ingest;
+
 GRANT SELECT(logs_per_minute) ON TABLE public.projects TO ronda_ingest;
+
+GRANT SELECT(payload),UPDATE(payload) ON TABLE public.issue_last_events TO ronda_ingest;
+
+GRANT SELECT(platform),UPDATE(platform) ON TABLE public.issue_last_events TO ronda_ingest;
 
 GRANT SELECT(project_id) ON TABLE public.check_ins TO ronda_ingest;
 
@@ -1258,6 +1294,8 @@ GRANT SELECT(project_id) ON TABLE public.client_outcomes TO ronda_ingest;
 GRANT SELECT(project_id) ON TABLE public.events TO ronda_ingest;
 
 GRANT SELECT(project_id) ON TABLE public.issue_aliases TO ronda_ingest;
+
+GRANT SELECT(project_id) ON TABLE public.issue_last_events TO ronda_ingest;
 
 GRANT SELECT(project_id) ON TABLE public.logs TO ronda_ingest;
 
@@ -1282,6 +1320,10 @@ GRANT SELECT(public_key) ON TABLE public.project_keys TO ronda_ingest;
 GRANT SELECT(quantity),UPDATE(quantity) ON TABLE public.client_outcomes TO ronda_ingest;
 
 GRANT SELECT(reason) ON TABLE public.client_outcomes TO ronda_ingest;
+
+GRANT SELECT(received_at),UPDATE(received_at) ON TABLE public.issue_last_events TO ronda_ingest;
+
+GRANT SELECT(release),UPDATE(release) ON TABLE public.issue_last_events TO ronda_ingest;
 
 GRANT SELECT(resolved_at),UPDATE(resolved_at) ON TABLE public.issues TO ronda_ingest;
 
@@ -1309,6 +1351,8 @@ GRANT SELECT(times_seen),INSERT(times_seen),UPDATE(times_seen) ON TABLE public.i
 
 GRANT SELECT(trace_id) ON TABLE public.transactions TO ronda_ingest;
 
+GRANT SELECT(trace_id),UPDATE(trace_id) ON TABLE public.issue_last_events TO ronda_ingest;
+
 GRANT SELECT(transactions_per_minute) ON TABLE public.projects TO ronda_ingest;
 
 GRANT SELECT(ts) ON TABLE public.check_ins TO ronda_ingest;
@@ -1324,6 +1368,8 @@ GRANT SELECT(ts) ON TABLE public.session_updates TO ronda_ingest;
 GRANT SELECT(ts) ON TABLE public.spans TO ronda_ingest;
 
 GRANT SELECT(ts) ON TABLE public.transactions TO ronda_ingest;
+
+GRANT SELECT(ts),UPDATE(ts) ON TABLE public.issue_last_events TO ronda_ingest;
 
 GRANT UPDATE(checkin_margin) ON TABLE public.monitors TO ronda_ingest;
 
@@ -1600,6 +1646,7 @@ usage on aggregates | f
 public | check_ins | INSERT
 public | client_outcomes | INSERT
 public | events | INSERT
+public | issue_last_events | INSERT
 public | logs | INSERT
 public | query_repeats | INSERT
 public | session_updates | INSERT
@@ -1671,6 +1718,37 @@ public | issue_environments | last_seen | UPDATE
 public | issue_environments | times_seen | INSERT
 public | issue_environments | times_seen | SELECT
 public | issue_environments | times_seen | UPDATE
+public | issue_last_events | environment | INSERT
+public | issue_last_events | environment | SELECT
+public | issue_last_events | environment | UPDATE
+public | issue_last_events | event_id | INSERT
+public | issue_last_events | event_id | SELECT
+public | issue_last_events | event_id | UPDATE
+public | issue_last_events | issue_id | INSERT
+public | issue_last_events | issue_id | SELECT
+public | issue_last_events | level | INSERT
+public | issue_last_events | level | SELECT
+public | issue_last_events | level | UPDATE
+public | issue_last_events | payload | INSERT
+public | issue_last_events | payload | SELECT
+public | issue_last_events | payload | UPDATE
+public | issue_last_events | platform | INSERT
+public | issue_last_events | platform | SELECT
+public | issue_last_events | platform | UPDATE
+public | issue_last_events | project_id | INSERT
+public | issue_last_events | project_id | SELECT
+public | issue_last_events | received_at | INSERT
+public | issue_last_events | received_at | SELECT
+public | issue_last_events | received_at | UPDATE
+public | issue_last_events | release | INSERT
+public | issue_last_events | release | SELECT
+public | issue_last_events | release | UPDATE
+public | issue_last_events | trace_id | INSERT
+public | issue_last_events | trace_id | SELECT
+public | issue_last_events | trace_id | UPDATE
+public | issue_last_events | ts | INSERT
+public | issue_last_events | ts | SELECT
+public | issue_last_events | ts | UPDATE
 public | issues | created_at | INSERT
 public | issues | created_at | SELECT
 public | issues | culprit | INSERT

@@ -73,12 +73,21 @@ func Render(r *web.Request, eventID string) *web.Response {
 	} else {
 		event, err = telemetry.FindEvent(r, project.ID, fingerprints, eventID)
 	}
+	// Every event past the retention: the latest one kept with the issue.
+	kept := false
+	if db.IsNotFound(err) && eventID == "" && within == nil {
+		event, err = telemetry.KeptEvent(r, project.ID, issue.ID)
+		kept = err == nil
+	}
 	mergedList := merged[issue.ID]
 	if mergedList == nil {
 		mergedList = []telemetry.MergedFingerprint{}
 	}
-	props := inertia.Props{"project": project, "issue": issue, "merged": mergedList, "canMerge": canMerge(r), "event": nil, "neighbors": nil, "traceUrl": nil, "traceLogs": []telemetry.LogRow{}}
+	props := inertia.Props{"project": project, "issue": issue, "merged": mergedList, "canMerge": canMerge(r), "event": nil, "eventKept": kept, "neighbors": nil, "traceUrl": nil, "traceLogs": []telemetry.LogRow{}}
 	switch {
+	case err == nil && kept:
+		// Its trace, logs and neighbors are gone with the retention.
+		props["event"] = telemetry.NewEventView(event, issue.FingerprintParts.V)
 	case err == nil:
 		props["event"] = telemetry.NewEventView(event, issue.FingerprintParts.V)
 		neighbors, err := telemetry.EventNeighbors(r, project.ID, fingerprints, event, within)
@@ -104,7 +113,7 @@ func Render(r *web.Request, eventID string) *web.Response {
 			}
 		}
 	case db.IsNotFound(err) && eventID == "":
-		// Every event is past the retention: the issue stays, without events.
+		// No event in the selection, or none kept: the issue stays, without events.
 	default:
 		return web.Fail(err)
 	}

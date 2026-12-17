@@ -34,6 +34,14 @@ func LatestEvent(ctx context.Context, projectID int64, fingerprints []string, in
 		append([]any{projectID, db.In(fingerprints)}, args...)...)
 }
 
+// KeptEvent is the issue's latest event kept past the events retention
+// (issue_last_events, written by ingest at most once an hour), or
+// db.IsNotFound: what an issue shows once all its events are gone.
+func KeptEvent(ctx context.Context, projectID, issueID int64) (Event, error) {
+	return db.SelectOne[Event](ctx, `select `+eventColumns+` from issue_last_events
+		where project_id = ? and issue_id = ?`, projectID, issueID)
+}
+
 // OldestEvent is an issue's first event still kept, or db.IsNotFound.
 func OldestEvent(ctx context.Context, projectID int64, fingerprints []string) (Event, error) {
 	return db.SelectOne[Event](ctx, `select `+eventColumns+` from events
