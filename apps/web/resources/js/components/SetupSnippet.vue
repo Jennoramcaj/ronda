@@ -21,6 +21,14 @@ const steps = computed((): { title: string; code?: string }[] => {
             return [
                 { title: 'Install the SDK', code: 'composer require sentry/sentry-laravel' },
                 {
+                    title: 'Report exceptions in bootstrap/app.php: without it, requests and jobs are traced but no error reaches Ronda',
+                    code: `use Sentry\\Laravel\\Integration;
+
+->withExceptions(function (Exceptions $exceptions): void {
+    Integration::handles($exceptions);
+})`,
+                },
+                {
                     title: "Add to .env: requests, jobs and 404s traced; SENTRY_SEND_DEFAULT_PII sends the user's id and email (false keeps them out)",
                     code: `SENTRY_LARAVEL_DSN=${props.dsn}
 SENTRY_SEND_DEFAULT_PII=true

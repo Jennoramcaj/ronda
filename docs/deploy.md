@@ -510,7 +510,9 @@ avvio:
    docker exec $DB psql -U postgres -d ronda -Atc "select project_id, count(*) from span_groups group by 1 order by 2 desc limit 5"
    ```
 3. **SDK.**
-   - Laravel: `SENTRY_TRACES_SAMPLE_RATE` (per esempio `1.0`, o meno con traffico alto: i conteggi si
+   - Laravel: `Integration::handles($exceptions)` in `->withExceptions(...)` di `bootstrap/app.php`
+     (Laravel 11+): senza, richieste e job arrivano come transaction (i job falliti compresi) ma nessuna
+     eccezione diventa una issue. `SENTRY_TRACES_SAMPLE_RATE` (per esempio `1.0`, o meno con traffico alto: i conteggi si
      estrapolano); `SENTRY_TRACE_MISSING_ROUTES_ENABLED=true` per avere le 404 senza route tra le
      richieste; `->sentryMonitor('<slug>')` sui comandi schedulati da sorvegliare (`checkInMargin` e
      `maxRuntime` in minuti; senza, 1 e 30); `SENTRY_ENABLE_LOGS=true` e il canale `sentry_logs` nello
@@ -580,7 +582,8 @@ Ronda riceve gli stessi SDK Sentry: per ogni app basta cambiare il DSN.
    salva i dati ma non manda gli header CORS: il browser non legge le risposte e l'SDK conta tutto come
    perso (`network_error` nella pagina Usage).
 2. Nell'app sostituisci il DSN di GlitchTip con quello di Ronda:
-   - Laravel: `SENTRY_LARAVEL_DSN` nel `.env`, poi `php artisan config:cache`, il reload di PHP-FPM (o
+   - Laravel: `SENTRY_LARAVEL_DSN` nel `.env` e `Integration::handles($exceptions)` in
+     `bootstrap/app.php`, poi `php artisan config:cache`, il reload di PHP-FPM (o
      Octane) e `php artisan queue:restart` (sezione SDK sopra);
    - JavaScript/Vue: la variabile del DSN del build (es. `VITE_SENTRY_DSN`), poi un nuovo build;
    Controlla anche le impostazioni nella pagina del progetto (`SENTRY_SEND_DEFAULT_PII`, acceso solo se
