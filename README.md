@@ -52,6 +52,116 @@ instance: no agent to run, no vendor lock-in, and the data stays on your server.
   </tr>
 </table>
 
+## Quick start
+
+Try Ronda on your machine with Docker. Save this as `compose.yml` in an empty folder:
+
+```yaml
+name: ronda
+
+x-ronda: &ronda
+  image: ${RONDA_IMAGE:-ghcr.io/jennoramcaj/ronda:latest}
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp, /app/storage]
+  depends_on:
+    db:
+      condition: service_healthy
+
+x-web-env: &web-env
+  APP_ENV: production
+  APP_KEY: ${APP_KEY:?set APP_KEY in .env, see the README}
+  APP_URL: ${APP_URL:-http://localhost:8080}
+  RONDA_INGEST_URL: ${RONDA_INGEST_URL:-http://localhost:8090}
+  DATABASE_URL: postgres://ronda:ronda@db:5432/ronda?sslmode=disable
+  SERVER_HOST: 0.0.0.0
+  SERVER_PORT: "8080"
+  SESSION_DRIVER: database
+  SESSION_ENCRYPT: "true"
+  SESSION_SECURE_COOKIE: "false"
+  CACHE_STORE: database
+  QUEUE_CONNECTION: database
+  LOG_CHANNEL: stdout
+  MAIL_MAILER: log
+  MAIL_FROM_ADDRESS: ronda@localhost
+
+services:
+  db:
+    image: timescale/timescaledb-ha:pg17.12-ts2.32.3-r638.1@sha256:92e315f96bfcaa0cf2a9d59040c92529fb7960d457a6485b6e9df7b45a72de14
+    user: root
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ronda
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - db:/var/lib/postgresql/data
+    configs:
+      - source: db-setup
+        target: /docker-entrypoint-initdb.d/ronda.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ronda"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  web:
+    <<: *ronda
+    command: ["ronda-web", "ronda:web"]
+    environment: *web-env
+    ports: ["8080:8080"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/ronda-web", "ronda:healthcheck", "--web"]
+      interval: 10s
+      start_period: 60s
+
+  worker:
+    <<: *ronda
+    command: ["ronda-web", "ronda:worker"]
+    environment: *web-env
+
+  ingest:
+    <<: *ronda
+    command: ["ronda-ingest"]
+    environment:
+      RONDA_DATABASE_URL: postgres://ronda_ingest:ronda_ingest@db:5432/ronda?sslmode=disable
+      RONDA_INGEST_ADDR: 0.0.0.0:8090
+    ports: ["8090:8090"]
+    depends_on:
+      web:
+        condition: service_healthy
+
+configs:
+  db-setup:
+    content: |
+      create extension if not exists timescaledb;
+      create extension if not exists timescaledb_toolkit;
+      create role ronda login password 'ronda';
+      create role ronda_ingest login password 'ronda_ingest';
+      alter database ronda owner to ronda;
+      grant all on schema public to ronda;
+
+volumes:
+  db:
+```
+
+Then generate the encryption key, start everything and get the link that creates the first account:
+
+```sh
+echo "APP_KEY=base64:$(openssl rand -base64 32)" > .env
+docker compose up -d --wait
+curl -s localhost:8080/register > /dev/null
+docker compose logs web | grep -o 'http://[^"]*register?token=[A-Z0-9]*'
+```
+
+Open the link and create the first account, the instance admin, then an organization and a project: the
+project page shows its DSN (`http://<key>@localhost:8090/<id>`) and the setup for its platform. From an
+app running in Docker itself (Laravel Sail, for example) the DSN's host is `host.docker.internal:8090`;
+to use other addresses, set `APP_URL` and `RONDA_INGEST_URL` in `.env`. Emails are written to `web`'s
+log. `docker compose down -v` removes everything, data included.
+
+This setup is for trying Ronda: plain HTTP and fixed database passwords. For anything else see
+[Self-hosting](#self-hosting).
+
 ## Why "Ronda"
 
 Laravel's own monitoring service is called Nightwatch, like Rembrandt's most famous painting,
@@ -80,22 +190,10 @@ no dedicated views.
 
 ## Self-hosting
 
-The supported deployment is [Coolify](https://coolify.io), step by step in
-[`docs/deploy.md`](docs/deploy.md), with the day-to-day operations in
-[`docs/operations.md`](docs/operations.md). The image is published to
-`ghcr.io/jennoramcaj/ronda`.
-
-To try the production setup on your machine:
-
-```sh
-docker build -f deploy/Dockerfile -t ronda:local .
-cp deploy/local.env.example deploy/local.env
-# set APP_KEY: docker run --rm ronda:local ronda-web key:generate --show
-docker compose -p ronda-local -f deploy/compose.yml -f deploy/compose.local.yml --env-file deploy/local.env up -d
-```
-
-The dashboard is on http://localhost:18080: the first account registers with the setup token that `web`
-prints in its log (`docker compose -p ronda-local logs web`). Ingest listens on 127.0.0.1:18090.
+For a real deployment, with HTTPS, SMTP, backups and a database of its own, follow
+[`docs/deploy.md`](docs/deploy.md): it is written for [Coolify](https://coolify.io), and the steps carry
+over to any Docker host. The day-to-day operations are in [`docs/operations.md`](docs/operations.md).
+The image is `ghcr.io/jennoramcaj/ronda`.
 
 ## Sending data
 

@@ -189,7 +189,8 @@ go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <key
 - Never commit `.env`, `deploy/local.env` or unreviewed captures (`fixtures/_captured/`).
 - The image stays distroless, nonroot and without a shell: healthcheck and startup are subcommands of the binaries
   (`ronda:web`, `ronda:worker`, `ronda:healthcheck`, `ronda-ingest healthcheck`). Every new production
-  variable goes in `deploy/ronda.env.example` and in `deploy/compose.yml`.
+  variable goes in `deploy/ronda.env.example` and in `deploy/compose.yml`, and a required one also in the
+  README's Quick start compose (try it from an empty folder: `docker compose up -d --wait`).
 - Migrations **additive only**, from here on: the chain was rewritten clean in 4C, before the
   first deploy, and existing ones are no longer corrected. A new migration adds tables and columns,
   never removes or renames them together with the code that stops using them (they are removed in a later
