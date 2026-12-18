@@ -17,7 +17,7 @@ type Limits struct {
 	MaxSpans  int // spans per transaction or span item; the slowest are kept
 }
 
-// DefaultLimits mirror docs/architecture.md, "Sicurezza".
+// DefaultLimits mirror docs/architecture.md, "Security".
 var DefaultLimits = Limits{MaxDepth: 64, MaxString: 16 << 10, MaxFrames: 100, MaxSpans: 1000}
 
 func (l Limits) withDefaults() Limits {

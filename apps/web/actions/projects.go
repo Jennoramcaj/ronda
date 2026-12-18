@@ -95,7 +95,7 @@ func RevokeKey(ctx context.Context, key *models.ProjectKey) error {
 }
 
 // RequestProjectDeletion revokes the project's keys, hides it, and queues
-// the deletion of its data (docs/architecture.md, "Cancellazione di un progetto").
+// the deletion of its data (docs/architecture.md, "Deleting a project").
 func RequestProjectDeletion(ctx context.Context, project *models.Project) error {
 	return db.Transaction(ctx, func(ctx context.Context) error {
 		now := date.Now(ctx)

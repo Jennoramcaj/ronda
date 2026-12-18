@@ -3,7 +3,7 @@ package models
 import "time"
 
 // APIPermission is what an API key may do, on top of what its user may do
-// (docs/architecture.md, "Chiavi API").
+// (docs/architecture.md, "API keys").
 type APIPermission string
 
 const (

@@ -8,7 +8,7 @@ import (
 )
 
 // createAccountTables adds the accounts and the organizations
-// (docs/architecture.md, "Multi-utente e multi-progetto", "Account e
+// (docs/architecture.md, "Multi-user and multi-project", "Account e
 // accesso"): the instance admin and two-factor columns of users,
 // organizations with their members' roles, invitations, email changes, and
 // the instance settings of the admin area.

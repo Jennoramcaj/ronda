@@ -1,5 +1,5 @@
 // Package apikeys lists, creates and revokes the user's API keys of the MCP
-// server (docs/architecture.md, "Chiavi API").
+// server (docs/architecture.md, "API keys").
 package apikeys
 
 import (

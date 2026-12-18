@@ -17,7 +17,7 @@ import (
 )
 
 // Rows older than LateAfter are stored at their arrival, so that none lands in
-// a compressed chunk (docs/architecture.md, "Sicurezza").
+// a compressed chunk (docs/architecture.md, "Security").
 
 // lateEvent is the unhandled exception fixture with its event id ending in
 // last and its own timestamp moved to at.

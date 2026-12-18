@@ -18,7 +18,7 @@ import (
 // second waits for the first's locks, and either finds B gone and stops, or
 // (B+C first) merges on as a chain; either way no alias points to a deleted
 // issue and no fingerprint is left without one. Then an event with a merged fingerprint goes to the issue
-// that absorbed it (docs/architecture.md, "Unione delle issue").
+// that absorbed it (docs/architecture.md, "Merging issues").
 func TestIntegrationCrossingMergesAndAliasedEvents(t *testing.T) {
 	h, admin, db, keys := integrationHarness(t)
 	ctx := context.Background()

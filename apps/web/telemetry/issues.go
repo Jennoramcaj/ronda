@@ -1,5 +1,5 @@
 // Package telemetry is the dashboard's read side of the telemetry
-// (docs/architecture.md, "Viste delle issue"): hand-written SQL, every value
+// (docs/architecture.md, "Issue views"): hand-written SQL, every value
 // bound, sort columns and filters from a whitelist, and a project_id in every
 // query. web never writes telemetry.
 package telemetry

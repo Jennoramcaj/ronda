@@ -1,5 +1,5 @@
 // Package normalize turns span descriptions into the stable form that groups
-// them (docs/architecture.md, "Trace e performance"): SQL without values, URLs
+// them (docs/architecture.md, "Traces and performance"): SQL without values, URLs
 // and cache keys without ids, and the 64-bit hash of a group.
 package normalize
 

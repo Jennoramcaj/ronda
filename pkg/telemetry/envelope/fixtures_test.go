@@ -101,7 +101,7 @@ func TestFixturesMeetPhase0Gate(t *testing.T) {
 }
 
 // checkSpanV2 checks the span streaming contract the ingestion will rely on
-// (docs/architecture.md, "Due formati per le trace").
+// (docs/architecture.md, "Two trace formats").
 func checkSpanV2(it Item) error {
 	var h struct {
 		ContentType string `json:"content_type"`
@@ -220,7 +220,7 @@ func TestCheckSpanV2(t *testing.T) {
 }
 
 // checkCheckIn checks the check-in contract of phase 3 (docs/architecture.md,
-// "Job, monitor e log"): check_in_id, monitor_slug and status.
+// "Jobs, monitors and logs"): check_in_id, monitor_slug and status.
 func checkCheckIn(it Item) error {
 	var c struct {
 		CheckInID   string `json:"check_in_id"`

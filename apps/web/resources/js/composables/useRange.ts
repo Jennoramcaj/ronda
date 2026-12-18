@@ -2,7 +2,7 @@ import { router } from '@inertiajs/vue3';
 import { reactive } from 'vue';
 
 // The custom range of a view lives in the query string as from and to (RFC 3339, UTC); the server
-// checks them and falls back to the preset (docs/architecture.md, "Interfaccia"). Other filters stay;
+// checks them and falls back to the preset (docs/architecture.md, "Interface"). Other filters stay;
 // a page of older logs or a cursor doesn't, since it belongs to the range before.
 const pagination = ['before_ts', 'before_id', 'cursor', 'page'];
 

@@ -10,7 +10,7 @@ import (
 )
 
 // aggregatePolicy is how a continuous aggregate is kept: refresh window and
-// interval, retention, compression (docs/architecture.md, "Aggregati").
+// interval, retention, compression (docs/architecture.md, "Aggregates").
 // batches, when set, caps the work of a run: buckets per batch and batches
 // per run, newest first; what is left waits for the next runs.
 type aggregatePolicy struct {
@@ -30,7 +30,7 @@ type aggregatePolicy struct {
 // project (55 s for 15 million logs). A run of a per-minute aggregate does at
 // most 3 batches of 60 buckets, the newest first: 3 hours, the window before
 // 4A, and late rows catch up over the next runs (docs/architecture.md,
-// "Aggregati").
+// "Aggregates").
 var (
 	minutePolicy = aggregatePolicy{"25 hours", "1 minute", "1 minute", "30 days", "2 days", 60, 3}
 	hourPolicy   = aggregatePolicy{"3 days", "1 hour", "1 hour", "395 days", "7 days", 0, 0}

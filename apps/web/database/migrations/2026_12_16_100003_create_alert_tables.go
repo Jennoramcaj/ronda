@@ -9,7 +9,7 @@ import (
 
 // createAlertTables adds alert channels (per organization), rules (per
 // project) and deliveries, which are both the queue and the log of what was
-// sent (docs/architecture.md, "Alert").
+// sent (docs/architecture.md, "Alerts").
 func createAlertTables(ctx context.Context) error {
 	err := schema.Create(ctx, "alert_channels", func(table *schema.Blueprint) {
 		table.ID()

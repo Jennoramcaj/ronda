@@ -31,7 +31,7 @@ var customBuckets = []struct{ upTo, bucket time.Duration }{
 }
 
 // CustomRange is the range from from to to (RFC 3339), for the views that
-// let a selection choose one (docs/architecture.md, "Interfaccia"). It is
+// let a selection choose one (docs/architecture.md, "Interface"). It is
 // false, and the view keeps its preset, when either is missing or not a
 // time, when the range is shorter than MinCustomRange, ends more than an
 // hour after now, or starts before lim.Oldest. A range ending after now

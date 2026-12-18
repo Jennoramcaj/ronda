@@ -9,7 +9,7 @@ import (
 )
 
 // AlertChannel is where an organization's alerts go: emails to the members
-// with some roles, or a webhook (docs/architecture.md, "Alert").
+// with some roles, or a webhook (docs/architecture.md, "Alerts").
 type AlertChannel struct {
 	ID             int64                           `json:"id"`
 	OrganizationID int64                           `json:"-"`
@@ -82,7 +82,7 @@ const (
 var Triggers = []string{TriggerNew, TriggerRegressed, TriggerMonitorMissed, TriggerMonitorFailed, TriggerMonitorRecovered}
 
 // Triggers of what users do to issues, for project webhooks only
-// (docs/architecture.md, "Alert"): an assignment, or a status change made by
+// (docs/architecture.md, "Alerts"): an assignment, or a status change made by
 // hand (resolved, ignored, reopened).
 const (
 	TriggerAssigned      = "assigned"

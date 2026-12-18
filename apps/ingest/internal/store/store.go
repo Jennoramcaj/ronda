@@ -1,6 +1,6 @@
 // Package store is the ingest service's access to Postgres: the schema check
 // at startup, the DSN keys and the batch write. Every query is
-// parameterized; the role is ronda_ingest (docs/architecture.md, "Sicurezza").
+// parameterized; the role is ronda_ingest (docs/architecture.md, "Security").
 package store
 
 import (
@@ -198,7 +198,7 @@ func (s *Store) Keys(ctx context.Context) (map[string]Project, error) {
 // land in an uncompressed chunk. In a compressed one every insert decompresses
 // batches to check the unique index (~1,000 rows/s instead of ~45,000), and a
 // public DSN key could stall the shared writer for every project
-// (docs/architecture.md, "Sicurezza"). TestIntegrationLateAfterFitsCompression
+// (docs/architecture.md, "Security"). TestIntegrationLateAfterFitsCompression
 // fails when the chunk interval or compress_after of events change.
 const LateAfter = 24 * time.Hour
 
@@ -286,7 +286,7 @@ var stagingColumns = []string{"ts", "occurred_at", "received_at", "project_id", 
 	"level", "platform", "environment", "release", "title", "culprit", "trace_id", "transaction", "user", "tags", "payload", "keep", "keep_new"}
 
 // Write stores a batch in one transaction (docs/architecture.md,
-// "Elaborazione nell'ingestion"): events through a staging table without
+// "Processing in ingestion"): events through a staging table without
 // duplicates, the issues they belong to, the outbox, and client outcomes.
 func (s *Store) Write(ctx context.Context, rows []Row, traces []Items, outcomes map[OutcomeKey]int64) (Result, error) {
 	var res Result

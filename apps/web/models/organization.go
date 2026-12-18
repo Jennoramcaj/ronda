@@ -18,7 +18,7 @@ type Organization struct {
 
 func (Organization) RouteKeyName() string { return "slug" }
 
-// Role is a user's role in an organization (docs/architecture.md, "Ruoli per organizzazione").
+// Role is a user's role in an organization (docs/architecture.md, "Roles per organization").
 type Role string
 
 const (

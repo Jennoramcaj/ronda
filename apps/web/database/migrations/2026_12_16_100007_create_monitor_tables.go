@@ -7,7 +7,7 @@ import (
 )
 
 // createMonitorTables stores the scheduler monitors and their check-ins
-// (docs/architecture.md, "Job, monitor e log"; the jobs are transactions,
+// (docs/architecture.md, "Jobs, monitors and logs"; the jobs are transactions,
 // in the trace tables). Ingest creates a monitor on its first check-in and
 // writes its configuration and last check-in; the state, the next expected
 // run and muted are the worker's and the dashboard's, and the column grants

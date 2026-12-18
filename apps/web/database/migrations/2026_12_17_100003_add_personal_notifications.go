@@ -8,7 +8,7 @@ import (
 
 // addPersonalNotifications lets a delivery go to a user instead of a
 // channel, for the emails about issues they are assigned to or assigned
-// (docs/architecture.md, "Alert"), and keeps each user's choice of those
+// (docs/architecture.md, "Alerts"), and keeps each user's choice of those
 // emails. A delivery has a channel or a user, never both; it may have
 // neither once its channel is deleted. A user's deliveries go with them.
 // Without a row in notification_settings, both emails are on.

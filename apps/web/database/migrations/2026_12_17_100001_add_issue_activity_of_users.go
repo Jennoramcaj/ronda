@@ -7,7 +7,7 @@ import (
 )
 
 // addIssueActivityOfUsers lets the outbox carry what users do to issues
-// (docs/architecture.md, "Viste delle issue", "Alert"): assignments and
+// (docs/architecture.md, "Issue views", "Alerts"): assignments and
 // status changes, with who did it and what it was before. The kinds only
 // widen, so the image before keeps working with the table.
 func addIssueActivityOfUsers(ctx context.Context) error {

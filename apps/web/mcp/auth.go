@@ -18,7 +18,7 @@ import (
 	"app/support/clientip"
 )
 
-// Limits of the endpoint (docs/architecture.md, "Sicurezza dell'endpoint").
+// Limits of the endpoint (docs/architecture.md, "Endpoint security").
 var (
 	callLimit  = rate.PerMinute(120) // requests per key
 	writeLimit = rate.PerMinute(20)  // update_issues calls per key

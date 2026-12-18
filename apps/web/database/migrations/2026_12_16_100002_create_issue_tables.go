@@ -7,8 +7,8 @@ import (
 	"go.laravel.com/schema"
 )
 
-// createIssueTables adds the issues (docs/architecture.md, "Elaborazione
-// nell'ingestion", "Viste delle issue", "Unione delle issue"): ingest writes
+// createIssueTables adds the issues (docs/architecture.md, "Processing in
+// ingestion", "Issue views", "Merging issues"): ingest writes
 // issues, their per-environment counts and the outbox of new issues and
 // regressions with a hand-written upsert; the dashboard changes status,
 // resolution and assignee, keeps the history of what users did, and merges

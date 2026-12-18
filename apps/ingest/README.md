@@ -1,186 +1,186 @@
 # ingest
 
-Servizio di ingestion di Ronda: riceve gli envelope degli SDK Sentry, scrive eventi, issue, transaction,
-span e client report in Postgres. Go con la standard library, `pgx` e i decoder `brotli` e `zstd`. Le decisioni sono
-in [`docs/architecture.md`](../../docs/architecture.md) ("Ingestion", "Elaborazione nell'ingestion").
+Ronda's ingestion service: it receives the envelopes of the Sentry SDKs and writes events, issues, transactions,
+spans and client reports to Postgres. Go with the standard library, `pgx` and the `brotli` and `zstd` decoders. The decisions are
+in [`docs/architecture.md`](../../docs/architecture.md) ("Ingestion", "Processing in ingestion").
 
 ```sh
-# dalla radice del repository
+# from the repository root
 RONDA_DATABASE_URL=postgres://ronda_ingest:<password>@127.0.0.1:5433/ronda go run ./apps/ingest/cmd/ingest
 
-# test d'integrazione (ricreano il db ronda_ingest_test e si collegano con role=ronda_ingest)
+# integration tests (they recreate the ronda_ingest_test db and connect with role=ronda_ingest)
 RONDA_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/ronda go test ronda/ingest/...
 
-# benchmark: transaction a ritmo costante (event_id, trace_id, span id e timestamp nuovi a ogni invio),
-# lanciato dentro la rete Docker per non misurare il port forwarding; il progetto deve avere un
-# transactions_per_minute alto e ingest un RONDA_IP_PER_MINUTE alto
-go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 800 -spans 30 -duration 120s
-# log: envelope con un item di 100 log (body ~200 byte, 5 attributi); il progetto deve avere un
-# logs_per_minute alto
-go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 450 -logs 100 -duration 60s
-# dati per provare le viste: una fixture con i suoi span (-spans -1); le durate variano attorno ai 200 ms;
-# più repliche insieme restano sotto RONDA_IP_PER_MINUTE (600 di default)
-go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <chiave> -rate 1 -spans -1 -duration 10m \
+# benchmark: transactions at a steady rate (new event_id, trace_id, span id and timestamp on every send),
+# run inside the Docker network so as not to measure the port forwarding; the project must have a
+# high transactions_per_minute and ingest a high RONDA_IP_PER_MINUTE
+go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <key> -rate 800 -spans 30 -duration 120s
+# logs: envelopes with an item of 100 logs (body ~200 bytes, 5 attributes); the project must have a
+# high logs_per_minute
+go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <key> -rate 450 -logs 100 -duration 60s
+# data to try out the views: a fixture with its spans (-spans -1); durations vary around 200 ms;
+# several replays together stay under RONDA_IP_PER_MINUTE (600 by default)
+go run ./apps/ingest/cmd/replay -url http://127.0.0.1:18090 -project 2 -key <key> -rate 1 -spans -1 -duration 10m \
   -fixture fixtures/envelopes/sentry.php.laravel/4.31.0/cache-transaction.envelope
 ```
 
-## Endpoint
+## Endpoints
 
-| Endpoint | Uso |
+| Endpoint | Use |
 |---|---|
-| `POST /api/{project_id}/envelope/` | Envelope degli SDK moderni |
-| `POST /api/{project_id}/store/` | Evento singolo dei vecchi SDK |
-| `OPTIONS /api/{project_id}/{endpoint}/` | Preflight CORS: `403` se l'origine non è tra quelle del progetto |
-| `GET /healthz` | `200` quando schema e chiavi sono caricati, `503` prima |
-| `GET /metrics` | Contatori in formato Prometheus: eventi e righe di trace (con check-in e log) scritti, eventi, righe e batch persi |
+| `POST /api/{project_id}/envelope/` | Envelopes from modern SDKs |
+| `POST /api/{project_id}/store/` | Single event from old SDKs |
+| `OPTIONS /api/{project_id}/{endpoint}/` | CORS preflight: `403` if the origin is not among the project's |
+| `GET /healthz` | `200` once schema and keys are loaded, `503` before |
+| `GET /metrics` | Counters in Prometheus format: events and trace rows (with check-ins and logs) written, events, rows and batches lost |
 
-Body in chiaro o compresso con `gzip`, `deflate`, `br` o `zstd`, con lo stesso limite sulla dimensione
-decompressa; altri encoding → `415`. `503` porta `Retry-After`.
+Body in plain text or compressed with `gzip`, `deflate`, `br` or `zstd`, with the same limit on the decompressed
+size; other encodings → `415`. `503` carries `Retry-After`.
 
-**Rate limit.** Per progetto e per categoria: `errors_per_minute` per gli item `event`,
-`transactions_per_minute` per le transaction e i segmenti degli span v2, `logs_per_minute` per i log (un
-gettone per log, non per item); gli altri item, check-in compresi, non hanno un limite proprio. Gli item oltre il limite si scartano (contati in `client_outcomes` con reason
-`rate_limited`) e gli altri passano: la risposta è `200` con `X-Sentry-Rate-Limits` per le sole categorie
-limitate (`retry_after:categoria:project:project_rate_limit`), e `429` con `Retry-After` solo se l'envelope
-era tutto limitato. Il limite per IP vale solo per le richieste con `Origin` (browser) e risponde `429`
-su tutte le categorie.
+**Rate limit.** Per project and per category: `errors_per_minute` for `event` items,
+`transactions_per_minute` for transactions and v2 span segments, `logs_per_minute` for logs (one
+token per log, not per item); the other items, check-ins included, have no limit of their own. Items over the limit are dropped (counted in `client_outcomes` with reason
+`rate_limited`) and the others go through: the response is `200` with `X-Sentry-Rate-Limits` for the limited
+categories only (`retry_after:categoria:project:project_rate_limit`), and `429` with `Retry-After` only if the whole envelope
+was limited. The per-IP limit applies only to requests with `Origin` (browsers) and answers `429`
+on all categories.
 
-## Configurazione
+## Configuration
 
-Variabili d'ambiente, con i default: `RONDA_INGEST_ADDR` (`127.0.0.1:8090`), `RONDA_DATABASE_URL`
-(obbligatoria, come `ronda_ingest`), `RONDA_MAX_BODY_BYTES` (1 MB), `RONDA_MAX_DECOMPRESSED_BYTES`
-(10 MB), `RONDA_MAX_ITEM_BYTES` (1 MB), `RONDA_MAX_ITEMS` (100), `RONDA_KEY_REFRESH` (`30s`, anche per la retention degli eventi, letta da `instance_settings`),
+Environment variables, with their defaults: `RONDA_INGEST_ADDR` (`127.0.0.1:8090`), `RONDA_DATABASE_URL`
+(required, as `ronda_ingest`), `RONDA_MAX_BODY_BYTES` (1 MB), `RONDA_MAX_DECOMPRESSED_BYTES`
+(10 MB), `RONDA_MAX_ITEM_BYTES` (1 MB), `RONDA_MAX_ITEMS` (100), `RONDA_KEY_REFRESH` (`30s`, also for the event retention, read from `instance_settings`),
 `RONDA_FLUSH_INTERVAL` (`500ms`), `RONDA_FLUSH_ROWS` (1000),
-`RONDA_BUFFER_ROWS` (15000; un progetto da solo ne usa tre quarti, l'ultimo resta agli altri), `RONDA_BUFFER_BYTES` (64 MB), `RONDA_WRITE_RETRIES` (3),
-`RONDA_SHUTDOWN_TIMEOUT` (`15s`), `RONDA_MAX_CONCURRENT` (32), `RONDA_IP_PER_MINUTE` (600, solo per le richieste
-dei browser, con `Origin`),
-`RONDA_RATE_LIMIT_KEYS` (100000), `RONDA_MAX_SPAN_GROUPS` (20000), `RONDA_TRUSTED_PROXIES` (CIDR separati da virgola; solo da questi si
-legge `X-Forwarded-For`).
+`RONDA_BUFFER_ROWS` (15000; a single project uses three quarters of it, the last quarter is left to the others), `RONDA_BUFFER_BYTES` (64 MB), `RONDA_WRITE_RETRIES` (3),
+`RONDA_SHUTDOWN_TIMEOUT` (`15s`), `RONDA_MAX_CONCURRENT` (32), `RONDA_IP_PER_MINUTE` (600, only for browser
+requests, with `Origin`),
+`RONDA_RATE_LIMIT_KEYS` (100000), `RONDA_MAX_SPAN_GROUPS` (20000), `RONDA_TRUSTED_PROXIES` (comma-separated CIDRs; `X-Forwarded-For` is
+read only from these).
 
-## Limiti noti
+## Known limits
 
-- **Deduplica per `(project_id, event_id, ts)`.** TimescaleDB vuole la colonna di partizione in ogni
-  indice unico, quindi un retry dell'SDK è riconosciuto solo se ha lo stesso timestamp. Un evento senza
-  timestamp, più vecchio di 24 ore (`store.LateAfter`) o più di 1 minuto nel futuro prende l'orario di
-  ricezione, e per lui si cercano le copie già salvate nelle ultime 24 ore prima dell'insert: un retry
-  arrivato più di 24 ore dopo la prima copia viene salvato una seconda volta, contando due volte nella
+- **Deduplication on `(project_id, event_id, ts)`.** TimescaleDB wants the partitioning column in every
+  unique index, so an SDK retry is recognised only if it has the same timestamp. An event without a
+  timestamp, older than 24 hours (`store.LateAfter`) or more than 1 minute in the future takes the
+  receive time, and for it the copies already saved in the last 24 hours are looked up before the insert: a retry
+  arriving more than 24 hours after the first copy is saved a second time, counting twice in the
   issue.
-- **Correzione dell'orologio.** Con `sent_at` nell'header, una differenza con la ricezione oltre 60 s
-  (e fino a 30 giorni) sposta tutti i timestamp dell'envelope prima delle altre regole, come Relay di
-  Sentry (docs/architecture.md, "Elaborazione nell'ingestion").
-- **Fonte degli scarti.** In `client_outcomes` `source` è `sdk` per i client report degli SDK (reason e
-  categoria come li mandano) e `server` per quello che scarta ingest (`rate_limited`, `too_old`,
+- **Clock correction.** With `sent_at` in the header, a difference from the receive time over 60 s
+  (and up to 30 days) shifts all the envelope's timestamps before the other rules, like Sentry's
+  Relay (docs/architecture.md, "Processing in ingestion").
+- **Source of drops.** In `client_outcomes`, `source` is `sdk` for the SDKs' client reports (reason and
+  category as they send them) and `server` for what ingest drops (`rate_limited`, `too_old`,
   `unsupported_item`, `span_group_limit`, `monitor_limit`, `span_limit_or_invalid`,
-  `log_limit_or_invalid`): un client report può usare gli stessi nomi, la fonte no.
-- **Timestamp vecchi.** Le 24 ore tengono ogni riga fuori dai chunk compressi, dove un inserimento
-  decomprime un batch per controllare l'indice unico (docs/architecture.md, "Sicurezza"). Il timestamp
-  originale resta nel payload, e la regressione di una issue risolta si decide su quello. Fuori dagli
-  eventi le righe più vecchie di 24 ore si scartano e si contano in `client_outcomes` con reason
-  `too_old` (`transaction` e `span` per una trace intera, `log_item` log per log, `monitor` per un
-  check-in, sul suo `sent_at`), senza consumare il rate limit. Una trace più di 1 minuto nel futuro si
-  sposta prima tutta alla ricezione, e la regola si applica dopo: una trace spostata non è vecchia.
-- **Batch persi.** Se la scrittura fallisce dopo `RONDA_WRITE_RETRIES` tentativi, il batch si scarta: gli
-  SDK hanno già ricevuto `200`. La perdita si vede in `/metrics`
-  (`ronda_ingest_events_dropped_total`) e nei log.
-- **Transaction e span** si scrivono nello stesso batch degli eventi; il buffer conta le righe vere (una
-  transaction con 50 span sono 51 righe), quindi `RONDA_BUFFER_ROWS` deve contenerne almeno 1001. Un envelope con più righe dell'intero buffer riceve
-  `413`, non `503`: non entrerebbe mai.
-  Deduplica per `(trace_id, segment_id, ts)` sulle transaction e `(segment_id, span_id, ts)` sugli span:
-  un envelope rimandato ha gli stessi id e timestamp, e gli span di uno v2 rimandato senza il suo
-  segmento si riconoscono da soli. Uno span v2 senza `sentry.segment.id` si scarta; gli span v2 scartati
-  (non validi o oltre i 1000) si contano in `client_outcomes` con reason `span_limit_or_invalid`.
-- **N+1 e tetto sui gruppi.** Per ogni item `transaction` le query (`db.*`) ripetute almeno 2 volte vanno
-  in `query_repeats`, nello stesso batch; gli span v2 non ne producono. Un progetto con almeno
-  `RONDA_MAX_SPAN_GROUPS` gruppi in `span_groups` (contati a ogni ricarica delle chiavi, quindi il tetto
-  è morbido di 30 secondi) non ne crea di nuovi: i suoi span di gruppi sconosciuti vanno nel gruppo 0,
-  "(group limit reached)", e si contano in `client_outcomes` con reason `span_group_limit`.
-- **Job** (3A): le transaction `queue.process` portano `message_id`, `retry_count`, `queue` e
-  `queue_latency_ms` dagli attributi `messaging.*`.
-- **Check-in** (3A): una riga in `check_ins` e il monitor creato o aggiornato (configurazione, ultimo
-  check-in), mai il suo stato, che calcola il worker. `ts` è il `sent_at` dell'envelope (l'item non ha
-  timestamp): senza `sent_at` o nel futuro la ricezione, più vecchio di 24 ore scartato; deduplica per `(check_in_id, status, ts)`. Al
-  massimo 1.000 monitor per progetto: i check-in di slug nuovi oltre il tetto si contano in
-  `client_outcomes` con categoria `monitor` e reason `monitor_limit`. Un check-in non valido (id,
-  slug o stato mancanti o sconosciuti) rifiuta l'envelope con `400`, come un evento; un
-  `monitor_config` non valido si ignora e il check-in si salva.
-- **Log** (3A): righe in `logs`, con `id` uuidv7 ricavato dal contenuto, così un envelope rimandato non
-  le duplica. Al massimo 1.000 log per item: quelli oltre e quelli non validi si contano in
-  `client_outcomes` (`log_item`, `log_limit_or_invalid`). Rate limit `logs_per_minute` per progetto
-  (categoria `log_item`), un gettone per log.
-- **Sessioni** (4B): gli item `session` e `sessions` vanno in `session_updates`, una riga per
-  aggiornamento o per gruppo, con i conteggi già pronti per gli aggregati; il `did` si salva solo come
-  sha256 di progetto e `did`. Orario corretto come un evento: più vecchio di 24 ore o nel futuro, si salva
-  all'arrivo. Rate limit nella categoria `session`, un gettone per riga, con il valore di
-  `transactions_per_minute`. Un item senza release o con uno stato sconosciuto, e i gruppi oltre i 100 di
-  un item `sessions`, si contano in `client_outcomes` (`session`, `session_invalid`).
-- **Item non gestiti** (`otel_log`, profile, replay, span in un formato diverso da v2, tipi
-  sconosciuti): accettati e contati in `client_outcomes` con reason `unsupported_item`, non salvati.
-- **`/metrics` è pubblico** come il resto di ingest: espone solo contatori aggregati.
+  `log_limit_or_invalid`): a client report can use the same names, not the source.
+- **Old timestamps.** The 24 hours keep every row out of compressed chunks, where an insert
+  decompresses a batch to check the unique index (docs/architecture.md, "Security"). The original
+  timestamp stays in the payload, and the regression of a resolved issue is decided on it. Outside
+  events, rows older than 24 hours are dropped and counted in `client_outcomes` with reason
+  `too_old` (`transaction` and `span` for a whole trace, `log_item` log by log, `monitor` for a
+  check-in, on its `sent_at`), without consuming the rate limit. A trace more than 1 minute in the future is
+  first shifted as a whole to the receive time, and the rule applies afterwards: a shifted trace is not old.
+- **Lost batches.** If writing fails after `RONDA_WRITE_RETRIES` attempts, the batch is dropped: the
+  SDKs have already received `200`. The loss shows in `/metrics`
+  (`ronda_ingest_events_dropped_total`) and in the logs.
+- **Transactions and spans** are written in the same batch as events; the buffer counts actual rows (a
+  transaction with 50 spans is 51 rows), so `RONDA_BUFFER_ROWS` must hold at least 1001. An envelope with more rows than the whole buffer gets
+  `413`, not `503`: it would never fit.
+  Deduplication on `(trace_id, segment_id, ts)` for transactions and `(segment_id, span_id, ts)` for spans:
+  a resent envelope has the same ids and timestamps, and the spans of a resent v2 one without its
+  segment are recognised on their own. A v2 span without `sentry.segment.id` is dropped; dropped v2 spans
+  (invalid or beyond 1000) are counted in `client_outcomes` with reason `span_limit_or_invalid`.
+- **N+1 and cap on groups.** For each `transaction` item, queries (`db.*`) repeated at least 2 times go
+  into `query_repeats`, in the same batch; v2 spans produce none. A project with at least
+  `RONDA_MAX_SPAN_GROUPS` groups in `span_groups` (counted at every key reload, so the cap
+  is soft by 30 seconds) creates no new ones: its spans of unknown groups go into group 0,
+  "(group limit reached)", and are counted in `client_outcomes` with reason `span_group_limit`.
+- **Jobs** (3A): `queue.process` transactions carry `message_id`, `retry_count`, `queue` and
+  `queue_latency_ms` from the `messaging.*` attributes.
+- **Check-ins** (3A): a row in `check_ins` and the monitor created or updated (configuration, last
+  check-in), never its state, which the worker computes. `ts` is the envelope's `sent_at` (the item has no
+  timestamp): without `sent_at` or in the future, the receive time; older than 24 hours, dropped; deduplication on `(check_in_id, status, ts)`. At
+  most 1,000 monitors per project: check-ins of new slugs beyond the cap are counted in
+  `client_outcomes` with category `monitor` and reason `monitor_limit`. An invalid check-in (id,
+  slug or status missing or unknown) rejects the envelope with `400`, like an event; an invalid
+  `monitor_config` is ignored and the check-in is saved.
+- **Logs** (3A): rows in `logs`, with a uuidv7 `id` derived from the content, so a resent envelope does not
+  duplicate them. At most 1,000 logs per item: those beyond and the invalid ones are counted in
+  `client_outcomes` (`log_item`, `log_limit_or_invalid`). Rate limit `logs_per_minute` per project
+  (category `log_item`), one token per log.
+- **Sessions** (4B): `session` and `sessions` items go into `session_updates`, one row per
+  update or per group, with the counts ready for the aggregates; the `did` is saved only as the
+  sha256 of project and `did`. Time corrected like an event: older than 24 hours or in the future, it is saved
+  at arrival. Rate limit in the `session` category, one token per row, with the value of
+  `transactions_per_minute`. An item without a release or with an unknown status, and the groups beyond 100 in
+  a `sessions` item, are counted in `client_outcomes` (`session`, `session_invalid`).
+- **Unhandled items** (`otel_log`, profile, replay, spans in a format other than v2, unknown
+  types): accepted and counted in `client_outcomes` with reason `unsupported_item`, not saved.
+- **`/metrics` is public** like the rest of ingest: it exposes only aggregate counters.
 
-## Permessi del ruolo `ronda_ingest`
+## Permissions of the `ronda_ingest` role
 
-`ronda_ingest` nasce `NOLOGIN` da una migrazione di `apps/web`; password e `LOGIN` si impostano a mano al
-deploy. Sul database ha `CONNECT` e `TEMPORARY` (la tabella di staging di ogni batch è temporanea) e
-`USAGE` sullo schema `public`. Sulle tabelle ha esattamente questi permessi;
-`TestIntegrationIngestGrants` li confronta con `information_schema`.
+`ronda_ingest` is created `NOLOGIN` by an `apps/web` migration; password and `LOGIN` are set by hand at
+deploy. On the database it has `CONNECT` and `TEMPORARY` (each batch's staging table is temporary) and
+`USAGE` on the `public` schema. On the tables it has exactly these permissions;
+`TestIntegrationIngestGrants` compares them with `information_schema`.
 
-Postgres chiede `SELECT` anche per scrivere in certi modi: sulle colonne della chiave di
-`ON CONFLICT`, su quelle lette da `DO UPDATE` e da `WHERE`, e su quelle restituite da `RETURNING`.
+Postgres requires `SELECT` even for writing in certain ways: on the columns of the
+`ON CONFLICT` key, on those read by `DO UPDATE` and by `WHERE`, and on those returned by `RETURNING`.
 
-| Permesso | Motivo |
+| Permission | Reason |
 |---|---|
-| `SELECT projects.(id, errors_per_minute, transactions_per_minute, allowed_origins)` | Cache delle chiavi: progetto, rate limit per categoria e origini CORS |
-| `SELECT projects.logs_per_minute` | Cache delle chiavi: rate limit della categoria `log_item` (3A) |
-| `SELECT project_keys.(project_id, public_key, revoked_at)` | Cache delle chiavi attive (`revoked_at is null`) |
-| `INSERT events` | Scrittura degli eventi dalla tabella di staging |
-| `SELECT events.(project_id, event_id, ts)` | Chiave di `ON CONFLICT DO NOTHING`, `RETURNING` delle righe inserite davvero e ricerca delle copie di un evento salvato alla ricezione |
-| `INSERT issues.(project_id, fingerprint, fingerprint_parts, title, culprit, level, platform, first_seen, last_seen, times_seen, first_release, last_release, created_at, updated_at)` | Creazione di una issue nuova nell'upsert |
-| `UPDATE issues.(times_seen, last_seen, last_release, updated_at)` | `DO UPDATE` dell'upsert per gli eventi inseriti |
-| `UPDATE issues.(status, resolved_at, regressed_at)` | Regressione: da `resolved` a `unresolved`, azzera `resolved_at` e segna quando |
-| `SELECT issues.(project_id, fingerprint)` | Chiave di `ON CONFLICT`, `WHERE` della regressione e `RETURNING` per `issue_environments` |
-| `SELECT issues.status` | `WHERE status = 'resolved'` della regressione |
-| `SELECT issues.resolved_at` | La regressione vale solo per eventi con `ts` successivo a `resolved_at` |
-| `SELECT issues.(times_seen, last_seen, last_release)` | Letti da `DO UPDATE` (somma, `greatest`, `coalesce`) |
-| `SELECT issues.id` | `RETURNING id` per l'outbox e per `issue_environments` |
-| `SELECT issues.created_at` | `RETURNING created_at = now()` riconosce le issue nuove (`xmax` richiederebbe `SELECT` su tutta la tabella) |
-| `USAGE issues_id_seq` | Default `bigserial` dell'id di una issue nuova |
-| `INSERT issue_environments.(issue_id, environment, first_seen, last_seen, times_seen)` | Conteggi per environment delle righe inserite davvero |
-| `UPDATE issue_environments.(first_seen, last_seen, times_seen)` | `DO UPDATE` dell'upsert per environment |
-| `SELECT issue_environments.(issue_id, environment)` | Chiave di `ON CONFLICT` dell'upsert per environment |
-| `SELECT issue_environments.(first_seen, last_seen, times_seen)` | Letti da `DO UPDATE` (`least`, `greatest`, somma) |
-| `INSERT issue_last_events` | L'ultimo evento di ogni issue, conservato oltre la retention degli eventi: scritto con la issue, nella stessa transazione |
-| `UPDATE issue_last_events.(event_id, ts, received_at, level, platform, environment, release, trace_id, payload)` | `DO UPDATE`: un evento più recente di almeno un'ora sostituisce quello conservato |
-| `SELECT issue_last_events.(issue_id, ts)` | Chiave di `ON CONFLICT`, `WHERE` del `DO UPDATE` e la issue che ha già un evento conservato |
-| `SELECT issue_last_events.project_id` | Eventi conservati per progetto, contati a ogni ricarica delle chiavi: oltre `MaxKeptEvents` (10.000) una issue nuova non ne riceve uno |
-| `SELECT issue_last_events.(event_id, received_at, level, platform, environment, release, trace_id, payload)` | Letti da `DO UPDATE` come `excluded.*`: Postgres chiede `SELECT` sulle colonne lette anche dalla riga proposta. Sono dati che ingest stesso scrive |
-| `INSERT issue_activity.(issue_id, kind, environments)` | Outbox delle issue nuove e delle regressioni, con gli environment degli eventi che le hanno prodotte |
-| `USAGE issue_activity_id_seq` | Default `bigserial` dell'id dell'outbox |
-| `INSERT client_outcomes` | Upsert dei conteggi dei client report (`source` `sdk`) e degli scarti di ingest (`server`) |
-| `SELECT client_outcomes.(bucket, project_id, source, category, reason)` | Chiave di `ON CONFLICT` dell'upsert |
-| `SELECT client_outcomes.quantity` | Letto da `DO UPDATE` (`quantity + excluded.quantity`) |
-| `UPDATE client_outcomes.quantity` | `DO UPDATE` dell'upsert |
-| `INSERT transactions` | Scrittura delle transaction dalla tabella di staging, con `spans_dropped` |
-| `SELECT transactions.(project_id, trace_id, segment_id, ts)` | Chiave di `ON CONFLICT DO NOTHING`: una transaction rimandata non si duplica |
-| `INSERT spans` | Scrittura degli span dalla tabella di staging |
-| `SELECT spans.(project_id, segment_id, span_id, ts)` | Chiave di `ON CONFLICT DO NOTHING`: gli span di una transaction o di un item v2 rimandati non si duplicano |
-| `INSERT span_groups` | Un gruppo nuovo con la sua descrizione normalizzata e, per una query, la connessione (`db.name`) |
-| `SELECT span_groups.(project_id, group_hash)` | Chiave di `ON CONFLICT DO NOTHING`; numero di gruppi per progetto alla ricarica delle chiavi; gruppi già noti nel tetto e nelle ripetizioni |
-| `INSERT query_repeats` | Le query ripetute almeno 2 volte in una transaction statica (N+1) |
-| `SELECT query_repeats.(project_id, segment_id, group_hash, ts)` | Chiave di `ON CONFLICT DO NOTHING`: una transaction rimandata non duplica le sue ripetizioni |
-| `INSERT monitors.(project_id, environment, slug)` | Un monitor nuovo al primo check-in del suo slug; il resto ha i default |
-| `UPDATE monitors.(schedule_type, schedule_value, schedule_unit, timezone, checkin_margin, max_runtime)` | Configurazione dal `monitor_config` del check-in più recente. `state`, `next_expected_at`, `evaluated_at` e `muted` non sono scrivibili: sono del worker e della dashboard |
-| `UPDATE monitors.(last_checkin_at, last_status, updated_at)` | Ultimo check-in del monitor; `updated_at` dice al worker di rivalutarlo |
-| `SELECT monitors.(id, project_id, environment, slug)` | Chiave di `ON CONFLICT DO NOTHING` della creazione, tetto di monitor per progetto, `monitor_id` dei check-in |
-| `SELECT monitors.last_checkin_at` | Il check-in aggiorna il monitor solo se è più recente di quello che ha |
-| `USAGE monitors_id_seq` | Default `bigserial` dell'id di un monitor nuovo |
-| `INSERT check_ins` | Scrittura dei check-in dalla tabella di staging |
-| `SELECT check_ins.(project_id, check_in_id, status, ts)` | Chiave di `ON CONFLICT DO NOTHING` e `RETURNING` dei check-in inseriti davvero: solo quelli aggiornano il monitor |
-| `INSERT logs` | Scrittura dei log dalla tabella di staging |
-| `SELECT issue_aliases.(project_id, fingerprint, issue_id)` | Un evento con il fingerprint di una issue unita a un'altra va a quella (`issue_fingerprint`) |
-| `SELECT instance_settings.(events_days)` | La retention degli eventi, riletta a ogni ricarica delle chiavi: un timestamp più vecchio diventa quello di ricezione |
-| `INSERT session_updates` | Aggiornamenti delle sessioni e gruppi degli item `sessions` (release health) |
-| `SELECT session_updates.(project_id, key, ts)` | Chiave di `ON CONFLICT DO NOTHING`: un item rimandato non conta due volte |
-| `SELECT logs.(project_id, id, ts)` | Chiave di `ON CONFLICT DO NOTHING`: un envelope rimandato ha gli stessi id |
+| `SELECT projects.(id, errors_per_minute, transactions_per_minute, allowed_origins)` | Key cache: project, rate limit per category and CORS origins |
+| `SELECT projects.logs_per_minute` | Key cache: rate limit of the `log_item` category (3A) |
+| `SELECT project_keys.(project_id, public_key, revoked_at)` | Cache of active keys (`revoked_at is null`) |
+| `INSERT events` | Writing events from the staging table |
+| `SELECT events.(project_id, event_id, ts)` | `ON CONFLICT DO NOTHING` key, `RETURNING` of the rows actually inserted and lookup of the copies of an event saved at receive time |
+| `INSERT issues.(project_id, fingerprint, fingerprint_parts, title, culprit, level, platform, first_seen, last_seen, times_seen, first_release, last_release, created_at, updated_at)` | Creating a new issue in the upsert |
+| `UPDATE issues.(times_seen, last_seen, last_release, updated_at)` | `DO UPDATE` of the upsert for the inserted events |
+| `UPDATE issues.(status, resolved_at, regressed_at)` | Regression: from `resolved` to `unresolved`, clears `resolved_at` and records when |
+| `SELECT issues.(project_id, fingerprint)` | `ON CONFLICT` key, `WHERE` of the regression and `RETURNING` for `issue_environments` |
+| `SELECT issues.status` | `WHERE status = 'resolved'` of the regression |
+| `SELECT issues.resolved_at` | The regression applies only to events with `ts` after `resolved_at` |
+| `SELECT issues.(times_seen, last_seen, last_release)` | Read by `DO UPDATE` (sum, `greatest`, `coalesce`) |
+| `SELECT issues.id` | `RETURNING id` for the outbox and for `issue_environments` |
+| `SELECT issues.created_at` | `RETURNING created_at = now()` recognises new issues (`xmax` would require `SELECT` on the whole table) |
+| `USAGE issues_id_seq` | `bigserial` default of a new issue's id |
+| `INSERT issue_environments.(issue_id, environment, first_seen, last_seen, times_seen)` | Per-environment counts of the rows actually inserted |
+| `UPDATE issue_environments.(first_seen, last_seen, times_seen)` | `DO UPDATE` of the per-environment upsert |
+| `SELECT issue_environments.(issue_id, environment)` | `ON CONFLICT` key of the per-environment upsert |
+| `SELECT issue_environments.(first_seen, last_seen, times_seen)` | Read by `DO UPDATE` (`least`, `greatest`, sum) |
+| `INSERT issue_last_events` | The latest event of each issue, kept past the event retention: written with the issue, in the same transaction |
+| `UPDATE issue_last_events.(event_id, ts, received_at, level, platform, environment, release, trace_id, payload)` | `DO UPDATE`: an event at least one hour more recent replaces the kept one |
+| `SELECT issue_last_events.(issue_id, ts)` | `ON CONFLICT` key, `WHERE` of the `DO UPDATE` and the issue that already has a kept event |
+| `SELECT issue_last_events.project_id` | Kept events per project, counted at every key reload: beyond `MaxKeptEvents` (10,000) a new issue does not get one |
+| `SELECT issue_last_events.(event_id, received_at, level, platform, environment, release, trace_id, payload)` | Read by `DO UPDATE` as `excluded.*`: Postgres requires `SELECT` on the columns read from the proposed row too. They are data that ingest itself writes |
+| `INSERT issue_activity.(issue_id, kind, environments)` | Outbox of new issues and regressions, with the environments of the events that produced them |
+| `USAGE issue_activity_id_seq` | `bigserial` default of the outbox id |
+| `INSERT client_outcomes` | Upsert of client report counts (`source` `sdk`) and of ingest's drops (`server`) |
+| `SELECT client_outcomes.(bucket, project_id, source, category, reason)` | `ON CONFLICT` key of the upsert |
+| `SELECT client_outcomes.quantity` | Read by `DO UPDATE` (`quantity + excluded.quantity`) |
+| `UPDATE client_outcomes.quantity` | `DO UPDATE` of the upsert |
+| `INSERT transactions` | Writing transactions from the staging table, with `spans_dropped` |
+| `SELECT transactions.(project_id, trace_id, segment_id, ts)` | `ON CONFLICT DO NOTHING` key: a resent transaction is not duplicated |
+| `INSERT spans` | Writing spans from the staging table |
+| `SELECT spans.(project_id, segment_id, span_id, ts)` | `ON CONFLICT DO NOTHING` key: the spans of a resent transaction or v2 item are not duplicated |
+| `INSERT span_groups` | A new group with its normalised description and, for a query, the connection (`db.name`) |
+| `SELECT span_groups.(project_id, group_hash)` | `ON CONFLICT DO NOTHING` key; number of groups per project at key reload; groups already known in the cap and in the repeats |
+| `INSERT query_repeats` | Queries repeated at least 2 times in a static transaction (N+1) |
+| `SELECT query_repeats.(project_id, segment_id, group_hash, ts)` | `ON CONFLICT DO NOTHING` key: a resent transaction does not duplicate its repeats |
+| `INSERT monitors.(project_id, environment, slug)` | A new monitor at the first check-in of its slug; the rest has the defaults |
+| `UPDATE monitors.(schedule_type, schedule_value, schedule_unit, timezone, checkin_margin, max_runtime)` | Configuration from the `monitor_config` of the most recent check-in. `state`, `next_expected_at`, `evaluated_at` and `muted` are not writable: they belong to the worker and the dashboard |
+| `UPDATE monitors.(last_checkin_at, last_status, updated_at)` | Last check-in of the monitor; `updated_at` tells the worker to re-evaluate it |
+| `SELECT monitors.(id, project_id, environment, slug)` | `ON CONFLICT DO NOTHING` key of the creation, cap of monitors per project, `monitor_id` of the check-ins |
+| `SELECT monitors.last_checkin_at` | The check-in updates the monitor only if it is more recent than the one it has |
+| `USAGE monitors_id_seq` | `bigserial` default of a new monitor's id |
+| `INSERT check_ins` | Writing check-ins from the staging table |
+| `SELECT check_ins.(project_id, check_in_id, status, ts)` | `ON CONFLICT DO NOTHING` key and `RETURNING` of the check-ins actually inserted: only those update the monitor |
+| `INSERT logs` | Writing logs from the staging table |
+| `SELECT issue_aliases.(project_id, fingerprint, issue_id)` | An event with the fingerprint of an issue merged into another goes to that one (`issue_fingerprint`) |
+| `SELECT instance_settings.(events_days)` | The event retention, reread at every key reload: an older timestamp becomes the receive time |
+| `INSERT session_updates` | Session updates and groups of `sessions` items (release health) |
+| `SELECT session_updates.(project_id, key, ts)` | `ON CONFLICT DO NOTHING` key: a resent item does not count twice |
+| `SELECT logs.(project_id, id, ts)` | `ON CONFLICT DO NOTHING` key: a resent envelope has the same ids |
 
-Non ha altri permessi: niente `DELETE`, niente `TRUNCATE`, niente accesso a utenti, sessioni o code.
-La separazione dei permessi di `web` e `worker` arriva nella fase 1C.
+It has no other permissions: no `DELETE`, no `TRUNCATE`, no access to users, sessions or queues.
+The separation of the `web` and `worker` permissions comes in phase 1C.

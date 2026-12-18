@@ -4,7 +4,7 @@ import { computed, ref } from 'vue';
 
 import Button from '@/components/Button.vue';
 
-// SDK setup for each platform; docs/architecture.md ("Dati personali") wants
+// SDK setup for each platform; docs/architecture.md ("Personal data") wants
 // what each one sends about users said where it is set.
 const props = defineProps<{ platform: string; dsn: string }>();
 

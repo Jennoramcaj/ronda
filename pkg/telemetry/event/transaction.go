@@ -14,7 +14,7 @@ import (
 )
 
 // Transaction is one transaction, from a `transaction` item or from the
-// segment span of a span v2 item (docs/architecture.md, "Trace e performance").
+// segment span of a span v2 item (docs/architecture.md, "Traces and performance").
 type Transaction struct {
 	Start        time.Time
 	DurationMS   float64
@@ -38,7 +38,7 @@ type Transaction struct {
 }
 
 // Job is what a queue.process transaction says of its job: one transaction
-// is one attempt (docs/architecture.md, "Job, monitor e log").
+// is one attempt (docs/architecture.md, "Jobs, monitors and logs").
 type Job struct {
 	MessageID  string   // the same in every attempt
 	RetryCount *int     // 0 on the first attempt; nil when the SDK sent none
@@ -78,7 +78,7 @@ func scalarText(v any) string {
 }
 
 // Repeat is a query group run more than once by one transaction: the N+1
-// candidates of docs/architecture.md, "Viste di performance".
+// candidates of docs/architecture.md, "Performance views".
 type Repeat struct {
 	GroupHash       int64
 	Count           int

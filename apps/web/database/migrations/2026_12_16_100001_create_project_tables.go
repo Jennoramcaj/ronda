@@ -8,11 +8,11 @@ import (
 )
 
 // createProjectTables adds the projects and their DSN keys
-// (docs/architecture.md, "Multi-utente e multi-progetto"). The settings the
+// (docs/architecture.md, "Multi-user and multi-project"). The settings the
 // schema builder can't write are columns of their own: the origins allowed
 // to send from a browser (empty: no CORS headers), the deletion request, the
 // N+1 threshold, applied when reading so a change covers the past, and the
-// ingest rate limits per category ("Rate limit").
+// ingest rate limits per category ("Rate limits").
 func createProjectTables(ctx context.Context) error {
 	err := schema.Create(ctx, "projects", func(table *schema.Blueprint) {
 		table.ID()

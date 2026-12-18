@@ -14,7 +14,7 @@ func Bare(route *routing.Router, cfg *config.Config) {
 	MCP(route, cfg)
 }
 
-// MCP is the MCP server's endpoint (docs/architecture.md, "Server MCP"), on
+// MCP is the MCP server's endpoint (docs/architecture.md, "MCP server"), on
 // the dashboard's domain, behind an API key: no session, no cookie. The SDK
 // handler limits the body (mcp.MaxBody, 413).
 func MCP(route *routing.Router, _ *config.Config) {

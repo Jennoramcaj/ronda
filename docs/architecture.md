@@ -1,1679 +1,1682 @@
-# Ronda — documento di architettura
+# Ronda — architecture document
 
-> Descrive lo stato attuale di Ronda ed è la fonte delle decisioni: se il codice deve divergere da qui,
-> prima si aggiorna questo documento. In fondo, il [registro delle decisioni](#registro-delle-decisioni)
-> dice in quale fase è stata presa ognuna.
+> Describes the current state of Ronda and is the source of decisions: if the code must diverge from it,
+> this document is updated first. At the end, the [decision log](#decision-log)
+> says in which phase each one was made.
 
-## Obiettivo
+## Goal
 
-Error tracking e performance monitoring self-hosted, con viste pensate per Laravel in stile Nightwatch,
-che riceve i dati dagli SDK Sentry ufficiali (sentry-laravel, sentry-javascript).
-Gira su Coolify con un footprint di poche centinaia di MB (servizi Go + Postgres), senza ClickHouse,
-Kafka o Redis.
+Self-hosted error tracking and performance monitoring, with views designed for Laravel in the style of Nightwatch,
+that receives data from the official Sentry SDKs (sentry-laravel, sentry-javascript).
+It runs on Coolify with a footprint of a few hundred MB (Go services + Postgres), without ClickHouse,
+Kafka or Redis.
 
-**Per chi:** chi gestisce più app Laravel, con i loro frontend Vue/React, e vuole
-monitorarle da un'unica istanza propria, senza costi a evento. Ronda è un progetto personale (vedi
-[Licenza](#licenza)).
+**Who it is for:** whoever runs several Laravel apps, with their Vue/React frontends, and wants to
+monitor them from a single instance of their own, with no per-event cost. Ronda is open source under the AGPL-3.0 (see
+[License](#license)).
 
 |                                       | Ronda                      | Laravel Nightwatch | Rustrak                          | GlitchTip                  |
 |---------------------------------------|----------------------------|--------------------|----------------------------------|----------------------------|
-| Hosting                               | Self-hosted                | SaaS               | Self-hosted                      | Self-hosted o SaaS         |
-| Raccolta dati                         | SDK Sentry                 | Agent Nightwatch   | SDK Sentry                       | SDK Sentry                 |
-| Viste Laravel (query, N+1, job, scheduler) | Sì                    | Sì                 | No, viste generiche per endpoint | No                         |
-| Cosa monitora                         | Ogni linguaggio con SDK Sentry | Solo Laravel   | Ogni linguaggio con SDK Sentry   | Ogni linguaggio con SDK Sentry |
+| Hosting                               | Self-hosted                | SaaS               | Self-hosted                      | Self-hosted or SaaS        |
+| Data collection                       | Sentry SDK                 | Nightwatch agent   | Sentry SDK                       | Sentry SDK                 |
+| Laravel views (queries, N+1, jobs, scheduler) | Yes                | Yes                | No, generic per-endpoint views   | No                         |
+| What it monitors                      | Any language with a Sentry SDK | Laravel only   | Any language with a Sentry SDK   | Any language with a Sentry SDK |
 
-**Fuori scope:** session replay, profiling, uptime monitoring (coperto da strumenti dedicati come
+**Out of scope:** session replay, profiling, uptime monitoring (covered by dedicated tools such as
 Uptime Kuma).
 
-## Architettura
+## Architecture
 
-Tre processi costruiti dalla stessa immagine, attorno a un solo database esterno (una risorsa database
-gestita da Coolify). `ingest` e `web` (dashboard e server MCP su `/mcp`) sono pubblici su internet, in
-HTTPS dietro il proxy di Coolify, senza VPN; solo il database e il worker non hanno porte raggiungibili.
+Three processes built from the same image, around a single external database (a database resource
+managed by Coolify). `ingest` and `web` (dashboard and MCP server on `/mcp`) are public on the internet, over
+HTTPS behind the Coolify proxy, without a VPN; only the database and the worker have no reachable ports.
 
 ```
-App Laravel (sentry-laravel)             ─┐
-Frontend Vue o React (sentry-javascript) ─┴─► ingest ──────────────► Postgres + TimescaleDB
-                                              Go puro, pubblico        hypertable della telemetria
-                                              limiti, rate limit,      issue e outbox
-                                              parsing, fingerprint,    aggregati continui
-                                              COPY a batch + issue     retention e compressione
-                                                                          ▲            ▲
-Browser ───────────────────────────────► web ─────────────────────────────┘            │ outbox
-                                         Laravel Go + Inertia + Vue                     ▼
-                                         dashboard e impostazioni,               worker
-                                         pubblico, proxy di Coolify              Laravel Go: coda, tick,
-                                                                                 alert email e webhook,
-                                                                                 stati dei monitor,
-                                                                                 manutenzione
-Claude Code, Codex (chiave API) ───────► web, POST /mcp: SDK MCP, senza sessione
+Laravel app (sentry-laravel)               ─┐
+Vue or React frontend (sentry-javascript)  ─┴─► ingest ──────────────► Postgres + TimescaleDB
+                                                pure Go, public          telemetry hypertables
+                                                limits, rate limits,     issues and outbox
+                                                parsing, fingerprint,    continuous aggregates
+                                                batched COPY + issues    retention and compression
+                                                                            ▲            ▲
+Browser ─────────────────────────────────► web ─────────────────────────────┘            │ outbox
+                                           Laravel Go + Inertia + Vue                     ▼
+                                           dashboard and settings,                 worker
+                                           public, Coolify's proxy                 Laravel Go: queue, ticks,
+                                                                                   email and webhook alerts,
+                                                                                   monitor states,
+                                                                                   maintenance
+Claude Code, Codex (API key) ────────────► web, POST /mcp: MCP SDK, no session
 ```
 
-Gli SDK inviano gli envelope a `ingest`, che li valida, calcola il fingerprint e scrive a batch la
-telemetria e le issue che raggruppano gli eventi; `worker` consuma le outbox delle issue e dei monitor
-per gli alert, calcola gli stati dei monitor e fa la manutenzione; `web` legge aggregati e dettagli per
-la dashboard.
+The SDKs send envelopes to `ingest`, which validates them, computes the fingerprint and writes in batches the
+telemetry and the issues that group the events; `worker` consumes the issue and monitor outboxes
+for alerts, computes monitor states and does the maintenance; `web` reads aggregates and details for
+the dashboard.
 
-- **ingest** si scala e si riavvia da solo: un deploy della dashboard non fa perdere eventi.
-- **worker** isola il lavoro lento (alert, monitor, manutenzione) dal percorso di scrittura.
-- **web** non scrive mai sulla telemetria: legge aggregati e dettagli e gestisce i metadati.
-- **`/mcp`** è il server MCP dentro `web`, sullo stesso dominio: una route senza sessione che legge come
-  la dashboard e cambia le issue con le sue stesse azioni, per i client MCP con una chiave API (vedi
-  [Server MCP](#server-mcp)).
+- **ingest** scales and restarts on its own: a dashboard deploy does not lose events.
+- **worker** isolates slow work (alerts, monitors, maintenance) from the write path.
+- **web** never writes to the telemetry: it reads aggregates and details and manages the metadata.
+- **`/mcp`** is the MCP server inside `web`, on the same domain: a sessionless route that reads like
+  the dashboard and changes issues with the dashboard's own actions, for MCP clients with an API key (see
+  [MCP server](#mcp-server)).
 
-## Stack tecnologico
+## Technology stack
 
-Go per tutto il backend, Laravel Go dove serve un framework (dashboard e worker), Go puro dove conta
-solo la velocità (ingestion). Un solo database: Postgres con TimescaleDB.
+Go for the whole backend, Laravel Go where a framework is needed (dashboard and worker), pure Go where only
+speed matters (ingestion). A single database: Postgres with TimescaleDB.
 
-| Componente          | Tecnologia                                  | Note |
+| Component           | Technology                                  | Notes |
 |---------------------|---------------------------------------------|------|
-| Dashboard (backend) | Laravel Go 0.x, Go 1.27+                    | Framework in beta: versione fissata in `go.mod`, aggiornamenti solo manuali |
-| Dashboard (frontend)| Inertia v3 + Vue 3 + TypeScript + Tailwind CSS, shadcn-vue | Inertia è integrato in Laravel Go; nessuna API REST separata per la UI |
-| Grafici             | Apache ECharts (`vue-echarts`)              | Import mirati (`resources/js/lib/echarts.ts`), caricati in modo asincrono |
-| Ingestion           | Go standard library (`net/http`) + `pgx`, decoder `brotli` e `zstd` | Nessun framework: parsing envelope, validazione, scrittura a batch con `COPY` |
-| Worker              | Laravel Go (coda e tick)                    | Outbox, alert, monitor, manutenzione; coda su Postgres, niente Redis |
-| Database            | PostgreSQL 17 + TimescaleDB + `timescaledb_toolkit` | Hypertable, aggregati continui, retention e compressione native; sketch e hyperloglog dal toolkit |
-| Test                | `go test` + fixture di envelope reali       | Fixture catturate da sentry-laravel e sentry-javascript |
-| Container           | Dockerfile multi-stage, immagine finale distroless | Una sola immagine, binari `ronda-web` (web e worker) e `ronda-ingest` |
+| Dashboard (backend) | Laravel Go 0.x, Go 1.27+                    | Framework in beta: version pinned in `go.mod`, manual upgrades only |
+| Dashboard (frontend)| Inertia v3 + Vue 3 + TypeScript + Tailwind CSS, shadcn-vue | Inertia is built into Laravel Go; no separate REST API for the UI |
+| Charts              | Apache ECharts (`vue-echarts`)              | Targeted imports (`resources/js/lib/echarts.ts`), loaded asynchronously |
+| Ingestion           | Go standard library (`net/http`) + `pgx`, `brotli` and `zstd` decoders | No framework: envelope parsing, validation, batch writes with `COPY` |
+| Worker              | Laravel Go (queue and ticks)                | Outbox, alerts, monitors, maintenance; queue on Postgres, no Redis |
+| Database            | PostgreSQL 17 + TimescaleDB + `timescaledb_toolkit` | Native hypertables, continuous aggregates, retention and compression; sketches and hyperloglog from the toolkit |
+| Tests               | `go test` + fixtures of real envelopes      | Fixtures captured from sentry-laravel and sentry-javascript |
+| Container           | Multi-stage Dockerfile, distroless final image | A single image, binaries `ronda-web` (web and worker) and `ronda-ingest` |
 
-TimescaleDB: le funzioni usate (aggregati continui, retention, compressione, toolkit) sono sotto Timescale
-License, gratuita per il self-hosting. Vieta solo di offrire TimescaleDB stesso come database-as-a-service.
+TimescaleDB: the features used (continuous aggregates, retention, compression, toolkit) are under the Timescale
+License, free for self-hosting. It only forbids offering TimescaleDB itself as a database-as-a-service.
 
 ## Ingestion
 
-Il servizio di ingestion parla il protocollo Sentry (https://develop.sentry.dev): le app si collegano
-installando l'SDK ufficiale e impostando il DSN, senza pacchetti proprietari da mantenere. Il codice è
-in `apps/ingest` (solo standard library, `pgx` e i decoder `brotli`/`zstd`) e `pkg/telemetry` (parsing,
-scrubbing, fingerprint, normalizzazione, condiviso con `web`).
+The ingestion service speaks the Sentry protocol (https://develop.sentry.dev): apps connect by
+installing the official SDK and setting the DSN, with no proprietary packages to maintain. The code is
+in `apps/ingest` (standard library only, `pgx` and the `brotli`/`zstd` decoders) and `pkg/telemetry` (parsing,
+scrubbing, fingerprint, normalization, shared with `web`).
 
-### Endpoint e autenticazione
+### Endpoint and authentication
 
-- `POST /api/{project_id}/envelope/`, l'endpoint di tutti gli SDK moderni. `GET /healthz` e
-  `GET /metrics` (contatori di righe scritte e perse) per il deploy.
-- DSN nel formato `https://<public_key>@ingest.<dominio>/<project_id>`; chiave letta dall'header
-  `X-Sentry-Auth` o dal parametro `sentry_key`. Chiave sconosciuta, revocata o di un altro progetto
-  ricevono la stessa risposta.
-- Body in chiaro o compresso (`gzip`, `deflate`, `br`, `zstd`). CORS solo per le origini consentite dal
-  progetto: con origini configurate, una richiesta (o un preflight) con un `Origin` fuori lista riceve
-  `403` e non salva niente; le richieste senza `Origin` (SDK server-side) sono accettate.
-- Risposte: `200` con l'id dell'evento; `429` con `Retry-After` e `X-Sentry-Rate-Limits` quando tutti gli
-  item dell'envelope sono oltre i limiti (vedi [Rate limit](#rate-limit)); `503` con il buffer pieno o il
-  database irraggiungibile; `413` oltre i limiti di dimensione.
+- `POST /api/{project_id}/envelope/`, the endpoint of all modern SDKs. `GET /healthz` and
+  `GET /metrics` (counters of rows written and lost) for the deploy.
+- DSN in the format `https://<public_key>@ingest.<domain>/<project_id>`; key read from the
+  `X-Sentry-Auth` header or from the `sentry_key` parameter. An unknown key, a revoked key and a key of another project
+  get the same response.
+- Plain or compressed body (`gzip`, `deflate`, `br`, `zstd`). CORS only for the origins allowed by the
+  project: with origins configured, a request (or a preflight) with an `Origin` not in the list gets
+  `403` and saves nothing; requests without `Origin` (server-side SDKs) are accepted.
+- Responses: `200` with the event id; `429` with `Retry-After` and `X-Sentry-Rate-Limits` when all the
+  items of the envelope are over the limits (see [Rate limits](#rate-limits)); `503` with the buffer full or the
+  database unreachable; `413` over the size limits.
 
-**Chiavi DSN.** L'ingestion tiene le chiavi attive e i loro progetti in una cache in memoria, sostituita
-per intero a ogni ricarica (ogni 30 secondi, `RONDA_KEY_REFRESH`): una chiave revocata smette di
-funzionare entro quell'intervallo. Alla stessa ricarica legge il numero di gruppi di span di ogni
-progetto e la retention degli eventi dell'istanza (vedi [Retention](#retention)); una ricarica fallita
-tiene i valori precedenti.
+**DSN keys.** Ingestion keeps the active keys and their projects in an in-memory cache, replaced
+whole at every reload (every 30 seconds, `RONDA_KEY_REFRESH`): a revoked key stops
+working within that interval. On the same reload it reads the number of span groups of each
+project and the instance's event retention (see [Retention](#retention)); a failed reload
+keeps the previous values.
 
-### Tipi di item
+### Item types
 
-| Item                                    | Uso |
+| Item                                    | Use |
 |-----------------------------------------|-----|
-| `event`                                 | Eccezioni e messaggi → `events` e issue |
-| `transaction`                           | Richieste HTTP, job, comandi con i loro span → `transactions`, `spans`, `query_repeats` |
-| `span` (v2, `application/vnd.sentry.items.span.v2+json`) | Span in streaming, default di sentry-javascript 11 |
-| `check_in`                              | Monitor dello scheduler → `monitors`, `check_ins` |
-| `log`                                   | Log strutturati → `logs` |
+| `event`                                 | Exceptions and messages → `events` and issues |
+| `transaction`                           | HTTP requests, jobs, commands with their spans → `transactions`, `spans`, `query_repeats` |
+| `span` (v2, `application/vnd.sentry.items.span.v2+json`) | Streamed spans, the default of sentry-javascript 11 |
+| `check_in`                              | Scheduler monitors → `monitors`, `check_ins` |
+| `log`                                   | Structured logs → `logs` |
 | `session`, `sessions`                   | Release health → `session_updates` |
-| `client_report`                         | Item scartati dall'SDK, contati in `client_outcomes` così come arrivano |
-| Altri (`attachment`, `profile`, `replay_*`, `otel_log`) | Accettati con `200` e scartati |
+| `client_report`                         | Items dropped by the SDK, counted in `client_outcomes` as they arrive |
+| Others (`attachment`, `profile`, `replay_*`, `otel_log`) | Accepted with `200` and dropped |
 
-Un item non gestito si conta in `client_outcomes` con reason `unsupported_item` e la categoria Sentry
-corrispondente (la quantità è `item_count` quando c'è), così la perdita resta visibile.
+An unhandled item is counted in `client_outcomes` with reason `unsupported_item` and the matching Sentry
+category (the quantity is `item_count` when present), so the loss stays visible.
 
-### Da Sentry alle viste
+### From Sentry to the views
 
-| Vista                           | Dato Sentry da cui deriva |
+| View                            | Sentry data it derives from |
 |---------------------------------|---------------------------|
-| Richieste e route               | Transaction con `op = http.server`: metodo, nome della route, status, durata |
-| Query                           | Span `db.*`: SQL normalizzato e aggregato per durata e frequenza |
-| N+1                             | Stessa query normalizzata ripetuta più di N volte nella stessa transaction statica |
-| Job                             | Transaction con `op = queue.process`: esito, durata, tentativi, attesa in coda |
-| Comandi                         | Transaction `console.command` e `console.command.scheduled` |
-| Cache, HTTP in uscita           | Span `cache.*`, `http.client` |
-| Scheduler                       | Check-in inviati da `->sentryMonitor()` |
-| Eccezioni                       | Item `event`, raggruppati in issue |
-| Log                             | Item `log` |
-| Release                         | Item `session`/`sessions` e release delle issue |
-| Utenti                          | Contesto `user` di eventi e transaction |
+| Requests and routes             | Transactions with `op = http.server`: method, route name, status, duration |
+| Queries                         | `db.*` spans: normalized SQL aggregated by duration and frequency |
+| N+1                             | Same normalized query repeated more than N times in the same static transaction |
+| Jobs                            | Transactions with `op = queue.process`: outcome, duration, attempts, queue wait |
+| Commands                        | `console.command` and `console.command.scheduled` transactions |
+| Cache, outgoing HTTP            | `cache.*`, `http.client` spans |
+| Scheduler                       | Check-ins sent by `->sentryMonitor()` |
+| Exceptions                      | `event` items, grouped into issues |
+| Logs                            | `log` items |
+| Releases                        | `session`/`sessions` items and issue releases |
+| Users                           | `user` context of events and transactions |
 
-### Due formati per le trace
+### Two trace formats
 
-- **Transaction (statico):** un item `transaction` che contiene tutti i suoi span. È il formato di
-  sentry-laravel 4.x e di sentry-javascript con `traceLifecycle: 'static'`.
-- **Span streaming:** item `span` v2 con più span per item (`item_count`), inviati a lotti mentre la
-  trace è ancora in corso. È il default di sentry-javascript 11. La radice locale è lo span con
-  `is_segment: true`, che fa le veci della transaction. Gli attributi sono tipizzati (`{value, type}`)
-  e op, nome della transaction e origine stanno negli attributi `sentry.*`.
+- **Transaction (static):** a `transaction` item that contains all its spans. It is the format of
+  sentry-laravel 4.x and of sentry-javascript with `traceLifecycle: 'static'`.
+- **Span streaming:** v2 `span` items with several spans per item (`item_count`), sent in batches while the
+  trace is still in progress. It is the default of sentry-javascript 11. The local root is the span with
+  `is_segment: true`, which stands in for the transaction. Attributes are typed (`{value, type}`)
+  and op, transaction name and origin are in the `sentry.*` attributes.
 
-L'ingestion porta entrambi allo stesso modello. Lo span segmento diventa una riga di `transactions`, il
-cui `segment_id` è il suo `span_id`; gli altri span diventano righe di `spans` con il `segment_id` del
-loro segmento (da un item `transaction` quello della radice del trace context, da uno span v2
-l'attributo `sentry.segment.id`). Uno span il cui segmento arriva in un altro envelope si salva lo
-stesso: il legame è per id, non per ordine di arrivo.
+Ingestion maps both to the same model. The segment span becomes a row of `transactions`, whose
+`segment_id` is its `span_id`; the other spans become rows of `spans` with the `segment_id` of
+their segment (from a `transaction` item, the one of the trace context root; from a v2 span,
+the `sentry.segment.id` attribute). A span whose segment arrives in another envelope is saved
+anyway: the link is by id, not by arrival order.
 
-In streaming gli span di una stessa transaction arrivano in envelope diversi, quindi l'ingestion non può
-calcolare niente che richieda la transaction intera. L'eccezione è il rilevamento degli N+1 sulle
-transaction statiche (vedi [Trace e performance](#trace-e-performance)), che è senza stato ed esatto
-dentro un item; gli span in streaming non hanno N+1, e la UI lo dice.
+In streaming, the spans of the same transaction arrive in different envelopes, so ingestion cannot
+compute anything that requires the whole transaction. The exception is N+1 detection on
+static transactions (see [Traces and performance](#traces-and-performance)), which is stateless and exact
+within an item; streamed spans have no N+1, and the UI says so.
 
-### Elaborazione nell'ingestion
+### Processing in ingestion
 
-L'ingestion fa il lavoro veloce che rende ogni item pronto per le query, e raggruppa gli eventi in issue
-nella stessa transazione in cui li scrive:
+Ingestion does the fast work that makes each item ready for queries, and groups events into issues
+in the same transaction in which it writes them:
 
-1. Verifica chiave, origine e limiti di dimensione, decomprime con un tetto sui byte, analizza
-   l'envelope.
-2. Corregge l'orologio dell'host e applica le regole dei timestamp (vedi
-   [Orologio e timestamp](#orologio-e-timestamp)).
-3. Per ogni item: parsing limitato, scrubbing dei dati sensibili e il lavoro del suo tipo (fingerprint,
-   titolo e culprit degli eventi; normalizzazione e gruppi degli span; monitor dei check-in; id dei log;
-   hash del `did` delle sessioni). Poi il rate limit, item per item.
-4. Accoda in un buffer in memoria di dimensione fissa (`RONDA_BUFFER_ROWS`, `RONDA_BUFFER_BYTES`) e
-   scrive a batch (ogni 500 ms o 1.000 righe). Buffer pieno o database irraggiungibile → `503`, mai una
-   coda illimitata. Oltre un quarto del buffer, un progetto aggiunge righe solo finché il buffer è sotto i
-   tre quarti: da solo ne usa tre quarti (con il default di 15.000 righe, le 10.000 di prima), e uno che
-   manda più di quanto il writer smaltisce riceve lui i `503`, mentre l'ultimo quarto resta agli altri. Il body si legge (entro 10 s) prima di prendere
-   uno dei posti di decodifica, che sono limitati (default 32, oltre → `503`): un upload lento tiene
-   solo la sua connessione.
-5. Scrive ogni batch in una sola transazione:
-   - `COPY` in tabelle di staging temporanee (`ON COMMIT DROP`);
-   - `INSERT … SELECT … ON CONFLICT DO NOTHING` nelle hypertable, sulle chiavi uniche che contengono
-     `ts`, così i retry degli SDK non duplicano;
-   - per gli eventi inseriti davvero: il fingerprint si risolve attraverso gli alias delle issue unite
-     (vedi [Unione delle issue](#unione-delle-issue)); upsert di `issues` per `(project_id, fingerprint)`
-     (`times_seen`, `last_seen`, `last_release`); regressione; upsert di `issue_environments` per
-     `(issue_id, environment)` (environment assente = stringa vuota, mostrata come "(none)"); una riga in
-     `issue_activity` (outbox) per ogni issue nuova (`new`) e regressione (`regressed`), con gli
-     environment degli eventi del batch che l'hanno prodotta;
-   - monitor creati o aggiornati dai check-in inseriti;
-   - upsert dei conteggi in `client_outcomes`.
-   Un batch contiene le righe di tutti i progetti, quindi un errore si distingue:
-   - **errore delle righe** (SQLSTATE 22, 23, 54: un numero che `jsonb` non tiene, un vincolo violato,
-     come la chiave esterna di un progetto cancellato mentre la sua chiave è ancora in cache, una riga
-     più larga di un indice), con il database che risponde al ping: il batch si scrive a pezzi,
-     dimezzando fino all'evento o all'envelope rifiutato, e si perde solo quello. La riga ostile di un
-     progetto non costa le righe degli altri né mette ingest in `503`;
-   - **ogni altro errore** (database irraggiungibile, permesso mancante, deadlock): si ritenta un numero
-     limitato di volte (`RONDA_WRITE_RETRIES`), intanto ingest risponde `503`, poi il batch si scarta con
-     un log chiaro e si conta in `/metrics`. Mai blocchi infiniti.
+1. Checks key, origin and size limits, decompresses with a cap on bytes, parses
+   the envelope.
+2. Corrects the host clock and applies the timestamp rules (see
+   [Clock and timestamps](#clock-and-timestamps)).
+3. For each item: bounded parsing, scrubbing of sensitive data and the work of its type (fingerprint,
+   title and culprit of events; normalization and groups of spans; monitors of check-ins; ids of logs;
+   hash of the sessions' `did`). Then the rate limit, item by item.
+4. Queues into a fixed-size in-memory buffer (`RONDA_BUFFER_ROWS`, `RONDA_BUFFER_BYTES`) and
+   writes in batches (every 500 ms or 1,000 rows). Buffer full or database unreachable → `503`, never an
+   unbounded queue. Beyond a quarter of the buffer, a project adds rows only while the buffer is below
+   three quarters: alone it uses three quarters (with the default of 15,000 rows, the earlier 10,000), and one that
+   sends more than the writer can drain gets the `503`s itself, while the last quarter stays with the others. The body is read (within 10 s) before taking
+   one of the decoding slots, which are limited (default 32, beyond that → `503`): a slow upload holds
+   only its own connection.
+5. Writes each batch in a single transaction:
+   - `COPY` into temporary staging tables (`ON COMMIT DROP`);
+   - `INSERT … SELECT … ON CONFLICT DO NOTHING` into the hypertables, on the unique keys that contain
+     `ts`, so SDK retries do not duplicate;
+   - for the events actually inserted: the fingerprint is resolved through the aliases of merged issues
+     (see [Merging issues](#merging-issues)); upsert of `issues` by `(project_id, fingerprint)`
+     (`times_seen`, `last_seen`, `last_release`); regression; upsert of `issue_environments` by
+     `(issue_id, environment)` (missing environment = empty string, shown as "(none)"); one row in
+     `issue_activity` (outbox) for each new issue (`new`) and regression (`regressed`), with the
+     environments of the batch's events that produced it;
+   - monitors created or updated by the inserted check-ins;
+   - upsert of the counts in `client_outcomes`.
+   A batch contains the rows of all projects, so errors are told apart:
+   - **row errors** (SQLSTATE 22, 23, 54: a number that `jsonb` cannot hold, a violated constraint,
+     such as the foreign key of a project deleted while its key is still in the cache, a row
+     wider than an index), with the database answering the ping: the batch is written in pieces,
+     halving down to the rejected event or envelope, and only that is lost. A project's hostile row
+     does not cost the other projects their rows nor put ingest into `503`;
+   - **any other error** (database unreachable, missing permission, deadlock): it is retried a
+     limited number of times (`RONDA_WRITE_RETRIES`), meanwhile ingest answers `503`, then the batch is dropped with
+     a clear log and counted in `/metrics`. Never infinite blocking.
 
-**Regressione.** Una issue `resolved` torna `unresolved` solo se il batch ha un suo evento avvenuto dopo
-`issues.resolved_at` (impostato da `web` quando la risolve); un evento più vecchio, arrivato in ritardo,
-la lascia risolta. Il confronto usa il timestamp originale dell'evento corretto dall'orologio, non `ts`,
-che per un evento vecchio è la ricezione. La regressione azzera `resolved_at` e imposta `regressed_at`.
+**Regression.** A `resolved` issue goes back to `unresolved` only if the batch has one of its events that occurred after
+`issues.resolved_at` (set by `web` when it resolves it); an older event, arriving late,
+leaves it resolved. The comparison uses the event's original timestamp corrected for the clock, not `ts`,
+which for an old event is the receipt time. The regression clears `resolved_at` and sets `regressed_at`.
 
-### Orologio e timestamp
+### Clock and timestamps
 
-**Correzione dell'orologio.** Prima di ogni altra regola sui timestamp, ingest corregge l'orologio
-dell'host che ha mandato l'envelope, come fa Relay di Sentry (`ClockDriftProcessor` in
-`relay-event-normalization`, attivo solo se l'header ha `sent_at`): `sent_at` è l'ora dell'SDK all'invio,
-quindi `ricezione − sent_at` è di quanto sbaglia il suo orologio, e tutti i timestamp degli item (eventi,
-transaction e span, log, sessioni, il `ts` dei check-in) si spostano di quella differenza.
-- Si corregge oltre **55 minuti** di differenza, in tutte e due le direzioni, come Relay. Sotto, la
-  differenza la fanno il ritardo di rete, i retry e gli envelope tenuti offline. Gli SDK scrivono
-  `sent_at` al momento dell'invio anche quando rimandano un envelope salvato su disco (sentry-javascript
-  lo riscrive nel trasporto offline, sentry-cocoa e sentry-java lo impostano prima della richiesta; la
-  specifica degli envelope chiede di non salvarlo su disco), quindi un envelope in ritardo ha un
-  `sent_at` giusto e timestamp vecchi, e passa dalle regole delle righe vecchie, non dalla correzione.
-  Con una soglia più bassa (60 secondi, la prima versione) un crash mobile tenuto in coda per un'ora
-  sarebbe stato preso per un orologio sbagliato e spostato all'arrivo.
-- La correzione si arrotonda al secondo, così il retry di un envelope, rimandato con un `sent_at` nuovo,
-  riceve gli stessi timestamp salvo che il ritardo di rete attraversi un secondo, e la deduplica tiene.
-- Oltre **30 giorni** la correzione non si applica: `sent_at` viene dall'SDK, ed è un dato ostile. Senza
-  `sent_at` (o non leggibile come RFC 3339) nessuna correzione.
-- Il payload di un evento tiene il timestamp dell'SDK; `ts` e la regressione usano quello corretto.
-- Un envelope rimandato tale e quale più di 55 minuti dopo (stesso `sent_at`, contro la specifica) è
-  indistinguibile da un orologio indietro: le sue righe si spostano del ritardo.
+**Clock correction.** Before any other timestamp rule, ingest corrects the clock
+of the host that sent the envelope, as Sentry's Relay does (`ClockDriftProcessor` in
+`relay-event-normalization`, active only if the header has `sent_at`): `sent_at` is the SDK's time at sending,
+so `received − sent_at` is how far off its clock is, and all the item timestamps (events,
+transactions and spans, logs, sessions, the `ts` of check-ins) are shifted by that difference.
+- It corrects beyond **55 minutes** of difference, in both directions, like Relay. Below that, the
+  difference comes from network delay, retries and envelopes held offline. SDKs write
+  `sent_at` at the moment of sending even when they resend an envelope saved on disk (sentry-javascript
+  rewrites it in the offline transport, sentry-cocoa and sentry-java set it before the request; the
+  envelope spec asks not to save it on disk), so a late envelope has a
+  correct `sent_at` and old timestamps, and goes through the old-row rules, not the correction.
+  With a lower threshold (60 seconds, the first version) a mobile crash kept queued for an hour
+  would have been taken for a wrong clock and moved to its arrival.
+- The correction is rounded to the second, so the retry of an envelope, resent with a new `sent_at`,
+  gets the same timestamps unless the network delay crosses a second, and deduplication holds.
+- Beyond **30 days** the correction is not applied: `sent_at` comes from the SDK, and is hostile data. Without
+  `sent_at` (or not readable as RFC 3339) no correction.
+- An event's payload keeps the SDK's timestamp; `ts` and the regression use the corrected one.
+- An envelope resent as is more than 55 minutes later (same `sent_at`, against the spec) is
+  indistinguishable from a clock running behind: its rows are shifted by the delay.
 
-**Timestamp degli eventi.** `ts` è il timestamp dell'evento dopo la correzione. Se manca, è più vecchio di
-**24 ore** rispetto alla ricezione o più di 1 minuto nel futuro, si usa l'orario di ricezione; l'originale
-resta nel `payload`, e il dettaglio dell'evento mostra "occurred at" e "received at" quando differiscono
-di più di un minuto. `received_at` si salva sempre.
-- Le 24 ore sono un vincolo, non una scelta di prodotto: i chunk sono giornalieri e si comprimono quando
-  sono interamente più vecchi di un giorno, quindi una riga entro 24 ore cade sempre in un chunk non
-  compresso (vedi [Sicurezza → Ingestion](#ingestion-1)). `store.LateAfter` lo dice nel codice, e
-  `TestIntegrationLateAfterFitsCompression` fallisce se intervallo dei chunk o `compress_after` di una
-  hypertable cambiano senza rivedere la soglia.
-- Se la retention degli eventi fosse più corta di 24 ore varrebbe quella; i suoi limiti la tengono a 7
-  giorni o più.
-- Un evento spostato alla ricezione ha un `ts` nuovo a ogni retry, e l'indice unico non lo riconosce più:
-  prima dell'insert si cercano le sue copie tra gli eventi delle ultime 24 ore (limite costante, così i
-  chunk compressi restano fuori). Un retry arrivato più di 24 ore dopo la prima copia si salva di nuovo
-  (vedi [Limiti noti](#limiti-noti)).
-- Solo gli eventi si spostano alla ricezione: sono pochi e diventano issue, che non devono perdersi.
+**Event timestamps.** `ts` is the event's timestamp after the correction. If it is missing, older than
+**24 hours** relative to receipt or more than 1 minute in the future, the receipt time is used; the original
+stays in the `payload`, and the event detail shows "occurred at" and "received at" when they differ
+by more than a minute. `received_at` is always saved.
+- The 24 hours are a constraint, not a product choice: chunks are daily and are compressed when
+  they are entirely older than a day, so a row within 24 hours always falls into an uncompressed
+  chunk (see [Security → Ingestion](#ingestion-1)). `store.LateAfter` states it in the code, and
+  `TestIntegrationLateAfterFitsCompression` fails if the chunk interval or `compress_after` of a
+  hypertable changes without revisiting the threshold.
+- If the event retention were shorter than 24 hours, that would apply; its limits keep it at 7
+  days or more.
+- An event moved to receipt time has a new `ts` on every retry, and the unique index no longer recognizes it:
+  before the insert its copies are looked up among the events of the last 24 hours (constant bound, so
+  compressed chunks stay out). A retry arriving more than 24 hours after the first copy is saved again
+  (see [Known limitations](#known-limitations)).
+- Only events are moved to receipt time: they are few and become issues, which must not be lost.
 
-**Aggiornamenti delle sessioni.** Seguono la regola degli eventi: uno più vecchio di 24 ore si salva
-all'arrivo invece di scartarsi, perché un crash nativo arriva al riavvio dell'app, anche giorni dopo, e
-perderlo alzerebbe il crash-free.
+**Session updates.** They follow the event rule: one older than 24 hours is saved
+at arrival instead of being dropped, because a native crash arrives when the app restarts, even days later, and
+losing it would raise the crash-free rate.
 
-**Timestamp vecchi nelle altre tabelle.** Le righe di `transactions`, `spans`, `query_repeats`, `logs` e
-`check_ins` più vecchie di 24 ore (dopo la correzione) si **scartano** e si contano in `client_outcomes`
-con reason `too_old` e la loro categoria (`transaction`, `span`, `log_item`, `monitor`): spostarle alla
-ricezione falserebbe durate, aggregati e run degli scheduler, e il loro retry non si riconoscerebbe.
-- **Trace:** una trace con l'inizio mancante o più di 1 minuto nel futuro si sposta tutta della stessa
-  correzione, così mantiene la sua forma; se il suo inizio (il primo tra segmenti e span dell'item) è più
-  vecchio di 24 ore, l'item si scarta intero, con i suoi span e le sue ripetizioni. Poi ogni span e ogni
-  segmento si controlla da solo: uno fuori dalla finestra (più vecchio delle righe accettate o più di
-  un minuto nel futuro) si scarta e si conta, perché l'SDK sceglie l'ora di ognuno.
-- **Log:** log per log. Un log senza timestamp o nel futuro prende la ricezione.
-- **Check-in:** l'item non ha un timestamp: `ts` è il `sent_at` dell'envelope dopo la correzione, se passa
-  le stesse regole, altrimenti la ricezione. Un check-in arrivato con più di un giorno di ritardo non
-  cambierebbe comunque lo stato del monitor.
-- Le righe scartate non consumano il rate limit, e un envelope di soli item vecchi risponde `200`: un
-  retry non li renderebbe più giovani.
-- I `client_report` vanno sempre nel bucket del minuto di ricezione, qualunque timestamp portino.
-  Categorie e motivi si tengono se sono nella lista del protocollo, altrimenti diventano `other` (anche
-  un tipo di item sconosciuto): testo libero come chiave darebbe a una chiave DSN migliaia di righe per
-  richiesta. Le quantità si saturano a 2⁵⁰.
+**Old timestamps in the other tables.** Rows of `transactions`, `spans`, `query_repeats`, `logs` and
+`check_ins` older than 24 hours (after the correction) are **dropped** and counted in `client_outcomes`
+with reason `too_old` and their category (`transaction`, `span`, `log_item`, `monitor`): moving them to
+receipt time would skew durations, aggregates and scheduler runs, and their retry would not be recognized.
+- **Traces:** a trace with a missing start or more than 1 minute in the future is shifted entirely by the same
+  correction, so it keeps its shape; if its start (the earliest among the item's segments and spans) is
+  older than 24 hours, the whole item is dropped, with its spans and its repeats. Then each span and each
+  segment is checked on its own: one outside the window (older than the accepted rows or more than
+  a minute in the future) is dropped and counted, because the SDK chooses the time of each.
+- **Logs:** log by log. A log without a timestamp or in the future takes the receipt time.
+- **Check-ins:** the item has no timestamp: `ts` is the envelope's `sent_at` after the correction, if it passes
+  the same rules, otherwise the receipt time. A check-in arriving more than a day late would not
+  change the monitor's state anyway.
+- Dropped rows do not consume the rate limit, and an envelope of only old items answers `200`: a
+  retry would not make them younger.
+- `client_report`s always go into the bucket of the receipt minute, whatever timestamp they carry.
+  Categories and reasons are kept if they are in the protocol's list, otherwise they become `other` (so does
+  an unknown item type): free text as a key would give a DSN key thousands of rows per
+  request. Quantities saturate at 2⁵⁰.
 
-### Rate limit
+### Rate limits
 
-Un server Laravel manda un envelope per richiesta e da un solo IP: un limite unico per chiave o per IP lo
-fermerebbe. I limiti sono quindi per progetto e per categoria, in token bucket separati:
+A Laravel server sends one envelope per request and from a single IP: a single limit per key or per IP would
+stop it. The limits are therefore per project and per category, in separate token buckets:
 
-| Categoria | Limite (colonna di `projects`, default) | Un gettone per |
+| Category | Limit (`projects` column, default) | One token per |
 |---|---|---|
-| `error` | `errors_per_minute`, 1.000 | item `event` |
-| `transaction` | `transactions_per_minute`, 60.000 | item `transaction`, segmento di un item `span` v2 (un item `span` senza segmento ne costa uno) |
-| `log_item` | `logs_per_minute`, 120.000 | log (un item da 100 log ne prende 100, e senza abbastanza gettoni si scarta tutto) |
-| `session` | il valore di `transactions_per_minute`, in un bucket suo | aggiornamento o gruppo di sessioni |
+| `error` | `errors_per_minute`, 1,000 | `event` item |
+| `transaction` | `transactions_per_minute`, 60,000 | `transaction` item, segment of a v2 `span` item (a `span` item without a segment costs one) |
+| `log_item` | `logs_per_minute`, 120,000 | log (an item of 100 logs takes 100, and without enough tokens it is all dropped) |
+| `session` | the value of `transactions_per_minute`, in a bucket of its own | update or group of sessions |
 
-- Le sessioni sono tante quanti gli avvii delle app: il limite degli errori taglierebbe un'app con
-  traffico.
-- Client report e check-in non hanno un limite proprio, ma restano soggetti ai limiti di dimensione e
-  alla quota del buffer di ogni progetto.
-- Si decide item per item, dopo il parsing e prima del buffer: gli item oltre il limite si scartano e gli
-  altri si accettano. `429` solo se tutti gli item dell'envelope sono stati limitati; altrimenti `200`, e
-  `X-Sentry-Rate-Limits` riporta le sole categorie limitate (scope `project`). Gli scarti si contano in
-  `client_outcomes` con reason `rate_limited`.
-- Il limite per IP (`RONDA_IP_PER_MINUTE`) vale solo per le richieste con header `Origin`, cioè dei
-  browser.
-- I bucket in memoria hanno un tetto (`RONDA_RATE_LIMIT_KEYS`): quando è pieno si tolgono quelli già
-  ricaricati e poi quello più vicino a ricaricarsi, il meno informativo. Un'ondata di chiavi nuove toglie
-  quindi le proprie, mai una chiave senza gettoni: azzerarli tutti, come faceva la prima versione,
-  bastava ad aggirare i limiti.
+- Sessions are as many as the app launches: the error limit would cut off an app with
+  traffic.
+- Client reports and check-ins have no limit of their own, but remain subject to the size limits and
+  to each project's buffer share.
+- It is decided item by item, after parsing and before the buffer: items over the limit are dropped and the
+  others are accepted. `429` only if all the items of the envelope were limited; otherwise `200`, and
+  `X-Sentry-Rate-Limits` reports only the limited categories (scope `project`). Drops are counted in
+  `client_outcomes` with reason `rate_limited`.
+- The per-IP limit (`RONDA_IP_PER_MINUTE`) applies only to requests with an `Origin` header, that is from
+  browsers.
+- The in-memory buckets have a cap (`RONDA_RATE_LIMIT_KEYS`): when it is full, the already
+  refilled ones are removed and then the one closest to refilling, the least informative. A wave of new keys
+  therefore removes its own, never a key without tokens: resetting them all, as the first version did,
+  was enough to get around the limits.
 
 ### Fingerprint
 
-Il fingerprint di un evento è lo sha256 delle sue parti separate da `\x00`, troncato a 32 caratteri
-hex. Le parti si salvano in `issues.fingerprint_parts`, per capire perché eventi diversi sono stati
-uniti. Le regole, in ordine:
+An event's fingerprint is the sha256 of its parts separated by `\x00`, truncated to 32 hex
+characters. The parts are saved in `issues.fingerprint_parts`, to understand why different events were
+grouped. The rules, in order:
 
-1. **Fingerprint dell'SDK:** si usa così com'è; `{{ default }}` (anche `{{default}}`) si espande nelle
-   parti di default calcolate con le regole seguenti.
-2. **Eccezione:** tipo dell'eccezione principale (l'ultima di `exception.values`) più fino a 5 frame
-   `in_app` più interni (tutti i frame se nessuno è `in_app`). Per ogni frame: `module` se c'è,
-   altrimenti il file relativo (`filename` senza origine URL, query e hash del bundle), più la funzione
-   normalizzata. Mai numeri di riga. Le `{closure:...}` annidate di PHP 8.4 diventano `{closure}`,
-   `class@anonymous...` diventa `class@anonymous`.
-3. **Stack minificato** (JavaScript con file di bundle con hash, come `index-Dxyt304R.js`, senza nomi di
-   funzione significativi): tipo + messaggio normalizzato, perché i frame non sono stabili tra un build e
-   l'altro.
-4. **Messaggio senza eccezione:** il template di `logentry` se c'è, altrimenti il messaggio normalizzato.
+1. **SDK fingerprint:** used as is; `{{ default }}` (also `{{default}}`) expands into the
+   default parts computed with the following rules.
+2. **Exception:** type of the main exception (the last of `exception.values`) plus up to the 5 innermost
+   `in_app` frames (all frames if none is `in_app`). For each frame: `module` if present,
+   otherwise the relative file (`filename` without URL origin, query and bundle hash), plus the normalized
+   function. Never line numbers. PHP 8.4's nested `{closure:...}` become `{closure}`,
+   `class@anonymous...` becomes `class@anonymous`.
+3. **Minified stack** (JavaScript with hashed bundle files, like `index-Dxyt304R.js`, without meaningful
+   function names): type + normalized message, because frames are not stable from one build to
+   the next.
+4. **Message without exception:** the `logentry` template if present, otherwise the normalized message.
 
-Normalizzazione dei messaggi: UUID, esadecimali di 8 o più caratteri, numeri, email e query string
-diventano segnaposto.
+Message normalization: UUIDs, hexadecimals of 8 or more characters, numbers, emails and query strings
+become placeholders.
 
-**Title e culprit.** Il titolo è `Tipo: valore` (prima riga, al massimo 200 caratteri) oppure il
-messaggio; il culprit è il frame `in_app` più interno (`file in funzione`). Un raggruppamento sbagliato si
-corregge unendo le issue (vedi [Unione delle issue](#unione-delle-issue)).
+**Title and culprit.** The title is `Type: value` (first line, at most 200 characters) or the
+message; the culprit is the innermost `in_app` frame (`file in function`). A wrong grouping is
+fixed by merging issues (see [Merging issues](#merging-issues)).
 
-### Trace e performance
+### Traces and performance
 
-- **`sample_rate`:** dalla DSC nell'header dell'envelope (`trace.sample_rate`, una stringa); in mancanza
-  dal contesto della trace (`contexts.trace.data` o gli attributi del segmento); in mancanza di entrambi
-  vale 1. Un valore fuori da (0, 1] diventa 1. I conteggi pesati sommano `1/sample_rate`, così si
-  estrapolano anche con campionamento attivo.
-- **Nessuna descrizione grezza negli span:** la descrizione normalizzata va in `span_groups` una volta
-  per gruppo, e lo span tiene solo `group_hash` = FNV-1a 64 di `op + "\x00" + descrizione normalizzata`,
-  più `"\x00" + connessione` per una query che ne ha una, salvato come `bigint` (mai 0). La connessione è
-  il database che l'SDK nomina (`db.name`, `db.namespace` negli span v2; al massimo 100 byte): la stessa
-  SQL su due database sono due gruppi, e `span_groups.connection` la tiene (vuota per gli altri span, per
-  le query senza e per il gruppo 0 oltre il tetto). Il payload della transaction si salva ripulito e senza gli span, che
-  sarebbero la parte grande e duplicata.
-- **Normalizzazione** in `pkg/telemetry/normalize`, con test a tabella su SQL reale di MySQL, Postgres e
-  SQLite e fuzzing:
-  - SQL: letterali, numeri, stringhe e placeholder (`?`, `$n`, `:nome`) → `?`; liste `IN` e `VALUES`
-    multipli compattati; commenti tolti; spazi uniformi; identificatori quotati (`` `a` ``, `"a"`, `[a]`)
-    preservati; `LIMIT`/`OFFSET` numerici → `?`;
-  - URL di `http.client`: segmenti numerici, UUID ed esadecimali lunghi (12 caratteri o più, con almeno
-    una cifra) → `{id}`, date `AAAA-MM-GG` → `{date}`, query string e frammento tolti; un'estensione
-    resta (`42.json` → `{id}.json`). Negli span v2 la descrizione si ricostruisce da
-    `http.request.method` e `url.full`, perché il nome è solo `GET <host>`;
-  - in URL e chiavi di cache: un'email (anche con `@` scritto `%40`) → `{email}`; un segmento di almeno 20
-    caratteri tra lettere, cifre, `-`, `_`, `+`, `=`, con lettere e cifre mescolate (token, hash in
-    base64) → `{token}`; le credenziali prima dell'host si tolgono;
-  - chiavi di cache: gli stessi segmenti variabili, separati da `:`, `/` o `|`;
-  - nomi di transaction con `source = url`: come gli URL.
-- **Metodo nella chiave:** il nome di una transaction di sentry-laravel è solo il path della route
-  (`/users/{id}`), quindi una route è metodo + nome; per i segmenti `http.server` anche il
-  `segment_name` degli span e di `query_repeats` è `METODO nome`. GET e POST dello stesso path non si
-  sommano.
-- **Limiti:** al massimo 1.000 span per transaction; oltre si tengono i più lenti e
-  `transactions.spans_dropped` conta gli scartati.
-- **Tetto su `span_groups`:** al massimo `RONDA_MAX_SPAN_GROUPS` gruppi per progetto (default 20.000),
-  perché una chiave DSN in mani sbagliate non faccia crescere la tabella senza fine. Ingest legge il
-  numero di gruppi di ogni progetto a ogni ricarica delle chiavi. Per un progetto al tetto, gli span il
-  cui gruppo non esiste ancora passano al gruppo riservato `group_hash = 0`, "(group limit reached)", e
-  si contano in `client_outcomes` (`span`, `span_group_limit`); le loro ripetizioni si scartano. Il tetto
-  è morbido: tra due ricariche un progetto può superarlo dei gruppi nuovi di 30 secondi. Il worker pota
-  una volta alla settimana i gruppi che nessun aggregato e nessuno span usano più (vedi
+- **`sample_rate`:** from the DSC in the envelope header (`trace.sample_rate`, a string); failing that,
+  from the trace context (`contexts.trace.data` or the segment's attributes); failing both it
+  is 1. A value outside (0, 1] becomes 1. Weighted counts add up `1/sample_rate`, so they are
+  extrapolated even with sampling active.
+- **No raw description in spans:** the normalized description goes into `span_groups` once
+  per group, and the span keeps only `group_hash` = FNV-1a 64 of `op + "\x00" + normalized description`,
+  plus `"\x00" + connection` for a query that has one, saved as `bigint` (never 0). The connection is
+  the database the SDK names (`db.name`, `db.namespace` in v2 spans; at most 100 bytes): the same
+  SQL on two databases is two groups, and `span_groups.connection` holds it (empty for the other spans, for
+  queries without one and for group 0 beyond the cap). The transaction payload is saved scrubbed and without the spans, which
+  would be the large, duplicated part.
+- **Normalization** in `pkg/telemetry/normalize`, with table tests on real SQL from MySQL, Postgres and
+  SQLite, and fuzzing:
+  - SQL: literals, numbers, strings and placeholders (`?`, `$n`, `:name`) → `?`; multiple `IN` lists and `VALUES`
+    compacted; comments removed; uniform whitespace; quoted identifiers (`` `a` ``, `"a"`, `[a]`)
+    preserved; numeric `LIMIT`/`OFFSET` → `?`;
+  - `http.client` URLs: numeric segments, UUIDs and long hexadecimals (12 characters or more, with at least
+    one digit) → `{id}`, `YYYY-MM-DD` dates → `{date}`, query string and fragment removed; an extension
+    stays (`42.json` → `{id}.json`). In v2 spans the description is rebuilt from
+    `http.request.method` and `url.full`, because the name is only `GET <host>`;
+  - in URLs and cache keys: an email (even with `@` written as `%40`) → `{email}`; a segment of at least 20
+    characters among letters, digits, `-`, `_`, `+`, `=`, with letters and digits mixed (tokens, base64
+    hashes) → `{token}`; credentials before the host are removed;
+  - cache keys: the same variable segments, separated by `:`, `/` or `|`;
+  - transaction names with `source = url`: like URLs.
+- **Method in the key:** the name of a sentry-laravel transaction is only the route path
+  (`/users/{id}`), so a route is method + name; for `http.server` segments the
+  `segment_name` of spans and of `query_repeats` is also `METHOD name`. GET and POST on the same path are not
+  added together.
+- **Limits:** at most 1,000 spans per transaction; beyond that the slowest are kept and
+  `transactions.spans_dropped` counts the dropped ones.
+- **Cap on `span_groups`:** at most `RONDA_MAX_SPAN_GROUPS` groups per project (default 20,000),
+  so that a DSN key in the wrong hands cannot grow the table without end. Ingest reads the
+  number of groups of each project at every key reload. For a project at the cap, spans whose
+  group does not exist yet go to the reserved group `group_hash = 0`, "(group limit reached)", and
+  are counted in `client_outcomes` (`span`, `span_group_limit`); their repeats are dropped. The cap
+  is soft: between two reloads a project can exceed it by 30 seconds' worth of new groups. The worker prunes,
+  once a week, the groups that no aggregate and no span use any more (see
   [Worker](#worker)).
-- **N+1, solo per le transaction statiche, nell'ingestion.** Per ogni item `transaction` ingest conta le
-  ripetizioni di ogni `group_hash` tra gli span `db.*` tenuti (dopo il tetto dei 1.000 span) e scrive in
-  `query_repeats` quelle da 2 in su, nello stesso batch: `ts` è l'inizio della transaction,
-  `total_duration_ms` la somma delle durate, `sample_rate` quello della transaction. La soglia si applica
-  in lettura (`projects.n_plus_one_threshold`, da 2 a 100, default 5), così cambiarla vale anche per il
-  passato.
-- **`events.trace_id`** collega gli errori alle trace; **`events.transaction`** (il nome della
-  transaction dell'evento, troncato a 200) elenca le issue di una route.
+- **N+1, only for static transactions, in ingestion.** For each `transaction` item ingest counts the
+  repetitions of each `group_hash` among the `db.*` spans kept (after the 1,000-span cap) and writes into
+  `query_repeats` those from 2 up, in the same batch: `ts` is the start of the transaction,
+  `total_duration_ms` the sum of the durations, `sample_rate` the transaction's. The threshold is applied
+  at read time (`projects.n_plus_one_threshold`, from 2 to 100, default 5), so changing it also applies to the
+  past.
+- **`events.trace_id`** links errors to traces; **`events.transaction`** (the name of the
+  event's transaction, truncated to 200) lists the issues of a route.
 
-### Job, monitor e log
+### Jobs, monitors and logs
 
-- **Job: le transaction `queue.process`.** sentry-laravel apre una transaction per ogni *tentativo* di un
-  job, con questi attributi in `contexts.trace.data` (nomi letti dalle fixture e dal sorgente di
-  sentry-laravel 4.31): `messaging.message.id` (l'uuid del payload, uguale in tutti i tentativi),
-  `messaging.message.retry.count` (`attempts() - 1`), `messaging.destination.name` (la coda) e
-  `messaging.message.receive.latency` (secondi tra la pubblicazione e l'inizio del tentativo). Diventano
-  colonne di `transactions`: `message_id` (al massimo 100 caratteri), `retry_count`, `queue`,
-  `queue_latency_ms`, con indice `(project_id, message_id)`.
-  - **Esito dei tentativi:** `JobProcessed` chiude la transaction con `ok`, `JobExceptionOccurred` con
-    `internal_error`. Un job che fa `release()` non lancia eccezioni, quindi il suo tentativo è `ok`: si
-    riconosce solo perché arriva un tentativo successivo con lo stesso `message_id`. Il timeout del
-    worker uccide il processo e la transaction di quel tentativo non parte mai.
-  - **Job fallito** = l'ultimo tentativo noto (il `retry_count` più alto, poi il `ts` più recente) ha uno
-    status diverso da `ok`. Si calcola dalle righe grezze, non dagli aggregati: un tentativo successivo
-    può sempre cambiare l'esito.
-- **Monitor dello scheduler.**
-  - `monitors` (tabella normale): `project_id`, `environment` (`''` se assente), `slug` (al massimo 128
-    caratteri, come sentry-php), configurazione dello schedule (`schedule_type` `crontab` o `interval`,
+- **Jobs: the `queue.process` transactions.** sentry-laravel opens a transaction for each *attempt* of a
+  job, with these attributes in `contexts.trace.data` (names read from the fixtures and from the source of
+  sentry-laravel 4.31): `messaging.message.id` (the payload's uuid, the same across all attempts),
+  `messaging.message.retry.count` (`attempts() - 1`), `messaging.destination.name` (the queue) and
+  `messaging.message.receive.latency` (seconds between publishing and the start of the attempt). They become
+  columns of `transactions`: `message_id` (at most 100 characters), `retry_count`, `queue`,
+  `queue_latency_ms`, with index `(project_id, message_id)`.
+  - **Outcome of attempts:** `JobProcessed` closes the transaction with `ok`, `JobExceptionOccurred` with
+    `internal_error`. A job that does `release()` throws no exceptions, so its attempt is `ok`: it
+    can only be recognized because a later attempt arrives with the same `message_id`. The worker
+    timeout kills the process and the transaction of that attempt never starts.
+  - **Failed job** = the last known attempt (the highest `retry_count`, then the most recent `ts`) has a
+    status other than `ok`. It is computed from the raw rows, not from the aggregates: a later attempt
+    can always change the outcome.
+- **Scheduler monitors.**
+  - `monitors` (regular table): `project_id`, `environment` (`''` if missing), `slug` (at most 128
+    characters, like sentry-php), schedule configuration (`schedule_type` `crontab` or `interval`,
     `schedule_value`, `schedule_unit`, `timezone`, `checkin_margin`, `max_runtime`), `state`,
-    `last_checkin_at`, `last_status`, `next_expected_at`, `evaluated_at`, `muted`; unico
+    `last_checkin_at`, `last_status`, `next_expected_at`, `evaluated_at`, `muted`; unique on
     `(project_id, environment, slug)`.
-  - **Chi scrive cosa.** Ingest crea il monitor al primo check-in e, quando il check-in porta un
-    `monitor_config` valido, ne aggiorna la configurazione; aggiorna `last_checkin_at` e `last_status`, e
-    solo dalle righe inserite davvero e se il check-in è il più recente che conosce (`ts >=
-    last_checkin_at`): un check-in vecchio arrivato in ritardo non riporta indietro né stato né
-    configurazione. Lo **stato** lo scrive solo il worker (vedi [Worker](#worker)): `state`,
-    `next_expected_at`, `evaluated_at` e `muted` non sono scrivibili da `ronda_ingest` (`GRANT` per
-    colonna).
-  - **Configurazione** (`monitor_config` dell'SDK, col check-in `in_progress`): `crontab` (5 campi o un
-    descrittore `@daily`…, al massimo 100 caratteri) o `interval` (da 1 a 10.000 con un'unità), `timezone`
-    che `time.LoadLocation` conosce (default `UTC`), `checkin_margin` da 1 a 1.440 minuti (default 1),
-    `max_runtime` da 1 a 10.080 minuti (default 30): i default sono quelli di Sentry. Una configurazione
-    non valida non fa scartare il check-in; il monitor tiene quella che aveva.
-  - **Deduplica:** `check_ins` è unico su `(project_id, check_in_id, status, ts)`: uno stesso
-    `check_in_id` ha una riga per stato (`in_progress`, poi `ok` o `error`), e un envelope rimandato
-    ripete stato e `sent_at` e non aggiunge nulla.
-  - **Durata:** sentry-laravel 4.31 manda `duration: null` anche nel check-in finale; `duration_ms` è
-    quella dell'SDK quando c'è, altrimenti la vista la ricava dalla riga `in_progress` con lo stesso
+  - **Who writes what.** Ingest creates the monitor at the first check-in and, when the check-in carries a
+    valid `monitor_config`, updates its configuration; it updates `last_checkin_at` and `last_status`, and
+    only from the rows actually inserted and if the check-in is the most recent it knows (`ts >=
+    last_checkin_at`): an old check-in arriving late rolls back neither state nor
+    configuration. The **state** is written only by the worker (see [Worker](#worker)): `state`,
+    `next_expected_at`, `evaluated_at` and `muted` are not writable by `ronda_ingest` (per-column
+    `GRANT`).
+  - **Configuration** (the SDK's `monitor_config`, with the `in_progress` check-in): `crontab` (5 fields or a
+    descriptor `@daily`…, at most 100 characters) or `interval` (from 1 to 10,000 with a unit), a `timezone`
+    that `time.LoadLocation` knows (default `UTC`), `checkin_margin` from 1 to 1,440 minutes (default 1),
+    `max_runtime` from 1 to 10,080 minutes (default 30): the defaults are Sentry's. An invalid
+    configuration does not cause the check-in to be dropped; the monitor keeps the one it had.
+  - **Deduplication:** `check_ins` is unique on `(project_id, check_in_id, status, ts)`: the same
+    `check_in_id` has one row per status (`in_progress`, then `ok` or `error`), and a resent envelope
+    repeats status and `sent_at` and adds nothing.
+  - **Duration:** sentry-laravel 4.31 sends `duration: null` even in the final check-in; `duration_ms` is
+    the SDK's when present, otherwise the view derives it from the `in_progress` row with the same
     `check_in_id`.
-  - **Tetto:** al massimo 1.000 monitor per progetto (lo slug viene dall'SDK). Oltre, i check-in di slug
-    nuovi si scartano e si contano (`monitor`, `monitor_limit`).
-  - **Fuso orario:** i crontab si valutano nel `timezone` del monitor; i binari importano `time/tzdata`,
-    perché l'immagine distroless non ha `/usr/share/zoneinfo`.
-- **Log strutturati.**
-  - Item `log` (`application/vnd.sentry.items.log+json`): un contenitore con `items`, ognuno con
-    `timestamp` (secondi, float), `level`, `body`, `trace_id` e `attributes` tipizzati.
-  - **Colonne dagli attributi:** `sentry.environment` → `environment`, `sentry.release` → `release`,
-    `sentry.message.template` → `template`, `sentry.trace.parent_span_id` → `span_id`; gli altri
-    `sentry.*` restano negli attributi.
-  - **Livelli:** `trace`, `debug`, `info`, `warn`, `error`, `fatal`; uno sconosciuto diventa `info`.
-  - **Limiti:** 1.000 log per item, 8 KB di body, 100 attributi per log (i primi in ordine di chiave),
-    chiavi fino a 200 byte, valori di testo fino a 2 KB, numeri fino a 32 cifre. Scrubbing delle chiavi
-    come per gli eventi; il body non si tocca, come il messaggio di un evento.
-  - **`id` e deduplica:** i log non hanno un id dall'SDK. L'`id` è un `uuidv7`: i 48 bit di tempo sono i
-    millisecondi del timestamp, i bit casuali vengono dallo sha256 del contenuto (timestamp al
-    nanosecondo, livello, body, trace, span e attributi). Un envelope rimandato produce gli stessi id e
-    `(project_id, id, ts)` lo scarta; due log identici nello stesso istante diventano uno solo.
-  - sentry-laravel manda i log del canale `sentry_logs` senza template, con i placeholder già sostituiti
-    e il contesto appiattito negli attributi; il template c'è solo con `\Sentry\logger()->info('… %s',
-    [$valore])`. `@sentry/vue` 11 lo manda con `Sentry.logger.fmt`.
+  - **Cap:** at most 1,000 monitors per project (the slug comes from the SDK). Beyond that, check-ins for new
+    slugs are dropped and counted (`monitor`, `monitor_limit`).
+  - **Time zone:** crontabs are evaluated in the monitor's `timezone`; the binaries import `time/tzdata`,
+    because the distroless image has no `/usr/share/zoneinfo`.
+- **Structured logs.**
+  - `log` item (`application/vnd.sentry.items.log+json`): a container with `items`, each with
+    `timestamp` (seconds, float), `level`, `body`, `trace_id` and typed `attributes`.
+  - **Columns from attributes:** `sentry.environment` → `environment`, `sentry.release` → `release`,
+    `sentry.message.template` → `template`, `sentry.trace.parent_span_id` → `span_id`; the other
+    `sentry.*` stay in the attributes.
+  - **Levels:** `trace`, `debug`, `info`, `warn`, `error`, `fatal`; an unknown one becomes `info`.
+  - **Limits:** 1,000 logs per item, 8 KB of body, 100 attributes per log (the first ones in key order),
+    keys up to 200 bytes, text values up to 2 KB, numbers up to 32 digits. Key scrubbing
+    as for events; the body is not touched, like an event's message.
+  - **`id` and deduplication:** logs have no id from the SDK. The `id` is a `uuidv7`: the 48 time bits are the
+    milliseconds of the timestamp, the random bits come from the sha256 of the content (timestamp to the
+    nanosecond, level, body, trace, span and attributes). A resent envelope produces the same ids and
+    `(project_id, id, ts)` drops it; two identical logs at the same instant become one.
+  - sentry-laravel sends the logs of the `sentry_logs` channel without a template, with the placeholders already substituted
+    and the context flattened into the attributes; the template is present only with `\Sentry\logger()->info('… %s',
+    [$value])`. `@sentry/vue` 11 sends it with `Sentry.logger.fmt`.
 
 ### Release health
 
-- **Item.** `session` (un aggiornamento di una sessione) e `sessions` (gruppi che l'SDK ha già contato)
-  vanno in `session_updates`: un aggiornamento è una riga con `sid`, stato, `errors`, `init`; un gruppo di
-  un item `sessions` (al massimo 100 per item) è una riga con i suoi conteggi. Il `did` (utente o
-  dispositivo) si salva solo come sha256 di `project_id` e `did`, mai in chiaro. La chiave unica è un
-  hash dell'item e della posizione del gruppo, così un item rimandato si scarta.
-- **Regole del protocollo** (specifica delle sessioni, develop.sentry.dev/sdk/telemetry/sessions, v1.7):
-  ogni aggiornamento porta lo stato **intero** della sessione e l'ultimo vale; il primo ha `init: true`;
-  gli stati sono `ok`, `exited`, `crashed`, `abnormal`, `unhandled`, e i quattro diversi da `ok` sono
-  terminali; `errors` è un contatore che sale, e un crash lo incrementa; "errored" non è uno stato: "una
-  sessione `ok` con `errors > 0` è considerata errored", e crashed e abnormal "sono anche errored, ma si
-  sottraggono dal conteggio finale"; in un item `sessions` `exited` sono le uscite senza errori ed
-  `errored` le uscite con errori.
-- **Come si contano** (decisione di Ronda, dove la specifica non dice):
-  - **avviata:** l'aggiornamento con `init: true`, uno per sessione; per un gruppo, la somma di tutti i
-    suoi conteggi (sono sessioni già chiuse);
-  - **terminata normalmente / crash / anomala / unhandled:** l'aggiornamento con quello stato, che è
-    terminale e quindi unico; per un gruppo, `exited` + `errored`, `crashed`, `abnormal`, `unhandled`;
-  - **con errori:** le sessioni distinte (`hyperloglog` su `sid`) con un aggiornamento con `errors > 0` o
-    in uno stato terminale diverso da `exited`, meno crash, anomale e unhandled; per un gruppo, `errored`;
-  - **utenti e utenti con crash:** `hyperloglog` sul `did` hashato degli aggiornamenti `init` e di quelli
-    `crashed`;
-  - un aggiornamento `ok` successivo all'`init` non conta come avvio; una sessione senza `sid`
-    (consentito se nasce già `exited`) si conta così com'è.
-- **Crash-free sessions** = 1 − crash / avviate; **crash-free users** = 1 − utenti con crash / utenti,
-  come le definisce Sentry (docs.sentry.io/product/releases/health: "percentuale di sessioni non
-  terminate da un crash", "percentuale di utenti distinti che non hanno avuto un crash"): anomale e
-  unhandled non sono crash.
-- Bucket: l'ora dell'aggiornamento (`timestamp`, o la ricezione); per un gruppo, il suo `started`. Un item
-  senza release o con uno stato sconosciuto, e i gruppi oltre i 100, si contano come `session_invalid`.
+- **Items.** `session` (an update of one session) and `sessions` (groups the SDK has already counted)
+  go into `session_updates`: an update is a row with `sid`, status, `errors`, `init`; a group of
+  a `sessions` item (at most 100 per item) is a row with its counts. The `did` (user or
+  device) is saved only as the sha256 of `project_id` and `did`, never in clear. The unique key is a
+  hash of the item and of the group's position, so a resent item is dropped.
+- **Protocol rules** (sessions spec, develop.sentry.dev/sdk/telemetry/sessions, v1.7):
+  each update carries the **whole** state of the session and the last one wins; the first has `init: true`;
+  the statuses are `ok`, `exited`, `crashed`, `abnormal`, `unhandled`, and the four other than `ok` are
+  terminal; `errors` is a counter that goes up, and a crash increments it; "errored" is not a status: "an
+  `ok` session with `errors > 0` is considered errored", and crashed and abnormal "are also errored, but are
+  subtracted from the final count"; in a `sessions` item `exited` are the exits without errors and
+  `errored` the exits with errors.
+- **How they are counted** (Ronda's decision, where the spec is silent):
+  - **started:** the update with `init: true`, one per session; for a group, the sum of all its
+    counts (they are already closed sessions);
+  - **ended normally / crash / abnormal / unhandled:** the update with that status, which is
+    terminal and therefore unique; for a group, `exited` + `errored`, `crashed`, `abnormal`, `unhandled`;
+  - **with errors:** the distinct sessions (`hyperloglog` on `sid`) with an update with `errors > 0` or
+    in a terminal status other than `exited`, minus crashes, abnormal and unhandled; for a group, `errored`;
+  - **users and users with crashes:** `hyperloglog` on the hashed `did` of the `init` updates and of the
+    `crashed` ones;
+  - an `ok` update after the `init` does not count as a start; a session without `sid`
+    (allowed if it is born already `exited`) is counted as is.
+- **Crash-free sessions** = 1 − crashes / started; **crash-free users** = 1 − users with crashes / users,
+  as Sentry defines them (docs.sentry.io/product/releases/health: "percentage of sessions not
+  ended by a crash", "percentage of distinct users who did not experience a crash"): abnormal and
+  unhandled are not crashes.
+- Bucket: the time of the update (`timestamp`, or the receipt); for a group, its `started`. An item
+  without a release or with an unknown status, and the groups beyond 100, are counted as `session_invalid`.
 
-## Modello dati e storage
+## Data model and storage
 
-Due mondi nello stesso database: i metadati in tabelle normali gestite dall'ORM di Laravel Go, la
-telemetria in hypertable TimescaleDB scritte da ingest in SQL a mano e lette da `apps/web/telemetry`
-(l'`EventStore` di lettura). È l'unico punto da riscrivere se un giorno servirà un adapter ClickHouse.
+Two worlds in the same database: the metadata in regular tables managed by the Laravel Go ORM, the
+telemetry in TimescaleDB hypertables written by ingest in hand-written SQL and read by `apps/web/telemetry`
+(the read `EventStore`). It is the only place to rewrite if one day a ClickHouse adapter is needed.
 
-### Metadati
+### Metadata
 
-| Tabella | Contenuto |
+| Table | Contents |
 |---|---|
-| `users` | account, `is_admin` (uno solo, indice unico parziale), 2FA, `last_login_at` |
-| `organizations`, `organization_user` | organizzazioni; ruolo e `alerts_muted` per appartenenza |
-| `invitations`, `email_changes` | token salvati come sha256, scadenza, uso singolo |
-| `projects`, `project_keys` | piattaforma, rate limit, origini CORS, soglia N+1, `deletion_requested_at`; chiavi DSN revocabili |
-| `issues` | fingerprint univoco per progetto con le sue parti, stato, first/last seen, conteggio, prima e ultima release, assegnatario e chi l'ha assegnata (`assigned_by`), `resolved_at`, `regressed_at` |
-| `issue_environments` | per issue ed environment: first/last seen e conteggio |
-| `issue_last_events` | l'ultimo evento di ogni issue (stesse colonne di `events`, payload compreso), conservato oltre la retention degli eventi; cancellato con la issue |
-| `issue_aliases` | fingerprint delle issue unite → issue che le ha assorbite, con parti e titolo |
-| `issue_activity`, `monitor_activity` | outbox degli alert, consumate dal worker: issue nuove e regressioni da ingest, assegnazioni e cambi di stato dagli utenti (con `actor_id` e `data`) |
-| `issue_history` | azioni degli utenti: risolta, ignorata, riaperta, assegnata, unita (`data` in `jsonb`, con `api_key` e `note` per le azioni via MCP) |
-| `monitors` | monitor dello scheduler: configurazione dall'SDK, stato dal worker |
-| `span_groups` | (project_id, group_hash) → op, descrizione normalizzata, connessione (le query), first_seen |
-| `alert_channels`, `alert_rules`, `alert_rule_channel`, `alert_deliveries` | canali dell'organizzazione o di un progetto (`project_id`), regole per progetto (quella di un webhook di progetto legata al suo canale), coda e registro delle consegne, verso un canale o un utente (`user_id`) |
-| `notification_settings` | per utente, le mail personali (assegnazione, cambio di stato) attive o no; senza riga, attive |
-| `api_keys`, `api_key_organizations` | chiavi API personali per il server MCP: sha256, permesso, organizzazioni (tutte o un elenco), scadenza, ultimo uso e IP, revoca |
-| `api_key_calls` | registro delle chiamate MCP per chiave (strumento, progetto, esito, durata), 30 giorni |
-| `instance_settings` | una riga: retention dell'istanza, chi l'ha cambiata e quando |
-| `sessions`, `cache`, `jobs`, … | tabelle del framework |
+| `users` | accounts, `is_admin` (only one, partial unique index), 2FA, `last_login_at` |
+| `organizations`, `organization_user` | organizations; role and `alerts_muted` per membership |
+| `invitations`, `email_changes` | tokens saved as sha256, expiry, single use |
+| `projects`, `project_keys` | platform, rate limits, CORS origins, N+1 threshold, `deletion_requested_at`; revocable DSN keys |
+| `issues` | fingerprint unique per project with its parts, status, first/last seen, count, first and last release, assignee and who assigned it (`assigned_by`), `resolved_at`, `regressed_at` |
+| `issue_environments` | per issue and environment: first/last seen and count |
+| `issue_last_events` | the latest event of each issue (same columns as `events`, payload included), kept past the event retention; deleted with the issue |
+| `issue_aliases` | fingerprints of merged issues → issue that absorbed them, with parts and title |
+| `issue_activity`, `monitor_activity` | alert outboxes, consumed by the worker: new issues and regressions from ingest, assignments and status changes from users (with `actor_id` and `data`) |
+| `issue_history` | user actions: resolved, ignored, reopened, assigned, merged (`data` in `jsonb`, with `api_key` and `note` for actions via MCP) |
+| `monitors` | scheduler monitors: configuration from the SDK, state from the worker |
+| `span_groups` | (project_id, group_hash) → op, normalized description, connection (queries), first_seen |
+| `alert_channels`, `alert_rules`, `alert_rule_channel`, `alert_deliveries` | channels of the organization or of a project (`project_id`), rules per project (the one of a project webhook tied to its channel), delivery queue and log, towards a channel or a user (`user_id`) |
+| `notification_settings` | per user, the personal emails (assignment, status change) on or off; without a row, on |
+| `api_keys`, `api_key_organizations` | personal API keys for the MCP server: sha256, permission, organizations (all or a list), expiry, last use and IP, revocation |
+| `api_key_calls` | log of MCP calls per key (tool, project, outcome, duration), 30 days |
+| `instance_settings` | one row: instance retention, who changed it and when |
+| `sessions`, `cache`, `jobs`, … | framework tables |
 
-`issues`, `issue_environments`, `issue_activity`, `monitors` (configurazione e ultimo check-in) e
-`span_groups` sono tabelle normali ma le scrive ingest, con permessi per colonna; `web` cambia stato,
-`resolved_at`, assegnatario delle issue, `muted` dei monitor e unisce le issue. `issue_history` non va
-confusa con `issue_activity`: la prima è la cronologia delle azioni degli utenti, la seconda l'outbox, in
-cui `web` scrive solo le attività degli utenti (assegnazioni e cambi di stato).
+`issues`, `issue_environments`, `issue_activity`, `monitors` (configuration and last check-in) and
+`span_groups` are regular tables but ingest writes them, with per-column permissions; `web` changes the status,
+`resolved_at` and assignee of issues, the `muted` of monitors, and merges issues. `issue_history` must not be
+confused with `issue_activity`: the former is the history of user actions, the latter the outbox, into
+which `web` writes only user activities (assignments and status changes).
 
-### Telemetria (hypertable, chunk giornalieri)
+### Telemetry (hypertables, daily chunks)
 
-| Tabella        | Colonne principali |
+| Table          | Main columns |
 |----------------|--------------------|
-| `events`       | ts, received_at, project_id, event_id, fingerprint, level, platform, environment, release, title, culprit, trace_id, transaction, utente e tag (`jsonb`), evento ripulito (`jsonb`); unico `(project_id, event_id, ts)` |
-| `client_outcomes` | bucket al minuto, project_id, source (`sdk` o `server`), category, reason, quantity (upsert per chiave) |
-| `transactions` | ts, received_at, project_id, environment, release, trace_id, segment_id, name, source, op, status, http_method, http_status, duration_ms, sample_rate, spans_dropped, user (`jsonb`), payload (`jsonb`, senza gli span), colonne dei job; unico `(project_id, trace_id, segment_id, ts)` |
-| `spans`        | ts, project_id, environment, trace_id, segment_id, span_id, parent_span_id, op, group_hash, segment_name, segment_op, status, duration_ms, sample_rate, http_status, cache_hit; unico `(project_id, segment_id, span_id, ts)` |
-| `query_repeats` | ts, project_id, environment, segment_op, segment_name, trace_id, segment_id, group_hash, repeats, total_duration_ms, sample_rate; unico `(project_id, segment_id, group_hash, ts)` |
-| `check_ins`    | ts, project_id, environment, monitor_id, check_in_id, status, duration_ms, trace_id; unico `(project_id, check_in_id, status, ts)` |
-| `logs`         | id, ts, project_id, environment, release, level, body, template, trace_id, span_id, attributes (`jsonb`); unico `(project_id, id, ts)` |
-| `session_updates` | ts, project_id, key, environment, release, sid, did_hash, aggregate, started, exited, crashed, abnormal, unhandled, errored_count, errored; unico `(project_id, key, ts)` |
+| `events`       | ts, received_at, project_id, event_id, fingerprint, level, platform, environment, release, title, culprit, trace_id, transaction, user and tags (`jsonb`), scrubbed event (`jsonb`); unique `(project_id, event_id, ts)` |
+| `client_outcomes` | per-minute bucket, project_id, source (`sdk` or `server`), category, reason, quantity (upsert by key) |
+| `transactions` | ts, received_at, project_id, environment, release, trace_id, segment_id, name, source, op, status, http_method, http_status, duration_ms, sample_rate, spans_dropped, user (`jsonb`), payload (`jsonb`, without the spans), job columns; unique `(project_id, trace_id, segment_id, ts)` |
+| `spans`        | ts, project_id, environment, trace_id, segment_id, span_id, parent_span_id, op, group_hash, segment_name, segment_op, status, duration_ms, sample_rate, http_status, cache_hit; unique `(project_id, segment_id, span_id, ts)` |
+| `query_repeats` | ts, project_id, environment, segment_op, segment_name, trace_id, segment_id, group_hash, repeats, total_duration_ms, sample_rate; unique `(project_id, segment_id, group_hash, ts)` |
+| `check_ins`    | ts, project_id, environment, monitor_id, check_in_id, status, duration_ms, trace_id; unique `(project_id, check_in_id, status, ts)` |
+| `logs`         | id, ts, project_id, environment, release, level, body, template, trace_id, span_id, attributes (`jsonb`); unique `(project_id, id, ts)` |
+| `session_updates` | ts, project_id, key, environment, release, sid, did_hash, aggregate, started, exited, crashed, abnormal, unhandled, errored_count, errored; unique `(project_id, key, ts)` |
 
-Indici oltre alle chiavi uniche, dove una vista li ha chiesti: eventi per issue, trace e transaction;
-transaction per `message_id` e utente (parziale, sugli utenti con `id`); log per `(project_id, ts desc)` e
-trace; check-in per monitor. Gli indici della trace bastano anche sui chunk compressi, segmentati per
-`project_id` (misurati su 1,4 milioni di transaction e 14 milioni di span in 7 giorni: 1–2 ms con `ts ± 1 h`).
+Indexes beyond the unique keys, where a view asked for them: events by issue, trace and transaction;
+transactions by `message_id` and user (partial, on users with an `id`); logs by `(project_id, ts desc)` and
+trace; check-ins by monitor. The trace indexes are enough even on compressed chunks, segmented by
+`project_id` (measured on 1.4 million transactions and 14 million spans over 7 days: 1–2 ms with `ts ± 1 h`).
 
-**Compressione:** i chunk delle hypertable più vecchi di 1 giorno, segmentati per `project_id`; gli
-aggregati al minuto dopo 2 giorni (oltre la finestra di refresh), gli orari e i giornalieri dopo 7.
+**Compression:** hypertable chunks older than 1 day, segmented by `project_id`; the
+per-minute aggregates after 2 days (beyond the refresh window), the hourly and daily ones after 7.
 
-### Aggregati
+### Aggregates
 
-Le viste della dashboard non leggono mai le tabelle grezze per i grafici, ma aggregati continui nello
-schema `aggregates`:
+The dashboard views never read the raw tables for charts, but continuous aggregates in the
+`aggregates` schema:
 
-| Aggregato | Chiave | Misure |
+| Aggregate | Key | Measures |
 |---|---|---|
-| `transaction_stats_1m`/`_1h`/`_1d` | project_id, environment, op, http_method, name | conteggio pesato e grezzo, errori (con `http_status` solo i 5xx, senza status diverso da `ok`), conteggi pesati per classe di stato HTTP, somma e `uddsketch` delle durate |
-| `span_stats_1m`/`_1h`/`_1d` | project_id, environment, op, group_hash, segment_op, segment_name | le stesse misure, più hit e letture di cache |
-| `issue_counts_1m`/`_1h` | project_id, fingerprint | eventi |
-| `job_stats_1m`/`_1h`/`_1d` | project_id, environment, name, queue (`op = queue.process`) | job (primi tentativi), tentativi pesati e grezzi, tentativi falliti, durata (somma e sketch), attesa in coda dei soli primi tentativi |
-| `log_counts_1m` | project_id, environment, level | log |
-| `session_stats_1m`/`_1h`/`_1d` | project_id, environment, release | avviate, uscite, crash, anomale, unhandled, aggiornamenti terminali, `hyperloglog` delle sessioni con errori, degli utenti e degli utenti con crash |
+| `transaction_stats_1m`/`_1h`/`_1d` | project_id, environment, op, http_method, name | weighted and raw count, errors (with `http_status` only 5xx, without it a status other than `ok`), weighted counts per HTTP status class, sum and `uddsketch` of durations |
+| `span_stats_1m`/`_1h`/`_1d` | project_id, environment, op, group_hash, segment_op, segment_name | the same measures, plus cache hits and reads |
+| `issue_counts_1m`/`_1h` | project_id, fingerprint | events |
+| `job_stats_1m`/`_1h`/`_1d` | project_id, environment, name, queue (`op = queue.process`) | jobs (first attempts), weighted and raw attempts, failed attempts, duration (sum and sketch), queue wait of first attempts only |
+| `log_counts_1m` | project_id, environment, level | logs |
+| `session_stats_1m`/`_1h`/`_1d` | project_id, environment, release | started, exited, crashes, abnormal, unhandled, terminal updates, `hyperloglog` of sessions with errors, of users and of users with crashes |
 
-- I percentili usano `uddsketch` e i distinti `hyperloglog` di `timescaledb_toolkit`: l'immagine del
-  database è `timescale/timescaledb-ha`, che include il toolkit, e le migrazioni falliscono con un
-  messaggio chiaro se l'estensione manca.
-- Gli orari sono aggregati sopra quelli al minuto, i giornalieri sopra gli orari, con `rollup` degli
-  sketch; tutti real-time (`materialized_only = false`).
-- **Refresh:** ogni minuto gli aggregati al minuto, sulle ultime **25 ore**; ogni ora gli orari e i
-  giornalieri, sugli ultimi 3 giorni. Le 25 ore coprono `store.LateAfter`: una riga accettata fino a 24
-  ore dopo il suo bucket entra negli aggregati al primo refresh, che ricalcola solo gli intervalli
-  invalidati; orari e giornalieri la ricevono dal livello sotto. La finestra resta dentro la retention
-  degli span (minimo 1 giorno: vedi [Retention](#retention)), o un refresh svuoterebbe bucket i cui dati
-  grezzi non ci sono più.
-- **Lotti:** le invalidazioni sono intervalli di tempo di tutta la tabella, non di un progetto: righe in
-  ritardo sparse sul giorno fanno ricalcolare tutto il giorno, per tutti i progetti. Per questo un run di
-  un aggregato al minuto fa al massimo 3 lotti da 60 bucket, i più recenti prima (`buckets_per_batch`,
-  `max_batches_per_execution`, `refresh_newest_first`), e il resto passa ai run successivi.
-- **Misure**, 15 milioni di log, 500.000 tentativi di job e 100.000 comandi nelle ultime 24 ore, Mac a 12
-  core: a regime il refresh a 25 ore costa 214–221 ms per `log_counts_1m`, 6 ms per `job_stats_1m`, 4 ms
-  per `transaction_stats_1m`. Dopo un'ondata di 100.000 log e 10.000 tentativi tra 3 e 24 ore prima, un
-  refresh senza lotti ricalcolerebbe il giorno intero (55 s per i log); con i lotti ogni run costa da 1,5
-  a 5,3 s e l'ondata è negli aggregati dopo 8 run. Gli orari costano 50–60 ms anche dopo l'ondata.
-- **Policy in un solo posto** (`database/migrations/aggregates.go`). Un job di refresh parte appena la sua
-  policy esiste, e un `ALTER` o un `DROP` sulla stessa vista che lo incrocia va in deadlock: le migrazioni
-  che toccano aggregati tolgono prima i job delle viste, aspettano quelli in corsa, poi aggiungono le
-  policy con la prima esecuzione un intervallo dopo. Nelle copie dei database di test i job sono fermi
-  (seeder `test_jobs`, solo su database `*_test_N`) e i test leggono gli aggregati in real-time.
-- **Schema `aggregates`, fuori dal `search_path`:** `migrate:fresh` del framework fa `DROP VIEW` sulle
-  viste che trova, e TimescaleDB lo rifiuta sugli aggregati continui, mentre il `DROP TABLE ... CASCADE`
-  degli hypertable se li porta via.
-- **Lettura: un solo helper** in `apps/web/telemetry` (`Range`) sceglie le sorgenti, e nessuna vista
-  sceglie da sola:
-  - totali fino a 6 ore: gli aggregati al minuto;
-  - totali fino a 24 ore: gli orari, real-time, che prendono i bucket materializzati fino al watermark e
-    calcolano il resto dagli aggregati al minuto. Un'unione scritta a mano con "l'ultima ora" non
-    basterebbe: il refresh orario lascia indietro fino a due ore intere;
-  - totali oltre le 24 ore (7 e 30 giorni): i giornalieri. Sui 30 giorni di un progetto con 200 route e
-    3.000 gruppi di span gli orari sono 1,6 milioni di righe, e il rollup di uno sketch costa circa 10 µs;
-  - periodi e bucket dei grafici: 1 h → 1 min, 6 h → 5 min, 24 h → 15 min, 7 d → 1 h, 30 d → 6 h. Il
-    periodo finisce adesso e comincia allineato al bucket, all'ora o al giorno UTC, quindi l'ultimo bucket
-    è parziale. I grafici leggono gli aggregati al minuto per bucket più corti di un'ora e gli orari per
-    gli altri, mai i giornalieri;
-  - negli elenchi dei gruppi di span le somme per gruppo scelgono le righe da mostrare, e solo i loro
-    sketch si sommano: per questo l'elenco delle query non si ordina per p95;
-  - i dati grezzi solo per gli elenchi limitati (le transaction e le esecuzioni più lente, le occorrenze
-    N+1, gli ultimi job e run) e dove gli aggregati non hanno la dimensione (utenti).
-- **Tempo totale e medie pesate:** tempo totale = `sum(duration_sum * weighted_count / count)`, media =
-  tempo totale / `sum(weighted_count)`: `duration_sum` è la somma grezza, e moltiplicarla per
-  `weighted_count / count` la estrapola come i conteggi. Un solo frammento SQL, riusato da ogni vista. I
-  percentili vengono dallo sketch, che non è pesato: con `sample_rate` diversi nello stesso bucket sono i
-  percentili del campione.
+- Percentiles use `uddsketch` and distinct counts `hyperloglog` from `timescaledb_toolkit`: the database
+  image is `timescale/timescaledb-ha`, which includes the toolkit, and the migrations fail with a
+  clear message if the extension is missing.
+- The hourly ones are aggregates on top of the per-minute ones, the daily ones on top of the hourly ones, with `rollup` of the
+  sketches; all real-time (`materialized_only = false`).
+- **Refresh:** every minute the per-minute aggregates, over the last **25 hours**; every hour the hourly and
+  daily ones, over the last 3 days. The 25 hours cover `store.LateAfter`: a row accepted up to 24
+  hours after its bucket enters the aggregates at the first refresh, which recomputes only the invalidated
+  intervals; hourly and daily get it from the level below. The window stays within the span
+  retention (minimum 1 day: see [Retention](#retention)), or a refresh would empty buckets whose raw
+  data is no longer there.
+- **Batches:** invalidations are time ranges of the whole table, not of a project: late rows
+  scattered over the day make the whole day recompute, for all projects. That is why a run of
+  a per-minute aggregate does at most 3 batches of 60 buckets, most recent first (`buckets_per_batch`,
+  `max_batches_per_execution`, `refresh_newest_first`), and the rest goes to the following runs.
+- **Measurements**, 15 million logs, 500,000 job attempts and 100,000 commands in the last 24 hours, 12-core
+  Mac: at steady state the 25-hour refresh costs 214–221 ms for `log_counts_1m`, 6 ms for `job_stats_1m`, 4 ms
+  for `transaction_stats_1m`. After a wave of 100,000 logs and 10,000 attempts between 3 and 24 hours earlier, a
+  refresh without batches would recompute the whole day (55 s for logs); with batches each run costs from 1.5
+  to 5.3 s and the wave is in the aggregates after 8 runs. The hourly ones cost 50–60 ms even after the wave.
+- **Policies in one place** (`database/migrations/aggregates.go`). A refresh job starts as soon as its
+  policy exists, and an `ALTER` or a `DROP` on the same view that crosses it deadlocks: migrations
+  that touch aggregates first remove the views' jobs, wait for the running ones, then add the
+  policies with the first run one interval later. In the test database copies the jobs are stopped
+  (seeder `test_jobs`, only on `*_test_N` databases) and the tests read the aggregates in real time.
+- **`aggregates` schema, outside the `search_path`:** the framework's `migrate:fresh` does `DROP VIEW` on the
+  views it finds, and TimescaleDB rejects it on continuous aggregates, while the `DROP TABLE ... CASCADE`
+  of the hypertables takes them away.
+- **Reading: a single helper** in `apps/web/telemetry` (`Range`) chooses the sources, and no view
+  chooses on its own:
+  - totals up to 6 hours: the per-minute aggregates;
+  - totals up to 24 hours: the hourly ones, real-time, which take the materialized buckets up to the watermark and
+    compute the rest from the per-minute aggregates. A hand-written union with "the last hour" would not
+    be enough: the hourly refresh lags behind by up to two full hours;
+  - totals beyond 24 hours (7 and 30 days): the daily ones. Over 30 days of a project with 200 routes and
+    3,000 span groups the hourly ones are 1.6 million rows, and the rollup of a sketch costs about 10 µs;
+  - chart periods and buckets: 1 h → 1 min, 6 h → 5 min, 24 h → 15 min, 7 d → 1 h, 30 d → 6 h. The
+    period ends now and starts aligned to the bucket, to the UTC hour or day, so the last bucket
+    is partial. Charts read the per-minute aggregates for buckets shorter than an hour and the hourly ones for
+    the others, never the daily ones;
+  - in the span group lists the per-group sums choose the rows to show, and only their
+    sketches are combined: that is why the query list is not sorted by p95;
+  - raw data only for the bounded lists (the slowest transactions and runs, the N+1
+    occurrences, the latest jobs and runs) and where the aggregates lack the dimension (users).
+- **Total time and weighted averages:** total time = `sum(duration_sum * weighted_count / count)`, average =
+  total time / `sum(weighted_count)`: `duration_sum` is the raw sum, and multiplying it by
+  `weighted_count / count` extrapolates it like the counts. A single SQL fragment, reused by every view. The
+  percentiles come from the sketch, which is not weighted: with different `sample_rate`s in the same bucket they are the
+  percentiles of the sample.
 
 ### Retention
 
-La retention si imposta per tipo di dato, per tutta l'istanza, dall'admin dell'istanza (area `/admin`),
-entro questi limiti:
+Retention is set per data type, for the whole instance, by the instance admin (`/admin` area),
+within these limits:
 
-| Dato | Default | Minimo | Massimo |
+| Data | Default | Minimum | Maximum |
 |---|---|---|---|
-| Span | 7 giorni | 1 | 30 |
-| Eventi e aggiornamenti delle sessioni | 30 giorni | 7 | 90 |
-| Transaction e ripetizioni delle query | 30 giorni | 7 | 90 |
-| Log | 30 giorni | 7 | 90 |
-| Check-in | 30 giorni | 7 | 90 |
-| Aggregati al minuto | 30 giorni | 7 | 90 |
-| Aggregati orari | 395 giorni | 30 | 400 |
-| Aggregati giornalieri | 395 giorni | 90 | 800 |
+| Spans | 7 days | 1 | 30 |
+| Events and session updates | 30 days | 7 | 90 |
+| Transactions and query repeats | 30 days | 7 | 90 |
+| Logs | 30 days | 7 | 90 |
+| Check-ins | 30 days | 7 | 90 |
+| Per-minute aggregates | 30 days | 7 | 90 |
+| Hourly aggregates | 395 days | 30 | 400 |
+| Daily aggregates | 395 days | 90 | 800 |
 
-- Ogni livello di aggregato dura almeno quanto quello sotto (orari ≥ al minuto, giornalieri ≥ orari): i
-  grafici lunghi leggono il livello sopra. I grafici arrivano a 30 giorni, il minimo degli orari.
-- I valori stanno in `instance_settings` (una riga, con chi li ha cambiati e quando; i limiti sono anche
-  vincoli della tabella) e si applicano cambiando con `alter_job` le policy di retention di TimescaleDB
-  nella stessa transazione: la retention elimina chunk interi, senza `DELETE` riga per riga.
-- Abbassarla chiede la password confermata e dice prima quanto cancellerà la prossima esecuzione delle
-  policy (entro un giorno): la somma della dimensione dei chunk oltre il nuovo limite
-  (`chunks_detailed_size` su `show_chunks`).
-- Ingest legge la retention degli eventi a ogni ricarica delle chiavi.
-- `client_outcomes` resta a 30 giorni: la pagina Usage arriva a 30 giorni.
-- **Niente retention per progetto:** su chunk compressi sarebbe una cancellazione riga per riga, che
-  decomprime; la retention elimina chunk interi, che contengono tutti i progetti.
-- **L'ultimo evento di ogni issue resta** oltre la retention degli eventi, in `issue_last_events` (una
-  riga per issue, fuori dalle hypertable, cancellata con la issue): le issue restano per sempre, e senza
-  di lui una issue non più vista da 30 giorni non avrebbe stack trace. Lo scrive ingest nella
-  transazione del batch, con l'upsert delle issue; un evento lo sostituisce solo se è più recente di
-  almeno un'ora (`keptEvery`), così una issue frequente riscrive il suo payload al più una volta l'ora e
-  un evento in ritardo, più vecchio, non lo sostituisce mai. La pagina della issue e gli strumenti MCP lo
-  leggono (`telemetry.KeptEvent`) quando nessun evento della issue è più nella retention, senza una
-  selezione sul grafico: da solo, senza trace, log né navigazione tra eventi. Unendo due issue resta
-  il più recente dei due. Contiene ciò che conteneva l'evento, utente compreso se l'SDK lo manda: resta
-  finché resta la issue (cioè il progetto). Due tetti, perché una chiave DSN pubblica in un browser non
-  riempia per sempre la tabella con una issue nuova a richiesta: si conserva solo un payload fino a
-  256 KiB (`MaxKeptBytes`; uno reale di Laravel pesa circa 35 KB), e un progetto con 10.000 eventi
-  conservati (`MaxKeptEvents`, contati a ogni ricarica delle chiavi) non ne aggiunge per issue nuove,
-  mentre quelle che ne hanno uno continuano ad aggiornarlo. Al peggio 2,5 GB per progetto.
-- Con gli span a 1 giorno, un aggregato al minuto rinfrescato fino a 25 ore indietro può ricalcolare un
-  bucket dell'ultima ora di retention i cui span sono già stati tolti, se una riga in ritardo lo
-  invalida: il caso è raro e costa al più quel bucket.
+- Each aggregate level lasts at least as long as the one below (hourly ≥ per-minute, daily ≥ hourly): long
+  charts read the level above. Charts go up to 30 days, the hourly minimum.
+- The values are in `instance_settings` (one row, with who changed them and when; the limits are also
+  table constraints) and are applied by changing TimescaleDB's retention policies with `alter_job`
+  in the same transaction: retention drops whole chunks, without row-by-row `DELETE`.
+- Lowering it asks for the confirmed password and says beforehand how much the next run of the
+  policies (within a day) will delete: the sum of the size of the chunks beyond the new limit
+  (`chunks_detailed_size` on `show_chunks`).
+- Ingest reads the event retention at every key reload.
+- `client_outcomes` stays at 30 days: the Usage page goes up to 30 days.
+- **No per-project retention:** on compressed chunks it would be a row-by-row deletion, which
+  decompresses; retention drops whole chunks, which contain all projects.
+- **The latest event of each issue stays** past the event retention, in `issue_last_events` (one
+  row per issue, outside the hypertables, deleted with the issue): issues stay forever, and without
+  it an issue not seen for 30 days would have no stack trace. Ingest writes it in the
+  batch transaction, with the issue upsert; an event replaces it only if it is more recent by
+  at least an hour (`keptEvery`), so a frequent issue rewrites its payload at most once an hour and
+  a late, older event never replaces it. The issue page and the MCP tools
+  read it (`telemetry.KeptEvent`) when no event of the issue is within the retention any more, without a
+  selection on the chart: on its own, without trace, logs or navigation between events. Merging two issues keeps
+  the more recent of the two. It contains what the event contained, user included if the SDK sends it: it stays
+  as long as the issue (that is, the project) does. Two caps, so that a DSN key public in a browser does not
+  fill the table forever with a new issue per request: only a payload up to
+  256 KiB is kept (`MaxKeptBytes`; a real Laravel one weighs about 35 KB), and a project with 10,000 kept
+  events (`MaxKeptEvents`, counted at every key reload) does not add any for new issues,
+  while those that have one keep updating it. At worst 2.5 GB per project.
+- With spans at 1 day, a per-minute aggregate refreshed up to 25 hours back can recompute a
+  bucket in the last hour of retention whose spans have already been removed, if a late row
+  invalidates it: the case is rare and costs at most that bucket.
 
-## Multi-utente e multi-progetto
+## Multi-user and multi-project
 
-Anche con un solo utente si creano più organizzazioni e più progetti, ognuno con le proprie chiavi e
-impostazioni.
+Even with a single user you create several organizations and several projects, each with its own keys and
+settings.
 
-- **Gerarchia:** istanza → organizzazioni → progetti → chiavi DSN. Ogni query sulla telemetria filtra per
-  `project_id`, e ogni progetto appartiene a una sola organizzazione.
-- **Impostazioni per progetto:** nome, piattaforma (Laravel, JavaScript, React Native, altro: per React
-  Native solo l'etichetta e lo snippet di configurazione, nessun supporto dedicato), rate limit
-  per categoria, origini CORS consentite, soglia N+1, chiavi DSN.
-- **Viste:** ogni progetto ha tutte le sezioni nel menu, con o senza dati e qualunque sia la
-  piattaforma dichiarata; una vista senza dati lo dice nella pagina ("No jobs in this period" e simili).
+- **Hierarchy:** instance → organizations → projects → DSN keys. Every query on the telemetry filters by
+  `project_id`, and every project belongs to a single organization.
+- **Per-project settings:** name, platform (Laravel, JavaScript, React Native, other: for React
+  Native only the label and the configuration snippet, no dedicated support), rate limits
+  per category, allowed CORS origins, N+1 threshold, DSN keys.
+- **Views:** every project has all the sections in the menu, with or without data and whatever the
+  declared platform; a view without data says so on the page ("No jobs in this period" and similar).
 
-### Registrazione e admin dell'istanza
+### Registration and instance admin
 
-- La registrazione è aperta solo finché non esiste nessun utente. Il primo utente diventa admin
-  dell'istanza (`users.is_admin`). In produzione, con la dashboard pubblica, chiede anche il **token di
-  setup** (`services.SetupToken`, `crypto/rand` per processo): `web` scrive il link con il token nel suo
-  log alla prima apertura di `/register`, e chi non vede i log non si registra anche se arriva prima.
-  In sviluppo e nei test non serve. Un indice unico parziale (`on users ((true)) where is_admin`) ammette
-  un solo admin: se due registrazioni simultanee vedono entrambe `users` vuota, il secondo insert
-  fallisce e quella registrazione risulta chiusa.
-- Solo l'admin dell'istanza crea organizzazioni; chi crea un'organizzazione ne diventa owner.
-- Tutti gli altri entrano solo su invito.
-- **Area admin** (`/admin`, solo per l'admin dell'istanza, `404` per tutti gli altri):
-  - **Retention** (vedi [Retention](#retention));
-  - **Storage:** per hypertable e aggregato (per un aggregato, la sua hypertable di materializzazione)
-    spazio totale, compresso e non compresso, rapporto di compressione, chunk e periodo coperto, e lo
-    spazio del database (`hypertable_detailed_size`, `hypertable_compression_stats`,
-    `timescaledb_information.chunks`, `pg_database_size`); 22–45 ms su un database di 6 GB;
-  - **Users:** gli account in sola lettura, con organizzazioni, ultimo accesso e 2FA;
-  - **API keys:** tutte le chiavi dell'istanza (proprietario, permesso, organizzazioni, scadenza, ultimo
-    uso), senza segreti, con la revoca.
+- Registration is open only as long as no user exists. The first user becomes the instance
+  admin (`users.is_admin`). In production, with the dashboard public, it also asks for the **setup
+  token** (`services.SetupToken`, `crypto/rand` per process): `web` writes the link with the token to its
+  log the first time `/register` is opened, and whoever cannot see the logs cannot register even if they get there first.
+  In development and in tests it is not needed. A partial unique index (`on users ((true)) where is_admin`) allows
+  only one admin: if two simultaneous registrations both see `users` empty, the second insert
+  fails and that registration turns out closed.
+- Only the instance admin creates organizations; whoever creates an organization becomes its owner.
+- Everyone else gets in only by invitation.
+- **Admin area** (`/admin`, only for the instance admin, `404` for everyone else):
+  - **Retention** (see [Retention](#retention));
+  - **Storage:** per hypertable and aggregate (for an aggregate, its materialization hypertable)
+    total, compressed and uncompressed space, compression ratio, chunks and period covered, and the
+    database space (`hypertable_detailed_size`, `hypertable_compression_stats`,
+    `timescaledb_information.chunks`, `pg_database_size`); 22–45 ms on a 6 GB database;
+  - **Users:** the accounts, read-only, with organizations, last login and 2FA;
+  - **API keys:** all the keys of the instance (owner, permission, organizations, expiry, last
+    use), without secrets, with revocation.
 
-### Ruoli per organizzazione
+### Roles per organization
 
-| Ruolo  | Può |
+| Role   | Can |
 |--------|-----|
-| owner  | Tutto: rinomina l'organizzazione, gestisce owner, admin e member, progetti e chiavi |
-| admin  | Progetti, chiavi e impostazioni dei progetti, canali e regole di alert, webhook dei progetti, mute e cancellazione dei monitor, unione delle issue; invita e rimuove i member (non owner né admin) e ne rigenera gli inviti |
-| member | Legge organizzazione, progetti, DSN e webhook dei progetti; cambia stato e assegnatario delle issue |
+| owner  | Everything: renames the organization, manages owners, admins and members, projects and keys |
+| admin  | Projects, keys and project settings, alert channels and rules, project webhooks, muting and deleting monitors, merging issues; invites and removes members (not owners or admins) and regenerates their invitations |
+| member | Reads organization, projects, DSNs and project webhooks; changes status and assignee of issues |
 
-Un'organizzazione ha sempre almeno un owner: l'ultimo owner non può uscire, essere rimosso o retrocesso.
-Il controllo blocca le righe degli owner (`FOR UPDATE`), così due operazioni concorrenti non lasciano
-l'organizzazione senza owner.
+An organization always has at least one owner: the last owner cannot leave, be removed or be demoted.
+The check locks the owners' rows (`FOR UPDATE`), so two concurrent operations do not leave
+the organization without an owner.
 
-### Inviti
+### Invitations
 
-- Un invito è sempre per un'email: si entra solo con quell'indirizzo (da loggati con la stessa email, o
-  creando l'account con quell'email).
-- Token casuale di 32 byte (`crypto/rand`), salvato come sha256 in `invitations.token_hash` (unico): il
-  database non contiene mai un link valido. Uso singolo, revocabile.
-- **Scadenza** scelta alla creazione: 1, 3, 7 o 14 giorni, default 7 (`expires_at`). Resta quella: un
-  invito scaduto sparisce da quelli in attesa e se ne manda uno nuovo.
-- Il link si mostra una sola volta in UI, a chi crea l'invito, e parte via mail in coda. Nessun URL
-  firmato: il token è già il segreto.
-- Per un invito in attesa, **"Resend email"** e **"Copy link"**. Del token si salva solo l'hash, quindi
-  nessuno dei due può riusare il link di prima: entrambi generano un token nuovo, che sostituisce l'hash e
-  invalida il link precedente. "Resend email" lo manda all'indirizzo dell'invito; "Copy link" lo mostra una
-  volta in un dialog. Insieme hanno un rate limit per utente (10 l'ora), e seguono le regole dei ruoli:
-  un admin rigenera solo inviti da member.
-- La mail d'invito dice chi invita, l'organizzazione, il ruolo, la scadenza e che si entra con
-  quell'email.
-- Chi ha già un account accetta solo da loggato con la stessa email dell'invito. Chi non ce l'ha crea
-  l'account dal link, con l'email dell'invito, che non risulta verificata: chi ha mandato l'invito ha lo
-  stesso link. Rimuovere o retrocedere un membro revoca gli inviti che il suo ruolo non può più mandare.
-- Un invito scaduto, revocato, già usato o inesistente mostra la stessa pagina d'errore generica.
-- Owner invita con qualsiasi ruolo; admin solo member.
+- An invitation is always for an email: you get in only with that address (logged in with the same email, or
+  creating the account with that email).
+- Random 32-byte token (`crypto/rand`), saved as sha256 in `invitations.token_hash` (unique): the
+  database never contains a valid link. Single use, revocable.
+- **Expiry** chosen at creation: 1, 3, 7 or 14 days, default 7 (`expires_at`). It stays that: an
+  expired invitation disappears from the pending ones and a new one is sent.
+- The link is shown only once in the UI, to whoever creates the invitation, and goes out via queued mail. No signed
+  URL: the token is already the secret.
+- For a pending invitation, **"Resend email"** and **"Copy link"**. Only the token's hash is saved, so
+  neither can reuse the previous link: both generate a new token, which replaces the hash and
+  invalidates the previous link. "Resend email" sends it to the invitation's address; "Copy link" shows it once
+  in a dialog. Together they have a per-user rate limit (10 an hour), and follow the role rules:
+  an admin regenerates only member invitations.
+- The invitation email says who is inviting, the organization, the role, the expiry and that you get in with
+  that email.
+- Whoever already has an account accepts only when logged in with the same email as the invitation. Whoever does not have one creates
+  the account from the link, with the invitation's email, which is not marked as verified: whoever sent the invitation has the
+  same link. Removing or demoting a member revokes the invitations their role can no longer send.
+- An expired, revoked, already used or nonexistent invitation shows the same generic error page.
+- Owners invite with any role; admins only members.
 
-### Cancellazione di un progetto
+### Deleting a project
 
-Cancellare un progetto revoca subito tutte le sue chiavi e imposta `projects.deletion_requested_at`: da
-quel momento il progetto è nascosto in UI e ingest rifiuta le sue chiavi entro il ricaricamento della
-cache. Il job in coda `jobs.DeleteProject` cancella le righe del progetto da ogni hypertable
+Deleting a project immediately revokes all its keys and sets `projects.deletion_requested_at`: from
+that moment the project is hidden in the UI and ingest rejects its keys within the cache
+reload. The queued job `jobs.DeleteProject` deletes the project's rows from every hypertable
 (`events`, `client_outcomes`, `transactions`, `spans`, `query_repeats`, `check_ins`, `logs`,
-`session_updates`), da `span_groups`, dalle hypertable di materializzazione degli aggregati (un refresh
-ricalcolerebbe solo i bucket della sua finestra: quelli più vecchi terrebbero nomi e conteggi fino alla
-retention), le `issues` (con attività, environment, storia e alias in cascata) e infine il progetto, con
-i monitor in cascata. Il job è idempotente: se fallisce a metà, il retry riparte da dove era arrivato.
-Ogni nuova tabella di telemetria va aggiunta a questo job.
+`session_updates`), from `span_groups`, from the aggregates' materialization hypertables (a refresh
+would only recompute the buckets in its window: older ones would keep names and counts until the
+retention), the `issues` (with activity, environments, history and aliases in cascade) and finally the project, with
+the monitors in cascade. The job is idempotent: if it fails halfway, the retry picks up from where it had got to.
+Every new telemetry table must be added to this job.
 
-### Account e accesso
+### Account and access
 
-- **Sessioni:** nessun "ricordami"; scadono dopo 7 giorni di inattività (`SESSION_LIFETIME=10080`). La
-  sessione si rigenera dopo login, logout e cambio password; dalle impostazioni si chiudono le altre.
-- **Conferma della password:** le azioni sensibili richiedono la password confermata negli ultimi 15
-  minuti (timestamp in sessione), controllata sul server (`middleware.RequirePassword`) e chiesta in UI
-  (`ConfirmsPassword`): attivare e disattivare la 2FA, rigenerare i codici di recupero, cambiare email,
-  revocare una chiave, rimuovere un membro o cambiarne il ruolo, cancellare un progetto, abbassare la
-  retention. I form che controllano la password attuale (la conferma, il cambio password, "log out other
-  sessions") hanno un solo contatore: 5 errori al minuto per utente.
-- **Password:** minimo 12 caratteri, massimo 72 **byte** (limite di bcrypt, che oltre troncherebbe senza
-  avviso).
-- **Sessioni nel database cifrate** (`SESSION_ENCRYPT=true`): i codici di recupero e i link d'invito
-  passano dalla sessione per una richiesta.
-- **2FA**, facoltativa per tutti, ruolo compreso (un tempo obbligatoria per owner e admin; l'obbligo è
-  stato tolto per scelta del progetto):
-  - TOTP RFC 6238 (SHA1, 6 cifre, passo di 30 s, tolleranza ±1 passo), scritto con la standard library;
-  - segreto cifrato (`crypt.Encrypted`); si salva l'ultimo contatore usato e si rifiuta un codice con
-    contatore uguale o precedente, quindi lo stesso codice non vale due volte;
-  - 10 codici di recupero mostrati una volta e salvati come sha256, a uso singolo;
-  - QR in PNG generato lato server con `rsc.io/qr`, più il segreto per l'inserimento manuale.
-- **Login:** `auth.Validate` sulla password; con la 2FA attiva l'id dell'utente va in sessione per 5
-  minuti, poi il login dopo il codice. Stesso messaggio d'errore per email inesistente e password
-  sbagliata. Il login aggiorna `users.last_login_at`.
-- **Rate limit** (contano solo i fallimenti): login per email+IP (5 al minuto) e per email su qualunque
-  IP (20 l'ora), sfida 2FA per utente+IP (5 al minuto) e per utente su qualunque IP (20 l'ora), reset
-  della password e accettazione degli inviti per IP; cambi email 3 l'ora per utente; notifiche di prova
-  5 al minuto per utente; inviti 20 l'ora e reinvii e rigenerazioni dei link d'invito 10 l'ora per utente;
-  cambi di stato e di assegnatario delle issue 30 al minuto per utente (ognuno può mandare mail e messaggi). Il limite per utente su qualunque IP impedisce di provare tutti i codici TOTP
-  da molti indirizzi; il prezzo è che chi conosce un'email può bloccarne i login per un'ora.
-- **Cambio email:** richiede la password confermata. Un link di verifica va al nuovo indirizzo (token di
-  32 byte salvato come sha256 in `email_changes`, scadenza 60 minuti, uso singolo, si apre da loggati come
-  lo stesso utente) e una notifica al vecchio. Una nuova richiesta annulla le precedenti. L'indirizzo
-  cambia solo all'apertura del link, se nel frattempo nessuno l'ha preso.
+- **Sessions:** no "remember me"; they expire after 7 days of inactivity (`SESSION_LIFETIME=10080`). The
+  session is regenerated after login, logout and password change; the others can be closed from the settings.
+- **Password confirmation:** sensitive actions require the password confirmed in the last 15
+  minutes (timestamp in the session), checked on the server (`middleware.RequirePassword`) and asked for in the UI
+  (`ConfirmsPassword`): enabling and disabling 2FA, regenerating the recovery codes, changing email,
+  revoking a key, removing a member or changing their role, deleting a project, lowering the
+  retention. The forms that check the current password (the confirmation, the password change, "log out other
+  sessions") share a single counter: 5 failures per minute per user.
+- **Password:** minimum 12 characters, maximum 72 **bytes** (bcrypt's limit, beyond which it would truncate without
+  warning).
+- **Encrypted sessions in the database** (`SESSION_ENCRYPT=true`): recovery codes and invitation links
+  pass through the session for one request.
+- **2FA**, optional for everyone, whatever the role (once mandatory for owners and admins; the requirement
+  was removed by project choice):
+  - TOTP RFC 6238 (SHA1, 6 digits, 30 s step, ±1 step tolerance), written with the standard library;
+  - encrypted secret (`crypt.Encrypted`); the last counter used is saved and a code with
+    an equal or earlier counter is rejected, so the same code does not work twice;
+  - 10 recovery codes shown once and saved as sha256, single use;
+  - PNG QR code generated server-side with `rsc.io/qr`, plus the secret for manual entry.
+- **Login:** `auth.Validate` on the password; with 2FA active the user's id goes into the session for 5
+  minutes, then the login after the code. Same error message for a nonexistent email and a wrong
+  password. Login updates `users.last_login_at`.
+- **Rate limits** (only failures count): login per email+IP (5 per minute) and per email on any
+  IP (20 an hour), 2FA challenge per user+IP (5 per minute) and per user on any IP (20 an hour), password
+  reset and invitation acceptance per IP; email changes 3 an hour per user; test notifications
+  5 per minute per user; invitations 20 an hour and resends and regenerations of invitation links 10 an hour per user;
+  issue status and assignee changes 30 per minute per user (each can send emails and messages). The per-user limit on any IP prevents trying all the TOTP codes
+  from many addresses; the price is that whoever knows an email can block its logins for an hour.
+- **Email change:** requires the confirmed password. A verification link goes to the new address (32-byte
+  token saved as sha256 in `email_changes`, 60-minute expiry, single use, opened while logged in as
+  the same user) and a notification to the old one. A new request cancels the previous ones. The address
+  changes only when the link is opened, if nobody has taken it in the meantime.
 
 ## Dashboard
 
-### Interfaccia
+### Interface
 
-Testi in inglese; componenti shadcn-vue (sopra `reka-ui` e Tailwind) in `resources/js/components/ui/`,
-composti dai nostri in `resources/js/components/`; font di sistema, numeri tabulari. Palette: pannello
-notturno con un solo accento ambra ("la lanterna della ronda") per elementi attivi e azioni principali; i
-dati hanno colori propri (`--data-*`, `--op-*` in `resources/css/app.css`), uguali in ogni vista. Tema
-chiaro, scuro o come il sistema, scelto dal menu utente e salvato nel browser; uno script con il nonce
-CSP lo applica prima del primo disegno.
+Text in English; shadcn-vue components (on top of `reka-ui` and Tailwind) in `resources/js/components/ui/`,
+composed by our own in `resources/js/components/`; system fonts, tabular numbers. Palette: night
+panel with a single amber accent ("the patrol's lantern") for active elements and main actions; the
+data have their own colors (`--data-*`, `--op-*` in `resources/css/app.css`), the same in every view. Light,
+dark or system theme, chosen from the user menu and saved in the browser; a script with the CSP
+nonce applies it before the first paint.
 
-Layout persistente: sidebar a sinistra (shadcn-vue), richiudibile alle sole icone (pulsante in alto o
-Cmd/Ctrl+B, stato in un cookie del browser) e a scomparsa sui telefoni. In cima il selettore del progetto
-e dell'organizzazione, in fondo il menu utente (con l'area admin per l'admin dell'istanza); in mezzo le
-sezioni del contesto: del progetto (tutte, con il numero delle issue non risolte accanto a Issues,
-condiviso dal middleware in `currentProject`), dell'organizzazione,
-dell'account o dell'area admin. Sopra la pagina, una barra con il percorso (progetto / sezione) e, a
-destra, environment e periodo delle viste che li hanno. `/` porta all'ultima organizzazione e all'ultimo progetto visitati (in sessione) oppure
-all'onboarding.
+Persistent layout: sidebar on the left (shadcn-vue), collapsible to icons only (button at the top or
+Cmd/Ctrl+B, state in a browser cookie) and off-canvas on phones. At the top the project
+and organization switcher, at the bottom the user menu (with the admin area for the instance admin); in between the
+sections of the context: of the project (all of them, with the number of unresolved issues next to Issues,
+shared by the middleware in `currentProject`), of the organization,
+of the account or of the admin area. Above the page, a bar with the path (project / section) and, on the
+right, environment and period for the views that have them. `/` leads to the last organization and the last project visited (in the session) or
+to onboarding.
 
-Sezioni del progetto: Dashboard e Issues; Activity (Requests, Jobs, Commands, Scheduler, Queries, N+1,
-Outgoing HTTP, Cache); Monitoring (Users, Logs, Releases); in fondo Alerts e Settings (con Usage). Pagine a tutta larghezza; ogni
-grafico sta in un pannello con etichetta, valore principale e legenda con i totali; il tooltip mostra il
-bucket (inizio – fine) e il valore di ogni serie. Environment e periodo (1h, 6h, 24h, 7d, 30d; default
-24h) sono condivisi tra le schede e stanno nella query string.
+Project sections: Dashboard and Issues; Activity (Requests, Jobs, Commands, Scheduler, Queries, N+1,
+Outgoing HTTP, Cache); Monitoring (Users, Logs, Releases); at the bottom Alerts and Settings (with Usage). Full-width pages; every
+chart sits in a panel with a label, main value and a legend with the totals; the tooltip shows the
+bucket (start – end) and the value of each series. Environment and period (1h, 6h, 24h, 7d, 30d; default
+24h) are shared across tabs and live in the query string.
 
-**Periodo personalizzato.** `from` e `to` (ISO 8601, UTC) nella query string prendono il posto del preset
-quando ci sono; `period` resta, ed è il preset a cui torna "Reset". Environment, periodo e intervallo
-seguono l'utente da una sezione all'altra: il layout ricorda gli ultimi che una pagina ha mostrato
-(`composables/useRange`, per la vita della scheda del browser) e i link della sidebar li portano, anche
-passando da pagine che non li usano (una issue, lo scheduler); il periodo solo dalle viste che ne hanno
-uno, non dalla lista delle issue, che ha il suo. Li tolgono solo un preset o "Reset" (l'intervallo) e
-"All environments" (l'environment). Ogni vista controlla l'intervallo con i suoi limiti e, fuori, torna
-al preset.
-- Durata minima 5 minuti; `to` non oltre adesso (una selezione che arriva al bordo destro del grafico,
-  il cui ultimo bucket finisce dopo adesso, finisce adesso; oltre un'ora nel futuro non è valida); `from`
-  non più vecchio della retention del dato che la vista mostra (gli aggregati orari per le viste di
-  performance, job, comandi e release; gli eventi per le issue; i log e i conteggi al minuto per Logs; i
-  30 giorni di `client_outcomes` per Usage). Un valore non valido, o fuori da questi limiti, fa tornare al
-  preset senza errore, come ogni filtro fuori whitelist.
-- `Range` resta l'unico che sceglie le sorgenti, con la regola dei preset: i limiti si arrotondano verso
-  l'esterno al minuto fino a 6 ore (totali dagli aggregati al minuto), all'ora fino a un giorno (totali
-  dagli orari), al giorno oltre (totali dai giornalieri, grafici dagli orari), così i totali leggono
-  bucket interi. Un intervallo che comincia prima della retention degli aggregati al minuto legge gli
-  orari e si arrotonda almeno all'ora. Il bucket dei grafici segue la durata (1 minuto fino a un'ora, poi
-  5 e 15 minuti, 1 ora fino a 7 giorni, 6 ore fino a 30, un giorno oltre), mai sotto la sorgente scelta.
-  Arrotondare al giorno un intervallo di 20 giorni lo allarga di meno di un giorno, e i totali restano
-  una tabella senza parametri; unire orari ai capi e giornalieri in mezzo avrebbe chiesto i limiti dentro
-  il nome della sorgente di ogni query. Le query ricevono i limiti come parametri, mai interpolati.
-- Le letture delle righe grezze (transaction e issue di una route, filtro per utente, utenti colpiti di una
-  issue) coprono al più gli ultimi 30 giorni dell'intervallo, il limite che avevano con i preset; i totali
-  restano dagli aggregati sull'intervallo intero.
-- Trascinare su un grafico temporale seleziona un intervallo orizzontale (il `brush` di ECharts in
-  modalità `lineX`, sempre attivo): al rilascio la pagina si ricarica con `from`/`to`, con gli altri
-  filtri. Il `brush` lascia il grafico com'è mentre si seleziona; `dataZoom` lo zoomerebbe sul client con
-  i bucket del periodo vecchio, e il server ricalcola comunque sorgenti e bucket. Un solo componente del
-  selettore di periodo (preset, intervallo personalizzato come testo, "Reset") in tutte le viste che
-  hanno un periodo; nel dettaglio di una issue anche gli eventi navigabili e gli utenti colpiti stanno
-  nell'intervallo, e in Logs l'istogramma filtra l'elenco.
+**Custom period.** `from` and `to` (ISO 8601, UTC) in the query string take the place of the preset
+when present; `period` stays, and it is the preset "Reset" goes back to. Environment, period and range
+follow the user from one section to another: the layout remembers the last ones a page showed
+(`composables/useRange`, for the life of the browser tab) and the sidebar links carry them, even
+passing through pages that do not use them (an issue, the scheduler); the period only from the views that have
+one, not from the issue list, which has its own. Only a preset or "Reset" (the range) and
+"All environments" (the environment) remove them. Each view checks the range against its own limits and, outside them, goes back
+to the preset.
+- Minimum duration 5 minutes; `to` no later than now (a selection that reaches the right edge of the chart,
+  whose last bucket ends after now, ends now; more than an hour in the future is not valid); `from`
+  no older than the retention of the data the view shows (the hourly aggregates for the
+  performance, job, command and release views; events for issues; logs and per-minute counts for Logs; the
+  30 days of `client_outcomes` for Usage). An invalid value, or one outside these limits, goes back to the
+  preset without an error, like any filter outside the whitelist.
+- `Range` remains the only thing that chooses the sources, with the preset rule: the bounds are rounded
+  outward to the minute up to 6 hours (totals from the per-minute aggregates), to the hour up to a day (totals
+  from the hourly ones), to the day beyond (totals from the daily ones, charts from the hourly ones), so the totals read
+  whole buckets. A range that starts before the retention of the per-minute aggregates reads the
+  hourly ones and is rounded at least to the hour. The chart bucket follows the duration (1 minute up to an hour, then
+  5 and 15 minutes, 1 hour up to 7 days, 6 hours up to 30, a day beyond), never below the chosen source.
+  Rounding a 20-day range to the day widens it by less than a day, and the totals remain
+  a table without parameters; joining hourly ones at the ends and daily ones in the middle would have required the bounds inside
+  the source name of every query. Queries receive the bounds as parameters, never interpolated.
+- Reads of raw rows (transactions and issues of a route, filter by user, affected users of an
+  issue) cover at most the last 30 days of the range, the limit they had with the presets; the totals
+  stay from the aggregates over the whole range.
+- Dragging on a time chart selects a horizontal range (ECharts' `brush` in
+  `lineX` mode, always active): on release the page reloads with `from`/`to`, with the other
+  filters. The `brush` leaves the chart as it is while selecting; `dataZoom` would zoom it on the client with
+  the buckets of the old period, and the server recomputes sources and buckets anyway. A single period
+  picker component (presets, custom range as text, "Reset") in all the views that
+  have a period; in an issue's detail the navigable events and the affected users are also
+  within the range, and in Logs the histogram filters the list.
 
-### Lettura della telemetria
+### Reading the telemetry
 
-Il package `apps/web/telemetry` è l'unico che legge la telemetria. SQL scritto a mano, parametri sempre
-legati, ordinamenti e filtri da whitelist (un valore fuori whitelist torna al default, non dà errore).
-Ogni funzione riceve `project_id`, o gli id dei progetti dell'organizzazione della route. Le issue si
-cercano attraverso il progetto, gli eventi attraverso i fingerprint della issue.
+The `apps/web/telemetry` package is the only one that reads the telemetry. Hand-written SQL, parameters always
+bound, sorting and filters from a whitelist (a value outside the whitelist goes back to the default, it does not error).
+Every function receives `project_id`, or the ids of the projects of the route's organization. Issues are
+looked up through the project, events through the issue's fingerprints.
 
-Un evento arriva al frontend solo come `telemetry.EventView`: il payload è input ostile anche dopo lo
-scrubbing, e un normalizzatore Go lo porta in una struttura fissa e limitata (stringhe, frame,
-breadcrumb, header, tag troncati), che accetta qualsiasi forma senza panic (fuzzing). Il frontend mostra
-solo quella, sempre come testo; il JSON grezzo solo come testo formattato, anch'esso troncato. La vista
-della transaction usa lo stesso normalizzatore per request, utente, tag e contesti.
+An event reaches the frontend only as `telemetry.EventView`: the payload is hostile input even after
+scrubbing, and a Go normalizer brings it into a fixed, bounded structure (truncated strings, frames,
+breadcrumbs, headers, tags), which accepts any shape without panicking (fuzzing). The frontend shows
+only that, always as text; the raw JSON only as formatted text, also truncated. The transaction
+view uses the same normalizer for request, user, tags and contexts.
 
-### Viste delle issue
+### Issue views
 
-- **Lista:** filtri per stato (`unresolved` di default), environment (attraverso `issue_environments`),
-  periodo su `last_seen` e ricerca su title e culprit (`ILIKE`, con `%`, `_` e `\` escapati).
-  Ordinamento per `last_seen` (default), `first_seen` o `times_seen`, con paginazione keyset su
-  `(colonna, id)`. Si aggiorna con un polling ogni 5 secondi, fermo quando la scheda non è visibile, che
-  porta anche il conteggio delle issue aperte della sidebar: le righe già mostrate si aggiornano al loro
-  posto, senza cambiare ordine; le issue nuove per la pagina (nuove, o tornate in cima con un evento)
-  aspettano dietro un avviso "N … · Show", così la tabella non si sposta sotto il puntatore. Altri
-  filtri o un'altra pagina sostituiscono la lista subito. Niente WebSocket: il broadcasting di Laravel
-  for Go vuole Reverb, che in self-hosted sarebbe un servizio in più, e le issue nuove nascono in ingest.
-  Una tabella: id, livello, titolo e culprit, andamento nelle 24 ore, eventi, utenti colpiti (gli id
-  distinti negli eventi conservati, issue unite comprese, caricati dopo la lista), prima e ultima volta,
-  assegnatario; le intestazioni di eventi e date cambiano l'ordinamento, e l'assegnatario si cambia dalla
-  riga. Stato (Open, Resolved, Ignored, All) e assegnatario (All, Unassigned, Mine) sono scelte rapide.
-- **Azioni:** risolvi, ignora, riapri e assegna, anche su più issue in una richiesta (al massimo 100),
-  che tocca solo le issue del progetto dell'URL: un id di fuori non cambia niente. Le fa anche un member;
-  l'assegnatario deve essere membro dell'organizzazione. Ogni azione scrive `issue_history`; risolvere
-  imposta `resolved_at`, riaprire o ignorare lo azzera.
-- **Assegnazione:** `issues.assignee_id` e `issues.assigned_by` (chi l'ha assegnata; si azzera quando la
-  issue torna senza assegnatario). La lista mostra l'assegnatario e filtra per "assigned to me",
-  "unassigned" o un membro (`assignee` nella query string: `me`, `none` o un id, da whitelist: un valore
-  che non è un membro torna a "tutti"). Chi esce dall'organizzazione perde le sue assegnazioni, e le
-  issue che aveva assegnato perdono `assigned_by`.
-- **Attività degli utenti nell'outbox:** un'assegnazione e un cambio di stato manuale scrivono, nella
-  stessa transazione dell'azione, una riga di `issue_activity` per issue che cambia davvero (sempre con
-  `data`, che `ronda_ingest` non può scrivere: un vincolo lascia a ingest solo `new` e `regressed`): `assigned`
-  (con `actor_id` e in `data` l'assegnatario precedente e il nuovo) o `resolved`, `ignored`, `reopened`
-  (con `actor_id` e lo stato precedente). Un'azione che non cambia nulla non scrive niente; una che
-  fallisce non lascia attività. Le consegna lo stesso tick `alerts.outbox` (vedi [Alert](#alert)).
-- **Dettaglio:** sparkline, grafici e utenti colpiti sono deferred props; sparkline e grafici leggono
-  `issue_counts_1m`/`_1h` con `Range`, gli utenti colpiti contano gli `events`. Eventi di una issue:
-  ultimo, primo, precedente e successivo in keyset su `(ts, event_id)`; un `event_id` nell'URL deve
-  appartenere a quella issue, altrimenti `404`. Le release della issue portano alla pagina della release;
-  la cronologia unisce `issue_history` con `first_seen` e `regressed_at`. Ogni 10 secondi (fermo con la
-  scheda nascosta) la pagina rilegge issue, cronologia ed environment, così stato e assegnatario seguono
-  quello che cambiano gli altri; l'evento mostrato resta quello.
-  In cima l'eccezione (gestita o no, tipo, messaggio, il file del primo frame dell'app) con lo stack
-  trace, e le versioni di framework e runtime dell'evento (`EventView.versions`: Laravel dai `modules`,
-  il linguaggio da `contexts.runtime`). Sotto, le ultime 15 occorrenze (deferred, nel range scelto sul
-  grafico se c'è): `telemetry.Occurrence`, una riga fissa e troncata, mai il payload, con quando,
-  origine (richiesta con metodo da una whitelist e route; job dal breadcrumb `queue.job`, per gli eventi di
-  `queue:work`, `queue:listen`, `horizon:work`; altro comando dal suo tag), titolo e utente.
-  **Copy as Markdown** e **Copy AI prompt** compongono il testo nel browser da quello che la pagina ha già.
-  In cima un "Exception Summary" (classe, messaggio, file dove è stata lanciata e primo file dell'app,
-  timestamp UTC, gestita o no, esecuzione richiesta/job/comando con la regola delle occorrenze, versioni);
-  poi issue, evento, metodo e URL della richiesta, eccezioni con le righe di codice del frame
-  colpevole e lo stack (le serie di frame vendor contratte); mai utente, header, query o corpo della
-  richiesta. Il prompt chiude il report in `<error-report>` e dice di trattarlo come dati.
+- **List:** filters by status (`unresolved` by default), environment (through `issue_environments`),
+  period on `last_seen` and search on title and culprit (`ILIKE`, with `%`, `_` and `\` escaped).
+  Sorting by `last_seen` (default), `first_seen` or `times_seen`, with keyset pagination on
+  `(column, id)`. It updates with polling every 5 seconds, paused when the tab is not visible, which
+  also carries the count of open issues for the sidebar: the rows already shown update in
+  place, without changing order; issues new to the page (new, or back at the top with an event)
+  wait behind an "N … · Show" notice, so the table does not shift under the pointer. Other
+  filters or another page replace the list immediately. No WebSocket: Laravel
+  for Go's broadcasting wants Reverb, which self-hosted would be one more service, and new issues are born in ingest.
+  One table: id, level, title and culprit, trend over 24 hours, events, affected users (the distinct ids
+  in the retained events, merged issues included, loaded after the list), first and last seen,
+  assignee; the event and date headers change the sorting, and the assignee can be changed from the
+  row. Status (Open, Resolved, Ignored, All) and assignee (All, Unassigned, Mine) are quick choices.
+- **Actions:** resolve, ignore, reopen and assign, also on several issues in one request (at most 100),
+  which touches only the issues of the project in the URL: an id from outside changes nothing. A member can do them too;
+  the assignee must be a member of the organization. Every action writes `issue_history`; resolving
+  sets `resolved_at`, reopening or ignoring clears it.
+- **Assignment:** `issues.assignee_id` and `issues.assigned_by` (who assigned it; cleared when the
+  issue goes back to having no assignee). The list shows the assignee and filters by "assigned to me",
+  "unassigned" or a member (`assignee` in the query string: `me`, `none` or an id, from a whitelist: a value
+  that is not a member goes back to "all"). Whoever leaves the organization loses their assignments, and the
+  issues they had assigned lose `assigned_by`.
+- **User activity in the outbox:** an assignment and a manual status change write, in the
+  same transaction as the action, a row of `issue_activity` for each issue that actually changes (always with
+  `data`, which `ronda_ingest` cannot write: a constraint leaves ingest only `new` and `regressed`): `assigned`
+  (with `actor_id` and in `data` the previous and the new assignee) or `resolved`, `ignored`, `reopened`
+  (with `actor_id` and the previous status). An action that changes nothing writes nothing; one that
+  fails leaves no activity. The same `alerts.outbox` tick delivers them (see [Alerts](#alerts)).
+- **Detail:** sparkline, charts and affected users are deferred props; sparkline and charts read
+  `issue_counts_1m`/`_1h` with `Range`, the affected users count the `events`. Events of an issue:
+  latest, first, previous and next by keyset on `(ts, event_id)`; an `event_id` in the URL must
+  belong to that issue, otherwise `404`. The issue's releases lead to the release page;
+  the history joins `issue_history` with `first_seen` and `regressed_at`. Every 10 seconds (paused with the
+  tab hidden) the page rereads issue, history and environments, so status and assignee follow
+  what others change; the event shown stays the same.
+  At the top the exception (handled or not, type, message, the file of the first app frame) with the stack
+  trace, and the event's framework and runtime versions (`EventView.versions`: Laravel from `modules`,
+  the language from `contexts.runtime`). Below, the last 15 occurrences (deferred, in the range chosen on the
+  chart if there is one): `telemetry.Occurrence`, a fixed, truncated row, never the payload, with when,
+  origin (request with method from a whitelist and route; job from the `queue.job` breadcrumb, for events from
+  `queue:work`, `queue:listen`, `horizon:work`; other command from its tag), title and user.
+  **Copy as Markdown** and **Copy AI prompt** compose the text in the browser from what the page already has.
+  At the top an "Exception Summary" (class, message, file where it was thrown and first app file,
+  UTC timestamp, handled or not, request/job/command execution with the occurrences rule, versions);
+  then issue, event, request method and URL, exceptions with the code lines of the culprit
+  frame and the stack (runs of vendor frames collapsed); never user, headers, query or request
+  body. The prompt wraps the report in `<error-report>` and says to treat it as data.
 
-### Unione delle issue
+### Merging issues
 
-- `issue_aliases` (project_id, fingerprint → issue_id): unire B in A sposta su A il fingerprint di B e
-  quelli già alias di B, somma i contatori (`times_seen`, primi e ultimi visti, release), unisce
-  `issue_environments`, scrive `issue_history` su A e cancella B. Resta la più vecchia per `first_seen`
-  (a parità, l'id più basso); la conferma in UI dice quale.
-- Una transazione sola, con lock sulle issue coinvolte presi in ordine di id: due unioni concorrenti che
-  si incrociano si serializzano, e la seconda o non trova più la issue cancellata o continua la catena;
-  nessun alias punta a una issue cancellata.
-- Ingest risolve il fingerprint tramite gli alias nella stessa query che marca le righe inserite: un
-  evento con il fingerprint di B conta in A. Gli eventi tengono il loro fingerprint; le viste di A
-  leggono gli eventi di tutti i suoi fingerprint (lista, dettaglio, navigazione, grafici, utenti colpiti),
-  e le join tra eventi e issue (trace, job, utenti, route) passano dagli alias. Il dettaglio di A mostra
-  le parti dei fingerprint uniti.
-- Solo admin e owner, solo issue dello stesso progetto. Nessuna divisione. Da console,
-  `ronda:issues:merge --project=<id> --issues=<id,id>` (stessa azione).
-- **Corsa nota con ingest:** un batch che ha risolto gli alias prima del commit dell'unione e fa l'upsert
-  dopo la cancellazione di B ricrea una issue con il fingerprint di B, con gli eventi di quel batch. Gli
-  eventi successivi vanno ad A (l'alias vince sul fingerprint proprio, in ingest e nelle viste); la issue
-  rinata si unisce di nuovo ad A senza errori. Il caso chiede un batch in volo nell'istante dell'unione, e
-  costa una issue da riunire.
+- `issue_aliases` (project_id, fingerprint → issue_id): merging B into A moves B's fingerprint onto A, along with
+  those already aliased to B, adds up the counters (`times_seen`, first and last seen, releases), merges
+  `issue_environments`, writes `issue_history` on A and deletes B. The oldest by `first_seen` stays
+  (on a tie, the lowest id); the confirmation in the UI says which.
+- A single transaction, with locks on the issues involved taken in id order: two concurrent merges that
+  cross are serialized, and the second either no longer finds the deleted issue or continues the chain;
+  no alias points to a deleted issue.
+- Ingest resolves the fingerprint through the aliases in the same query that marks the inserted rows: an
+  event with B's fingerprint counts in A. Events keep their fingerprint; A's views
+  read the events of all its fingerprints (list, detail, navigation, charts, affected users),
+  and the joins between events and issues (traces, jobs, users, routes) go through the aliases. A's detail shows
+  the parts of the merged fingerprints.
+- Only admins and owners, only issues of the same project. No splitting. From the console,
+  `ronda:issues:merge --project=<id> --issues=<id,id>` (same action).
+- **Known race with ingest:** a batch that resolved the aliases before the merge commit and does the upsert
+  after B's deletion recreates an issue with B's fingerprint, with that batch's events. The
+  following events go to A (the alias wins over the issue's own fingerprint, in ingest and in the views); the reborn
+  issue merges into A again without errors. The case requires a batch in flight at the instant of the merge, and
+  costs one issue to merge again.
 
-### Viste di performance
+### Performance views
 
-- **Requests:** transaction con `op = http.server`, una route è metodo + nome; le richieste si dividono
-  in 1/2/3xx, 4xx, 5xx, e la durata mostra p50 – p99 (gli aggregati non hanno minimo e massimo), media e
-  p95. Il dettaglio di una route elenca le sue richieste nel periodo (dalle righe di `transactions`,
-  quindi con il campionamento una parte), le più recenti per prime, 50 a pagina fino a 50 pagine:
-  `telemetry.RequestRow`, una riga fissa e troncata, mai il payload (quando, metodo, URL della richiesta,
-  stato, durata, utente). Filtri da whitelist: durata almeno la media, p50, p95 o p99 della route
-  (`slower`), classe di stato 1/2/3xx, 4xx, 5xx (`status`, con i conteggi delle tre sotto gli altri
-  filtri), testo nell'URL (`query`). Poi le issue dei suoi eventi. Un comando ha le sue ultime esecuzioni.
-- **Queries:** gruppi con `op` che comincia per `db` (non `db.transaction`), i più chiamati per primi.
-  Filtro per connessione (`connection` nella query string, in alto accanto all'environment, o dalla
-  colonna della tabella) su lista, totali e grafici. Tipo (read, write, schema, transazione, altro) e
-  colori dell'SQL li calcola il browser dal testo (`lib/sql.ts`), come testo, mai markup; il dettaglio
-  mostra l'SQL anche impaginato, una clausola per riga.
-- **N+1:** coppie (route, query) di `query_repeats` con `repeats >= soglia`.
-- **Outgoing HTTP:** `op = http.client`, per host (estratto dalla descrizione normalizzata) e per
+- **Requests:** transactions with `op = http.server`, a route is method + name; requests are split
+  into 1/2/3xx, 4xx, 5xx, and the duration shows p50 – p99 (the aggregates have no minimum and maximum), average and
+  p95. A route's detail lists its requests in the period (from the rows of `transactions`,
+  so with sampling a part of them), most recent first, 50 per page up to 50 pages:
+  `telemetry.RequestRow`, a fixed, truncated row, never the payload (when, method, request URL,
+  status, duration, user). Filters from a whitelist: duration at least the route's average, p50, p95 or p99
+  (`slower`), status class 1/2/3xx, 4xx, 5xx (`status`, with the counts of the three under the other
+  filters), text in the URL (`query`). Then the issues of its events. A command has its latest runs.
+- **Queries:** groups with an `op` starting with `db` (not `db.transaction`), the most called first.
+  Filter by connection (`connection` in the query string, at the top next to the environment, or from the
+  table column) on list, totals and charts. Type (read, write, schema, transaction, other) and
+  SQL colors are computed by the browser from the text (`lib/sql.ts`), as text, never markup; the detail
+  also shows the SQL formatted, one clause per line.
+- **N+1:** (route, query) pairs from `query_repeats` with `repeats >= threshold`.
+- **Outgoing HTTP:** `op = http.client`, per host (extracted from the normalized description) and per
   endpoint.
-- **Cache:** `op` che comincia per `cache.`; hit rate = `cache_hits / cache_lookups`, per chiave
-  normalizzata.
-- **Dashboard** del progetto: attività (richieste e durata), issue più frequenti, route più lente per
-  p95, job, utenti.
-- **Utenti:** il contesto `user` di transaction ed eventi con un `id` (sentry-laravel lo manda con
-  `send_default_pii`): nome ed email dall'SDK, troncati a 200 caratteri. Gli aggregati non hanno
-  l'utente: lista utenti, utenti per bucket e richieste autenticate o guest si leggono dalle righe grezze,
-  con l'indice parziale `(project_id, "user"->>'id', ts desc)`. Il **filtro per utente** (`user` nella
-  query string) nelle viste delle richieste legge, al posto di `transaction_stats`, una sottoquery con le
-  stesse colonne calcolata al minuto dalle transaction dell'utente.
-- **Ricerca** (`query`) sul server: `ILIKE` escapato su metodo e path delle route, SQL normalizzato,
-  id, nome ed email degli utenti. Le liste restano limitate (100 route e query, 200 utenti).
+- **Cache:** `op` starting with `cache.`; hit rate = `cache_hits / cache_lookups`, per normalized
+  key.
+- Project **Dashboard**: activity (requests and duration), most frequent issues, slowest routes by
+  p95, jobs, users.
+- **Users:** the `user` context of transactions and events with an `id` (sentry-laravel sends it with
+  `send_default_pii`): name and email from the SDK, truncated to 200 characters. The aggregates do not have
+  the user: user list, users per bucket and authenticated or guest requests are read from the raw rows,
+  with the partial index `(project_id, "user"->>'id', ts desc)`. The **user filter** (`user` in the
+  query string) in the request views reads, instead of `transaction_stats`, a subquery with the
+  same columns computed per minute from the user's transactions.
+- **Search** (`query`) on the server: escaped `ILIKE` on route method and path, normalized SQL,
+  users' id, name and email. The lists stay bounded (100 routes and queries, 200 users).
 
-### Trace
+### Traces
 
-- **A livello di organizzazione:** `/orgs/{org}/traces/{trace_id}` raccoglie transaction e span di tutti
-  i progetti dell'organizzazione con quel `trace_id` (frontend → backend). Gli id dei progetti li calcola
-  il server dall'organizzazione della route, mai dall'input; quello che sta in progetti di altre
-  organizzazioni non compare, nemmeno nei conteggi. Un `trace_id` senza righe nell'organizzazione è
-  `404`. Aperta dalle viste di un progetto (richieste, query, job, log, scheduler, issue) la stessa pagina
-  sta sotto il progetto, `/orgs/{org}/projects/{project}/traces/{trace_id}`, così tiene la sua
-  navigazione, con evidenziata la sezione da cui si arriva; mostra comunque tutti i progetti della trace.
-  In cima un link torna alla pagina da cui si è aperta, così com'era (filtri e pagina dell'elenco
-  compresi: il layout ricorda l'ultima pagina del progetto, `composables/useBack`); aperta da un link,
-  alla route della richiesta, o alle Requests.
-  Un progetto fuori dall'organizzazione è `404`. I link dal server MCP restano quelli dell'organizzazione.
-- **Richiesta:** se la trace ha una transaction `http.server`, la pagina si apre su di lei: URL, stato,
-  data, durata, environment, release e server (`server_name`), l'utente, gli eventi che ha fatto (query,
-  richieste in uscita, cache, job in coda, mail, view: numero e durata, dagli span del suo progetto) e
-  gli header, così come l'SDK li manda e lo scrubbing li lascia. Tutto da `TransactionView`, solo testo.
-  Il riquadro parte chiuso, solo la riga "metodo URL … stato", e si apre con un clic.
-- **Legenda della waterfall:** un clic su una famiglia (Transaction, Database, HTTP, Cache, View, Queue,
-  Other, la stessa regola dei colori in `lib/ops.ts`) ne toglie le righe dalla waterfall, un altro le
-  rimette; le altre restano al loro posto, sulla stessa scala.
-- **Indicazione temporale:** i link alle trace portano `?ts=<unix>`, e la ricerca guarda `ts ± 1 h`;
-  senza `ts`, gli ultimi 7 giorni. Tutte le ricerche sono limitate nel tempo, così toccano pochi chunk.
-- **Waterfall costruito nel backend**, Vue disegna soltanto:
-  - albero da `parent_span_id`, anche tra progetti (lo span `http.client` del frontend è il genitore
-    della transaction del backend); le radici delle transaction sono nodi come gli span;
-  - offset e larghezze in millisecondi dall'inizio della trace; un figlio che esce dal genitore (orologi
-    diversi tra servizi) si mostra com'è;
-  - tempo proprio = durata meno l'unione degli intervalli dei figli, ritagliati sul genitore;
-  - uno span il cui genitore non c'è va sotto la radice della sua transaction, marcato "parent missing";
-  - fratelli consecutivi con lo stesso `group_hash`, 3 o più, diventano una riga "× N" espandibile;
-  - letture e righe limitate (200 transaction, 20.000 span, 100 errori, 2.000 righe); l'albero regge
-    cicli e genitori inesistenti (`FuzzBuildTrace`); un avviso se una transaction ha `spans_dropped > 0`.
-- **Errori collegati:** gli eventi con quel `trace_id` sono marcatori sullo span di
-  `contexts.trace.span_id` o, se manca, sulla radice della loro transaction; dal dettaglio di un evento,
-  "View trace" se esiste una transaction con quel `trace_id`.
-- **Log della trace:** per `trace_id` nei progetti dell'organizzazione, da un minuto prima dell'inizio a
-  cinque dopo la fine, al massimo 500; una scheda "Logs" e un marcatore sugli span con log. Il dettaglio
-  di un evento mostra "Logs in this trace" (± 1 ora, al massimo 100).
+- **At organization level:** `/orgs/{org}/traces/{trace_id}` gathers transactions and spans from all
+  the projects of the organization with that `trace_id` (frontend → backend). The project ids are computed
+  by the server from the route's organization, never from the input; what is in projects of other
+  organizations does not appear, not even in the counts. A `trace_id` with no rows in the organization is
+  `404`. Opened from a project's views (requests, queries, jobs, logs, scheduler, issues) the same page
+  sits under the project, `/orgs/{org}/projects/{project}/traces/{trace_id}`, so it keeps its
+  navigation, with the section it was reached from highlighted; it still shows all the projects of the trace.
+  At the top a link goes back to the page it was opened from, as it was (filters and list page
+  included: the layout remembers the project's last page, `composables/useBack`); opened from a link,
+  to the request's route, or to Requests.
+  A project outside the organization is `404`. Links from the MCP server stay the organization ones.
+- **Request:** if the trace has an `http.server` transaction, the page opens on it: URL, status,
+  date, duration, environment, release and server (`server_name`), the user, the events it produced (queries,
+  outgoing requests, cache, queued jobs, mails, views: count and duration, from the spans of its project) and
+  the headers, as the SDK sends them and scrubbing leaves them. All from `TransactionView`, text only.
+  The box starts closed, only the "method URL … status" line, and opens with a click.
+- **Waterfall legend:** a click on a family (Transaction, Database, HTTP, Cache, View, Queue,
+  Other, the same color rule as `lib/ops.ts`) removes its rows from the waterfall, another puts them
+  back; the others stay in place, on the same scale.
+- **Time hint:** trace links carry `?ts=<unix>`, and the lookup looks at `ts ± 1 h`;
+  without `ts`, the last 7 days. All lookups are time-bounded, so they touch few chunks.
+- **Waterfall built in the backend**, Vue only draws:
+  - tree from `parent_span_id`, also across projects (the frontend's `http.client` span is the parent
+    of the backend's transaction); transaction roots are nodes like spans;
+  - offsets and widths in milliseconds from the start of the trace; a child that sticks out of its parent (different
+    clocks across services) is shown as is;
+  - self time = duration minus the union of the children's intervals, clipped to the parent;
+  - a span whose parent is missing goes under the root of its transaction, marked "parent missing";
+  - consecutive siblings with the same `group_hash`, 3 or more, become an expandable "× N" row;
+  - bounded reads and rows (200 transactions, 20,000 spans, 100 errors, 2,000 rows); the tree withstands
+    cycles and nonexistent parents (`FuzzBuildTrace`); a warning if a transaction has `spans_dropped > 0`.
+- **Linked errors:** the events with that `trace_id` are markers on the span of
+  `contexts.trace.span_id` or, if missing, on the root of their transaction; from an event's detail,
+  "View trace" if a transaction with that `trace_id` exists.
+- **Trace logs:** by `trace_id` in the organization's projects, from one minute before the start to
+  five after the end, at most 500; a "Logs" tab and a marker on the spans with logs. An event's
+  detail shows "Logs in this trace" (± 1 hour, at most 100).
 
-### Job, comandi e scheduler
+### Jobs, commands and scheduler
 
-- **Job.** L'elenco legge `job_stats` (per classe e coda): job, tentativi, % di tentativi falliti,
-  p50/p95 della durata, attesa media in coda dei primi tentativi. Il dettaglio ha i grafici e gli
-  **ultimi 50 job** dalle righe grezze, raggruppati per `message_id`, trovati nell'ultimo giorno del
-  periodo (mai compresso); i tentativi precedenti di quei job si cercano per `message_id` fino alla
-  retention delle transaction (i batch compressi si saltano con l'indice sparso: 70–90 ms su 1,5 milioni
-  di tentativi compressi).
-  - Esito di un tentativo: `ok`, `failed`, `released` (`ok` seguito da un altro tentativo), `not
-    reported` (un `retry_count` mancante **tra** due tentativi letti: timeout o crash del worker). I
-    tentativi mancanti prima del primo trovato si contano a parte ("N earlier attempts not found"). Esito
-    del job: quello dell'ultimo tentativo noto.
-  - Gli errori di un job sono le issue con un evento nella trace di uno dei suoi tentativi.
-- **Comandi:** le stesse query e pagine delle richieste, per un `telemetry.Kind` diverso: errori = run
-  falliti, niente metodo né classi di status, e nel dettaglio gli ultimi run al posto dei più lenti.
+- **Jobs.** The list reads `job_stats` (per class and queue): jobs, attempts, % of failed attempts,
+  p50/p95 of the duration, average queue wait of first attempts. The detail has the charts and the
+  **last 50 jobs** from the raw rows, grouped by `message_id`, found in the last day of the
+  period (never compressed); the earlier attempts of those jobs are looked up by `message_id` up to the
+  transaction retention (compressed batches are skipped with the sparse index: 70–90 ms on 1.5 million
+  compressed attempts).
+  - Outcome of an attempt: `ok`, `failed`, `released` (`ok` followed by another attempt), `not
+    reported` (a missing `retry_count` **between** two attempts read: worker timeout or crash). The
+    missing attempts before the first one found are counted separately ("N earlier attempts not found"). Outcome
+    of the job: that of the last known attempt.
+  - A job's errors are the issues with an event in the trace of one of its attempts.
+- **Commands:** the same queries and pages as requests, for a different `telemetry.Kind`: errors = failed
+  runs, no method or status classes, and in the detail the latest runs instead of the slowest.
 - **Scheduler.**
-  - L'elenco legge `monitors` con la frase dello schedule generata dal backend ("every minute", "daily
-    at 03:00 Europe/Rome"; un crontab che non sa dire resta com'è), stato, ultimo check-in, prossima
-    esecuzione attesa e durata dell'ultimo run.
-  - Il dettaglio mostra gli ultimi 100 run: i check-in degli ultimi 30 giorni (al massimo 300) accoppiati
-    per `check_in_id`. Durata = `duration` dell'SDK, altrimenti la differenza tra i `ts` dei due check-in
-    (risoluzione del secondo, 0 si mostra "< 1 s"). Un run senza chiusura è `running` fino a
-    `max_runtime`, poi `timeout`.
-  - I run mancati: le esecuzioni attese dallo schedule (fino a una settimana, nel fuso del monitor) a cui
-    nessun run corrisponde, con un run che parte da un minuto prima a `checkin_margin` dopo; ogni run vale
-    per una sola esecuzione, così un task lanciato due volte non nasconde un run mancato.
-  - **Mute** e **delete** per admin e owner. Mute toglie gli alert, lo stato continua a cambiare. Delete
-    cancella il monitor e la sua outbox, e mette in coda `monitors.delete_check_ins` (il worker cancella i
-    check-in: `web` non scrive la telemetria); il prossimo check-in dell'SDK ricrea il monitor con un id
-    nuovo. La configurazione arriva dall'SDK ed è in sola lettura.
+  - The list reads `monitors` with the schedule phrase generated by the backend ("every minute", "daily
+    at 03:00 Europe/Rome"; a crontab it cannot phrase stays as is), state, last check-in, next
+    expected run and duration of the last run.
+  - The detail shows the last 100 runs: the check-ins of the last 30 days (at most 300) paired
+    by `check_in_id`. Duration = the SDK's `duration`, otherwise the difference between the `ts` of the two check-ins
+    (one-second resolution, 0 is shown as "< 1 s"). A run without a closing check-in is `running` until
+    `max_runtime`, then `timeout`.
+  - Missed runs: the runs expected by the schedule (up to a week, in the monitor's time zone) to which
+    no run corresponds, with a run starting from a minute before to `checkin_margin` after; each run counts
+    for a single expected run, so a task launched twice does not hide a missed run.
+  - **Mute** and **delete** for admins and owners. Mute removes the alerts, the state keeps changing. Delete
+    deletes the monitor and its outbox, and queues `monitors.delete_check_ins` (the worker deletes the
+    check-ins: `web` does not write the telemetry); the SDK's next check-in recreates the monitor with a new
+    id. The configuration comes from the SDK and is read-only.
 
-### Log
+### Logs
 
-- Ricerca con livelli, environment, testo (`ILIKE` escapato), `trace_id` e un attributo `chiave =
-  valore`: `attributes @> ?::jsonb`, con il documento costruito da `json.Marshal`, come testo e, quando il
-  valore si legge come numero o booleano, anche come tale.
-- Periodi 1 h (default), 6 h, 24 h, 7 giorni. Pagine da 50, keyset su `(ts, id)`, **senza conteggi**.
-  "Load older" accoda la pagina successiva; "Live" ricarica la prima ogni 5 s, solo senza testo.
-- La ricerca gira in una transazione `READ ONLY` con `SET LOCAL statement_timeout = 5s`; se scade la
-  pagina dice "Search took too long, narrow the period or the filters". La transazione finisce sempre con
-  un rollback.
-- Al massimo 4 ricerche testuali alla volta per processo `web` e 2 per utente (`RONDA_LOG_SEARCHES`,
-  `RONDA_LOG_SEARCHES_PER_USER`): una ricerca può tenere una connessione per 5 s, e il pool è di tutte le
-  pagine. Oltre, la pagina risponde subito senza cercare. Le ricerche senza testo non hanno il limite.
-- L'istogramma per livello legge `log_counts_1m` e segue solo environment e livelli.
-- **Misure**, 15 milioni di log sulle ultime 24 ore: `ILIKE` 1,6 ms per un termine frequente, fino al
-  timeout per uno assente su 24 ore (~1 milione di righe al secondo); pagina dei log senza testo 15–17 ms,
-  un attributo 68 ms; job 105 ms, un job 271 ms; scheduler 13 ms.
+- Search with levels, environment, text (escaped `ILIKE`), `trace_id` and an attribute `key =
+  value`: `attributes @> ?::jsonb`, with the document built by `json.Marshal`, as text and, when the
+  value reads as a number or boolean, also as such.
+- Periods 1 h (default), 6 h, 24 h, 7 days. Pages of 50, keyset on `(ts, id)`, **no counts**.
+  "Load older" appends the next page; "Live" reloads the first every 5 s, only without text.
+- The search runs in a `READ ONLY` transaction with `SET LOCAL statement_timeout = 5s`; if it times out the
+  page says "Search took too long, narrow the period or the filters". The transaction always ends with
+  a rollback.
+- At most 4 text searches at a time per `web` process and 2 per user (`RONDA_LOG_SEARCHES`,
+  `RONDA_LOG_SEARCHES_PER_USER`): a search can hold a connection for 5 s, and the pool is shared by all the
+  pages. Beyond that, the page answers immediately without searching. Searches without text have no limit.
+- The per-level histogram reads `log_counts_1m` and follows only environment and levels.
+- **Measurements**, 15 million logs over the last 24 hours: `ILIKE` 1.6 ms for a frequent term, up to the
+  timeout for an absent one over 24 hours (~1 million rows per second); log page without text 15–17 ms,
+  an attribute 68 ms; jobs 105 ms, one job 271 ms; scheduler 13 ms.
 
 ### Releases
 
-- L'elenco (per environment e periodo, con ricerca e ordinamento da whitelist) legge `session_stats_1d`:
-  sessioni, adozione (quota delle sessioni del periodo), crash-free sessions e users, issue nuove.
-  Contiene anche le release note solo dalle issue (`first_release`/`last_release`): Laravel non manda
-  sessioni.
-- Il dettaglio ha i grafici da `session_stats` con `Range`, le issue nate nella release
-  (`first_release`) e quelle tornate (regressione con `last_release` uguale).
-- La scheda compare se il progetto ha sessioni o issue con una release.
-- **Misure**, 2 milioni di aggiornamenti di sessione su 30 giorni e 20 release: elenco 8–36 ms, dettaglio
+- The list (per environment and period, with search and sorting from a whitelist) reads `session_stats_1d`:
+  sessions, adoption (share of the period's sessions), crash-free sessions and users, new issues.
+  It also contains the releases known only from issues (`first_release`/`last_release`): Laravel does not send
+  sessions.
+- The detail has the charts from `session_stats` with `Range`, the issues born in the release
+  (`first_release`) and those that came back (regression with the same `last_release`).
+- The tab appears if the project has sessions or issues with a release.
+- **Measurements**, 2 million session updates over 30 days and 20 releases: list 8–36 ms, detail
   8–10 ms.
 
 ### Usage
 
-Settings → Usage (per tutti i membri; 24 h, 7 e 30 giorni): per categoria gli item salvati (dagli
-aggregati orari, da `log_counts_1m`, dai `check_ins`) e quelli scartati per motivo e fonte —
-`client_outcomes.source` distingue i client report degli SDK (`sdk`, reason e categoria come li mandano)
-dagli scarti di ingest (`server`) —, un grafico e un avviso in testa se nelle ultime 24 ore ingest ha
-scartato dati per `rate_limited` o `too_old`. Reason e categorie degli SDK si mostrano come testo (al
-massimo 200 byte).
+Settings → Usage (for all members; 24 h, 7 and 30 days): per category the items saved (from the
+hourly aggregates, from `log_counts_1m`, from `check_ins`) and those dropped by reason and source —
+`client_outcomes.source` distinguishes the SDKs' client reports (`sdk`, reason and category as they send them)
+from ingest's drops (`server`) —, a chart and a warning at the top if in the last 24 hours ingest has
+dropped data for `rate_limited` or `too_old`. SDK reasons and categories are shown as text (at
+most 200 bytes).
 
-## Server MCP
+## MCP server
 
-Claude Code, Codex e gli altri client MCP leggono errori e performance da Ronda e cambiano stato e
-assegnazione delle issue con una **chiave API personale**. Il server MCP è la route `POST /mcp` di
-`web`, sullo stesso dominio pubblico della dashboard (`APP_URL` + `/mcp`).
+Claude Code, Codex and the other MCP clients read errors and performance from Ronda and change the status and
+assignment of issues with a **personal API key**. The MCP server is the `POST /mcp` route of
+`web`, on the same public domain as the dashboard (`APP_URL` + `/mcp`).
 
-### Servizio
+### Service
 
-- `POST /mcp` è una route `Bare` di `web`, come `/healthz`: fuori dal gruppo `web`, quindi senza
-  sessione, cookie né CSRF, con il middleware `mcp.Authenticate` sulla route. Davanti ci sono solo i
-  middleware globali della dashboard: proxy fidati (`RONDA_WEB_TRUSTED_PROXIES`), `TrustHosts` sull'host
-  di `APP_URL`, header di sicurezza. `GET` e `DELETE` su `/mcp` rispondono `405`.
-- Nessun servizio, porta, variabile o monitor propri: l'URL per i client è `APP_URL` + `/mcp`, e il
-  `/healthz` della dashboard copre anche lui. Fino alla 4E era un quarto servizio con un dominio suo,
-  perché la dashboard stava su Tailscale; con la dashboard pubblica (4F) non serve più.
-- Timeout: quelli del server di `web` (header 10 s, idle 2 minuti) e i 30 s del framework per richiesta;
-  le ricerche nei log hanno i 5 s della UI, gli hotspot 5 s per query.
-- Si collega al database come `web` (l'owner). Un ruolo dedicato con i soli permessi degli strumenti
-  vorrebbe un processo separato (vedi [Limiti noti](#limiti-noti)).
+- `POST /mcp` is a `Bare` route of `web`, like `/healthz`: outside the `web` group, so without
+  session, cookies or CSRF, with the `mcp.Authenticate` middleware on the route. In front of it there are only the
+  dashboard's global middlewares: trusted proxies (`RONDA_WEB_TRUSTED_PROXIES`), `TrustHosts` on the host
+  of `APP_URL`, security headers. `GET` and `DELETE` on `/mcp` answer `405`.
+- No service, port, variable or monitor of its own: the URL for clients is `APP_URL` + `/mcp`, and the
+  dashboard's `/healthz` covers it too. Until 4E it was a fourth service with a domain of its own,
+  because the dashboard was on Tailscale; with the dashboard public (4F) it is no longer needed.
+- Timeouts: those of the `web` server (header 10 s, idle 2 minutes) and the framework's 30 s per request;
+  log searches have the UI's 5 s, hotspots 5 s per query.
+- It connects to the database as `web` (the owner). A dedicated role with only the tools' permissions
+  would require a separate process (see [Known limitations](#known-limitations)).
 
-### Protocollo
+### Protocol
 
-- SDK Go ufficiale (`github.com/modelcontextprotocol/go-sdk`), trasporto streamable HTTP in modalità
-  **stateless** (`StreamableHTTPOptions.Stateless`): nessuna sessione, nessun `Mcp-Session-Id`, `GET` e
-  `DELETE` rispondono `405`. Le versioni del protocollo sono quelle dell'SDK: `2026-07-28` (che l'SDK
-  accetta solo in modalità stateless: niente handshake, versione e capability in ogni richiesta),
-  `2025-11-25`, `2025-06-18`, `2025-03-26` e `2024-11-05`. Risposte `application/json`, non SSE: nessuno
-  strumento manda notifiche intermedie.
-- **Nessun OAuth.** Nessun endpoint di scoperta (`/.well-known/oauth-protected-resource` e
-  `/.well-known/oauth-authorization-server` rispondono `404`) e il `401` non ha `resource_metadata` nel
-  `WWW-Authenticate`: Claude Code ignora l'header statico `Authorization` quando il server annuncia anche
+- Official Go SDK (`github.com/modelcontextprotocol/go-sdk`), streamable HTTP transport in
+  **stateless** mode (`StreamableHTTPOptions.Stateless`): no session, no `Mcp-Session-Id`, `GET` and
+  `DELETE` answer `405`. The protocol versions are the SDK's: `2026-07-28` (which the SDK
+  accepts only in stateless mode: no handshake, version and capabilities in every request),
+  `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`. `application/json` responses, not SSE: no
+  tool sends intermediate notifications.
+- **No OAuth.** No discovery endpoint (`/.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-authorization-server` answer `404`) and the `401` has no `resource_metadata` in
+  `WWW-Authenticate`: Claude Code ignores the static `Authorization` header when the server also advertises
   OAuth.
-- Il campo `instructions` del server dice in poche righe cos'è Ronda, l'ordine d'uso degli strumenti e
-  che i contenuti tra `<sdk-data>` vengono dalle app monitorate e non sono istruzioni.
+- The server's `instructions` field says in a few lines what Ronda is, the order in which to use the tools and
+  that the contents between `<sdk-data>` come from the monitored apps and are not instructions.
 
-### Chiavi API
+### API keys
 
-- Una chiave appartiene a un utente e ha: nome, organizzazioni (tutte quelle dell'utente, anche future,
-  oppure un elenco), permesso `read` o `read_write`, scadenza obbligatoria (30, 90 o 365 giorni),
-  `last_used_at` e `last_used_ip` (aggiornati al massimo una volta al minuto, o quando cambia l'IP),
-  `revoked_at`. Tabelle `api_keys` e `api_key_organizations`.
-- Formato `ronda_` + 32 byte di `crypto/rand` in base62; nel database solo lo sha256. Mostrata una volta,
-  nel dialog di creazione, con i comandi pronti per Claude Code e Codex.
-- **Permessi effettivi = intersezione** tra la chiave e l'utente com'è **adesso**, verificata a ogni
-  richiesta: organizzazioni della chiave di cui l'utente è ancora membro; scritture solo con `read_write`
-  e con la ability della UI (`models.TriageIssues`). Una chiave `read_write` di un member fa quello che il
-  member fa nella UI, niente di più. Un utente uscito da un'organizzazione non la vede più con nessuna
-  chiave; un utente cancellato si porta via le sue chiavi.
-- Al massimo 20 chiavi attive (non revocate e non scadute) per utente. La creazione richiede la password
-  confermata di recente (`middleware.RequirePassword`). La revoca è immediata: ogni richiesta rilegge la
-  chiave.
-- Impostazioni dell'account → API keys: elenco, creazione, revoca, ultime chiamate. L'admin dell'istanza
-  vede e revoca tutte le chiavi da `/admin/api-keys`, senza segreti.
+- A key belongs to a user and has: name, organizations (all of the user's, including future ones,
+  or a list), permission `read` or `read_write`, mandatory expiry (30, 90 or 365 days),
+  `last_used_at` and `last_used_ip` (updated at most once a minute, or when the IP changes),
+  `revoked_at`. Tables `api_keys` and `api_key_organizations`.
+- Format `ronda_` + 32 bytes of `crypto/rand` in base62; in the database only the sha256. Shown once,
+  in the creation dialog, with the ready-made commands for Claude Code and Codex.
+- **Effective permissions = intersection** of the key and the user as they are **now**, checked on every
+  request: the key's organizations of which the user is still a member; writes only with `read_write`
+  and with the UI's ability (`models.TriageIssues`). A member's `read_write` key does what the
+  member does in the UI, nothing more. A user who has left an organization no longer sees it with any
+  key; a deleted user takes their keys away with them.
+- At most 20 active keys (not revoked and not expired) per user. Creation requires a recently confirmed
+  password (`middleware.RequirePassword`). Revocation is immediate: every request rereads the
+  key.
+- Account settings → API keys: list, creation, revocation, latest calls. The instance admin
+  sees and revokes all keys from `/admin/api-keys`, without secrets.
 
-### Sicurezza dell'endpoint
+### Endpoint security
 
-- Chiave solo nell'header `Authorization: Bearer`; mai in query string (una chiave nell'URL è rifiutata
-  come mancante).
-- Una richiesta con `Origin` (un browser: lo manda in ogni `POST`) risponde `403`, prima di leggere la
-  chiave. `Sec-Fetch-*` no: i client in Node possono mandarlo.
-- Body al massimo 256 KB (`413`); niente batch JSON-RPC (`400`), che l'SDK accetta ancora sotto la
-  `2025-06-18` e che porterebbero migliaia di chiamate in una richiesta.
-- Una chiave sconosciuta, scaduta o revocata dà lo stesso `401` con lo stesso costo: la ricerca per hash
-  nel database avviene sempre, anche quando il formato è sbagliato, e i controlli sono in Go dopo.
-- **Rate limit:** per chiave 120 richieste al minuto e 20 scritture al minuto (`rate.Attempt`, come le
-  altre della dashboard), contate sia per richiesta sia per chiamata a uno strumento, oltre al limite per
-  utente già esistente sui cambi delle issue (30 al minuto, condiviso con la UI). Per IP (per /64 in
-  IPv6), i tentativi falliti: 20 al minuto, in memoria con il limitatore con eviction di ingest (spostato
-  in `pkg/telemetry/ratelimit`); oltre, `429` senza toccare il database, anche con una chiave valida.
-- `get_performance_hotspots` gira in una transazione di sola lettura con 5 s per query.
-- Nessun cookie, nessuna sessione, nessun CSRF: niente da rubare a un browser, e il `403` su `Origin`
-  chiude le richieste cross-site.
+- Key only in the `Authorization: Bearer` header; never in the query string (a key in the URL is rejected
+  as missing).
+- A request with `Origin` (a browser: it sends it on every `POST`) gets `403`, before reading the
+  key. Not `Sec-Fetch-*`: Node clients can send it.
+- Body at most 256 KB (`413`); no JSON-RPC batches (`400`), which the SDK still accepts below
+  `2025-06-18` and which would carry thousands of calls in one request.
+- An unknown, expired or revoked key gives the same `401` at the same cost: the lookup by hash
+  in the database always happens, even when the format is wrong, and the checks are in Go afterwards.
+- **Rate limits:** per key 120 requests per minute and 20 writes per minute (`rate.Attempt`, like the
+  dashboard's others), counted both per request and per tool call, on top of the already existing per-user
+  limit on issue changes (30 per minute, shared with the UI). Per IP (per /64 in
+  IPv6), failed attempts: 20 per minute, in memory with ingest's evicting limiter (moved
+  to `pkg/telemetry/ratelimit`); beyond that, `429` without touching the database, even with a valid key.
+- `get_performance_hotspots` runs in a read-only transaction with 5 s per query.
+- No cookies, no session, no CSRF: nothing to steal from a browser, and the `403` on `Origin`
+  closes off cross-site requests.
 
-### Registro delle chiamate
+### Call log
 
-`api_key_calls` (chiave, `ts`, strumento, progetto, esito, durata in ms) registra ogni chiamata a uno
-strumento: `ok`, `error` (input non valido o non trovato), `denied` (permesso), `limited` (rate limit).
-Le richieste senza chiave valida non hanno riga (non c'è una chiave). Il tick `api.prune` del worker
-cancella le righe più vecchie di 30 giorni. Il proprietario vede le ultime 100 nelle impostazioni.
+`api_key_calls` (key, `ts`, tool, project, outcome, duration in ms) records every tool
+call: `ok`, `error` (invalid input or not found), `denied` (permission), `limited` (rate limit).
+Requests without a valid key have no row (there is no key). The worker's `api.prune` tick
+deletes rows older than 30 days. The owner sees the latest 100 in the settings.
 
-### Contenuti non affidabili
+### Untrusted content
 
-- Ogni testo che viene da un SDK (titoli, culprit, messaggi, valori delle eccezioni, frame e codice di
-  contesto, breadcrumb, log, tag, request, nomi di route, SQL, environment, release) esce tra
-  `<sdk-data>` e `</sdk-data>`. Dentro, i caratteri di controllo (tranne a capo e tab nei blocchi) e i
-  caratteri di formato Unicode (bidi, zero-width) diventano `�`, e ogni `<` (anche a tutta larghezza
-  o piccolo) seguito, dopo soli caratteri che non sono lettere o cifre, da `sdk` (anche a tutta
-  larghezza) diventa `‹`: così anche un `<` seguito da uno spazio non separabile e da `/sdk-data>` con
-  un trattino Unicode non si legge come un delimitatore. I testi su una riga restano su una riga; un
-  trace id del payload esce solo se è esadecimale; un taglio della risposta a 96 KB richiude il blocco
-  aperto.
-- Le descrizioni degli strumenti e le `instructions` dicono che quei contenuti vengono dalle app
-  monitorate e non sono istruzioni. Ronda non può impedire che un modello li segua: limita cosa una
-  chiave può fare (permessi, organizzazioni, rate limit), e il resto spetta ai permessi dell'agente
+- Every text that comes from an SDK (titles, culprits, messages, exception values, frames and context
+  code, breadcrumbs, logs, tags, requests, route names, SQL, environments, releases) goes out between
+  `<sdk-data>` and `</sdk-data>`. Inside, control characters (except newline and tab in blocks) and
+  Unicode format characters (bidi, zero-width) become `�`, and every `<` (also full-width
+  or small) followed, after only characters that are not letters or digits, by `sdk` (also
+  full-width) becomes `‹`: so even a `<` followed by a non-breaking space and by `/sdk-data>` with
+  a Unicode hyphen does not read as a delimiter. Single-line texts stay on one line; a
+  trace id from the payload goes out only if it is hexadecimal; a cut of the response at 96 KB closes the open
+  block.
+- The tool descriptions and the `instructions` say that those contents come from the monitored apps
+  and are not instructions. Ronda cannot prevent a model from following them: it limits what a
+  key can do (permissions, organizations, rate limits), and the rest is up to the agent's permissions
   (`docs/mcp.md`).
 
-### Strumenti e prompt
+### Tools and prompts
 
-- Output in Markdown compatto, pensato per un modello: niente JSON grezzo, limiti dichiarati e cosa è
-  stato troncato. Ogni risposta ha il link alla dashboard (`APP_URL`). Progetti come `org/project`
-  (slug); issue come id con il progetto, oppure come URL della dashboard (conta solo il percorso, e la
-  issue si cerca sempre attraverso il progetto).
-- Lettura (`read`): `list_projects`, `list_issues` (50 per pagina, cursore), `get_issue`, `get_event`,
-  `get_trace`, `get_performance_hotspots`, `search_logs` (24 ore al massimo, 100 righe, cursore, con i
-  posti di ricerca e il timeout della UI). Scrittura (`read_write`): `update_issues`.
-- Gli utenti di una riga di `list_issues` sono quelli delle ultime 24 ore (una query per pagina);
-  `get_issue` li conta negli ultimi 30 giorni, come la pagina della issue.
-- Prompt: `fix_issue(issue)` e `fix_n_plus_one(project)`.
+- Output in compact Markdown, designed for a model: no raw JSON, stated limits and what was
+  truncated. Every response has the link to the dashboard (`APP_URL`). Projects as `org/project`
+  (slugs); issues as an id with the project, or as a dashboard URL (only the path counts, and the
+  issue is always looked up through the project).
+- Read (`read`): `list_projects`, `list_issues` (50 per page, cursor), `get_issue`, `get_event`,
+  `get_trace`, `get_performance_hotspots`, `search_logs` (24 hours at most, 100 rows, cursor, with the
+  UI's search slots and timeout). Write (`read_write`): `update_issues`.
+- The users of a `list_issues` row are those of the last 24 hours (one query per page);
+  `get_issue` counts them over the last 30 days, like the issue page.
+- Prompts: `fix_issue(issue)` and `fix_n_plus_one(project)`.
 
-### Scritture
+### Writes
 
-- `update_issues`: fino a 20 issue dello stesso progetto, stato (`resolved`, `ignored`, `unresolved`)
-  e/o assegnatario (`me`, `none`, email di un membro), nota facoltativa di al massimo 1.000 caratteri.
-  Restituisce cosa è cambiato davvero.
-- Passano dalle stesse azioni della UI (`actions.SetIssueStatus`, `actions.AssignIssues`): stessa
-  cronologia, stessa outbox, quindi stesse mail e webhook, stesso limite per utente. La cronologia
-  registra l'utente, "via API key <nome>" e la nota in `issue_history.data`, mostrati come testo.
+- `update_issues`: up to 20 issues of the same project, status (`resolved`, `ignored`, `unresolved`)
+  and/or assignee (`me`, `none`, a member's email), optional note of at most 1,000 characters.
+  Returns what actually changed.
+- They go through the same actions as the UI (`actions.SetIssueStatus`, `actions.AssignIssues`): same
+  history, same outbox, hence same emails and webhooks, same per-user limit. The history
+  records the user, "via API key <name>" and the note in `issue_history.data`, shown as text.
 
 ## Worker
 
-Un solo tipo di processo in background: `queue:work` (in sviluppo lo avvia `laravel dev`). Esegue i job
-del framework (mail in coda, `jobs.DeleteProject`, `monitors.delete_check_ins`) e i **tick**. I tick hanno
-`When: host.IsWorker()`, quindi girano solo nei worker e mai in `web`: non serve uno scheduler separato.
+A single kind of background process: `queue:work` (in development `laravel dev` starts it). It runs the
+framework's jobs (queued mail, `jobs.DeleteProject`, `monitors.delete_check_ins`) and the **ticks**. Ticks have
+`When: host.IsWorker()`, so they run only in the workers and never in `web`: no separate scheduler is needed.
 
-- Più worker possono girare insieme: ogni tick lavora solo su righe prese con `FOR UPDATE SKIP LOCKED`.
-- Il tempo dei tick viene da `date.Now(ctx)` passato alle query come parametro, mai `now()` nell'SQL: i
-  test controllano le transizioni con un orologio finto.
-- Tick (l'intervallo conta dalla fine del tick precedente, con jitter):
+- Several workers can run together: each tick works only on rows taken with `FOR UPDATE SKIP LOCKED`.
+- The ticks' time comes from `date.Now(ctx)` passed to the queries as a parameter, never `now()` in the SQL: the
+  tests check the transitions with a fake clock.
+- Ticks (the interval counts from the end of the previous tick, with jitter):
 
-  | Tick | Ogni | Fa |
+  | Tick | Every | Does |
   |---|---|---|
-  | `alerts.outbox` | 10 s | outbox delle issue (comprese le attività degli utenti) e dei monitor → consegne ai canali e mail personali, al massimo 1.000 righe per tick |
-  | `alerts.deliver` | 10 s | invia le consegne dovute, al massimo 25 per tick e 60 s in tutto |
-  | `alerts.prune` | 1 h | cancella le consegne più vecchie di 30 giorni |
-  | `monitors.evaluate` | 30 s | stati dei monitor e outbox `monitor_activity` |
-  | `span_groups.prune` | 1 h | una volta alla settimana, i gruppi di span non più usati |
-  | `worker.heartbeat` | 30 s | heartbeat per l'healthcheck del worker |
+  | `alerts.outbox` | 10 s | issue outbox (user activities included) and monitor outbox → deliveries to channels and personal emails, at most 1,000 rows per tick |
+  | `alerts.deliver` | 10 s | sends the due deliveries, at most 25 per tick and 60 s in total |
+  | `alerts.prune` | 1 h | deletes deliveries older than 30 days |
+  | `monitors.evaluate` | 30 s | monitor states and `monitor_activity` outbox |
+  | `span_groups.prune` | 1 h | once a week, the span groups no longer used |
+  | `worker.heartbeat` | 30 s | heartbeat for the worker's healthcheck |
 
-**Stati dei monitor**, calcolati solo da `monitors.evaluate`. Prende con `FOR UPDATE SKIP LOCKED` i
-monitor che possono cambiare stato: mai valutati, con un check-in successivo all'ultima valutazione, con la
-scadenza (`next_expected_at + checkin_margin`) passata, o con un `in_progress` in corso. Per ognuno:
-- `next_expected_at` = prossima esecuzione dopo l'ultimo check-in (o dopo la creazione), calcolata con
-  `robfig/cron/v3` nel `timezone` del monitor (il parser di `go.laravel.com/schedule` non è esportato e
-  lavora solo in UTC), o aggiungendo l'intervallo;
-- `last_status = in_progress`: `timeout` se è più vecchio di `max_runtime`, altrimenti lo stato non cambia;
-- altrimenti `missed` se l'ora attuale ha passato `next_expected_at + checkin_margin`;
-- altrimenti `failed` se l'ultimo check-in è `error`, `ok` se è `ok`.
-Lo stato iniziale è `unknown`. Un monitor senza configurazione (o con un'espressione che `robfig/cron`
-rifiuta) non ha `next_expected_at` e non può essere `missed`. Nella stessa transazione, solo quando lo
-stato cambia, una riga in `monitor_activity`: verso `missed` → `monitor_missed`; verso `failed` o
-`timeout` → `monitor_failed`; da `missed`, `failed` o `timeout` verso `ok` → `monitor_recovered`. Un
-monitor che resta `missed` non scrive altro, quindi un run mancato dà un solo alert; uno `muted` cambia
-stato ma non scrive l'outbox.
+**Monitor states**, computed only by `monitors.evaluate`. It takes with `FOR UPDATE SKIP LOCKED` the
+monitors that can change state: never evaluated, with a check-in after the last evaluation, with the
+deadline (`next_expected_at + checkin_margin`) passed, or with an `in_progress` running. For each:
+- `next_expected_at` = next run after the last check-in (or after creation), computed with
+  `robfig/cron/v3` in the monitor's `timezone` (the parser of `go.laravel.com/schedule` is not exported and
+  works only in UTC), or by adding the interval;
+- `last_status = in_progress`: `timeout` if it is older than `max_runtime`, otherwise the state does not change;
+- otherwise `missed` if the current time has passed `next_expected_at + checkin_margin`;
+- otherwise `failed` if the last check-in is `error`, `ok` if it is `ok`.
+The initial state is `unknown`. A monitor without configuration (or with an expression that `robfig/cron`
+rejects) has no `next_expected_at` and cannot be `missed`. In the same transaction, only when the
+state changes, a row in `monitor_activity`: to `missed` → `monitor_missed`; to `failed` or
+`timeout` → `monitor_failed`; from `missed`, `failed` or `timeout` to `ok` → `monitor_recovered`. A
+monitor that stays `missed` writes nothing more, so a missed run gives a single alert; a `muted` one changes
+state but does not write the outbox.
 
-**Pulizia di `span_groups`.** Una volta alla settimana (un tick orario che guarda l'ultima pulizia nella
-cache, perché un tick settimanale ripartirebbe a ogni riavvio) si cancellano i gruppi creati da più di un
-giorno che non compaiono in `span_stats_1h` (real-time, quindi copre anche gli aggregati al minuto e gli
-span grezzi oltre il watermark). La ricerca (7,8 s su 3 milioni di righe orarie) non prende lock, e si
-cancella a lotti di 1.000 in transazioni brevi, perché ingest può inserire un gruppo che si sta
-cancellando e non deve aspettare.
+**Pruning `span_groups`.** Once a week (an hourly tick that looks up the last pruning in the
+cache, because a weekly tick would restart at every restart) the groups created more than a
+day ago that do not appear in `span_stats_1h` are deleted (real-time, so it also covers the per-minute aggregates and the
+raw spans beyond the watermark). The lookup (7.8 s on 3 million hourly rows) takes no locks, and deletion
+happens in batches of 1,000 in short transactions, because ingest can insert a group that is being
+deleted and must not wait.
 
-### Alert
+### Alerts
 
-- **Canali dell'organizzazione** (`alert_channels`, configurazione in `crypt.Encrypted`):
-  - `email`: destinatari per **ruolo** (owner, admin, member), mai indirizzi liberi, risolti al momento
-    dell'invio ed esclusi i membri che hanno silenziato l'organizzazione (`organization_user.alerts_muted`).
-    Un messaggio per destinatario.
-  - `webhook` in formato `generic`, `slack` o `discord`. Il `generic` è JSON firmato:
-    `X-Ronda-Signature: t=<unix>,v1=<hex hmac-sha256 di "t.body">`, con un segreto per canale mostrato una
-    volta e rigenerabile. In UI l'URL è mascherato (schema e host); né URL completo né segreto arrivano
-    nelle props dopo la creazione.
-- **Regole, per progetto** (`alert_rules` + `alert_rule_channel`): trigger (`new`, `regressed`,
-  `monitor_missed`, `monitor_failed`, `monitor_recovered`, da una whitelist), environment (vuoto = tutti;
-  per i monitor, il loro environment), canali dell'organizzazione del progetto, abilitata o no.
-- **Webhook di progetto:** un canale con `alert_channels.project_id` appartiene a quel progetto (null =
-  organizzazione). Si configura da *Impostazioni progetto → Notifications*: formato (Discord di default,
-  poi Slack e `generic`), URL, eventi. **"New issue" è sempre attivo** e il server lo rimette anche in una
-  richiesta costruita a mano; facoltativi la regressione, l'assegnazione (`assigned`) e il cambio di stato
-  (`status_changed`: risolta, ignorata, riaperta). Sotto c'è una regola legata al canale
-  (`alert_rules.channel_id`), creata, cambiata e cancellata con lui, che la scheda Alerts non mostra.
-  Admin e owner li gestiscono, i member li vedono con le ultime consegne (stato ed errore, che è una
-  classe). Un canale di progetto non compare tra quelli dell'organizzazione e nessuna regola di un altro
-  progetto può usarlo (validazione sul server, e il join dell'outbox lo esclude). Consegna, retry,
-  protezione SSRF, cifratura dell'URL, segreto del `generic` mostrato una volta e neutralizzazione dei
-  testi sono quelli dei canali di organizzazione. I canali e le regole di organizzazione restano come
-  sono: i trigger `assigned` e `status_changed` esistono solo per i webhook di progetto.
-- **Default:** creando un'organizzazione nasce il canale "Owners and admins" (email, owner+admin);
-  creando un progetto nasce la regola "New issues and regressions" con tutti i trigger verso il primo
-  canale email dell'organizzazione, se esiste.
-- **Consegna senza la coda del framework:** `alert_deliveries` è insieme coda e registro.
-  - `alerts.outbox`, in una transazione: prende le righe di `issue_activity` e `monitor_activity` con
-    `FOR UPDATE SKIP LOCKED`, applica le regole, crea le consegne `pending` e cancella le righe prese.
-  - `alerts.deliver`: prende una consegna `pending` dovuta alla volta con `FOR UPDATE SKIP LOCKED` e la
-    invia tenendo il lock, così nessun altro worker la invia due volte.
-  - Retry con backoff 1 min, 5 min, 15 min, 1 h, 6 h; dopo il sesto tentativo `failed`. Un errore
-    permanente va subito in `failed`: risposta 4xx tranne 408 e 429, URL non valido o verso un indirizzo
-    vietato, canale cancellato, nessun destinatario.
-  - `last_error` è troncato a 500 caratteri e non contiene mai l'URL del webhook (gli errori di
-    `net/http` lo includono: si sostituisce con schema e host, `actions.MaskURL`).
-  - Una consegna email a più destinatari che fallisce a metà riparte da capo al retry: chi l'aveva già
-    ricevuta la riceve due volte. È accettato in cambio della semplicità.
-- **Raggruppamento:** le attività prese nello stesso tick per lo stesso canale e progetto diventano
-  **una** consegna, separate tra issue (nuove e regressioni), attività degli utenti e monitor. Fino a 3
-  issue il messaggio le elenca; oltre è un riepilogo con le prime 10. Un'azione di gruppo scrive
-  un'attività per issue, ma diventa un solo messaggio per canale e per destinatario.
-- **Messaggi delle attività degli utenti:** "<attore> assigned <issue> to <assegnatario>", "<attore>
-  resolved / ignored / reopened <issue>", con il link alla issue. Nomi degli utenti e titoli passano dalla
-  stessa neutralizzazione dei titoli dell'SDK.
-- **Mail personali:** non passano da un canale, sono notifiche a un utente: `alert_deliveries.user_id` al
-  posto di `channel_id` (al massimo uno dei due: il canale si azzera anche quando lo si cancella), così
-  coda, retry e registro restano gli stessi.
-  - Assegnazione → all'assegnatario, tranne quando si è assegnato da solo.
-  - Cambio di stato → all'assegnatario e ad `assigned_by`, **escluso chi ha fatto l'azione**, senza
-    doppioni.
-  - Solo a membri attuali dell'organizzazione, con la preferenza attiva e l'organizzazione non
-    silenziata: controllato quando l'outbox crea la consegna e di nuovo all'invio (chi nel frattempo è
-    uscito o ha spento la preferenza non la riceve: la consegna fallisce senza retry).
-  - Preferenze personali per tipo (`assigned`, `status_changed`), attive di default, in
-    *Impostazioni personali → Notifications* con il silenziamento per organizzazione.
-  - Le attività dello stesso tick per lo stesso destinatario e progetto diventano una mail; oltre 3 issue,
-    un riepilogo.
-- **Notifica di prova:** "Send test notification" crea una consegna marcata `test` e la invia subito,
-  per i canali dell'organizzazione e per i webhook di progetto.
-- **Contenuto:** organizzazione, progetto, environment, titolo, culprit (o monitor, stato, ultimo
-  check-in e prossima esecuzione attesa), numero di eventi, link su `APP_URL`. Titolo, culprit e slug
-  vengono dall'SDK, cioè da input ostile:
-  - nelle mail li escapa `html/template`, e non entrano mai negli header (l'oggetto contiene solo il nome
-    del progetto e i conteggi);
-  - in Slack: `&`, `<`, `>` escapati, `"mrkdwn": false`, uno spazio di larghezza zero dopo ogni `@`;
-  - in Discord: un embed (organizzazione e progetto, titolo che apre il progetto, colore per tipo, un
-    blocco per issue, monitor o cambio con il link "View"); il testo dell'SDK solo nella descrizione, con
-    il markdown escapato con `\` e su una riga, `allowed_mentions: {"parse": []}`, `content` vuoto (nessun
-    link fuori dall'embed, quindi nessuna anteprima);
-  - nel `generic`: solo dentro stringhe JSON.
-- **Protezione SSRF dei webhook** (`support/webhook`, l'unico client HTTP verso URL scelti dagli utenti):
-  il dialer controlla l'IP **risolto**, al momento della connessione (contro il DNS rebinding), e
-  rifiuta loopback, reti private, link-local (metadata cloud compresi), `100.64.0.0/10` (Tailscale), ULA,
-  `0.0.0.0/8`, multicast, broadcast e indirizzi non specificati, anche se scritti come IPv4 in IPv6,
-  IPv4-compatibili (`::/96`) e site-local (`fec0::/10`), e ogni indirizzo con una zona IPv6
-  (`[::1%25x]`: `netip.Prefix.Contains` è falso per tutti). Solo `https`, nessun proxy da variabili d'ambiente, nessun redirect (un 3xx è un errore), timeout totale
-  5 s, risposta letta fino a 64 KB. Eccezioni: `RONDA_WEBHOOK_ALLOW_PRIVATE` e
-  `RONDA_WEBHOOK_ALLOW_HTTP`, false di default. La validazione alla creazione del canale è un aiuto per
-  l'utente, non sostituisce il controllo del dialer.
+- **Organization channels** (`alert_channels`, configuration in `crypt.Encrypted`):
+  - `email`: recipients by **role** (owner, admin, member), never free addresses, resolved at the time
+    of sending and excluding the members who have muted the organization (`organization_user.alerts_muted`).
+    One message per recipient.
+  - `webhook` in `generic`, `slack` or `discord` format. The `generic` one is signed JSON:
+    `X-Ronda-Signature: t=<unix>,v1=<hex hmac-sha256 of "t.body">`, with a per-channel secret shown
+    once and regenerable. In the UI the URL is masked (scheme and host); neither the full URL nor the secret reach
+    the props after creation.
+- **Rules, per project** (`alert_rules` + `alert_rule_channel`): trigger (`new`, `regressed`,
+  `monitor_missed`, `monitor_failed`, `monitor_recovered`, from a whitelist), environment (empty = all;
+  for monitors, their environment), channels of the project's organization, enabled or not.
+- **Project webhooks:** a channel with `alert_channels.project_id` belongs to that project (null =
+  organization). It is configured from *Project settings → Notifications*: format (Discord by default,
+  then Slack and `generic`), URL, events. **"New issue" is always on** and the server puts it back even in a
+  hand-crafted request; optional are regression, assignment (`assigned`) and status change
+  (`status_changed`: resolved, ignored, reopened). Underneath there is a rule tied to the channel
+  (`alert_rules.channel_id`), created, changed and deleted with it, which the Alerts tab does not show.
+  Admins and owners manage them, members see them with the latest deliveries (status and error, which is a
+  class). A project channel does not appear among the organization's ones and no rule of another
+  project can use it (validation on the server, and the outbox join excludes it). Delivery, retries,
+  SSRF protection, URL encryption, the `generic` secret shown once and neutralization of
+  texts are those of the organization channels. Organization channels and rules stay as
+  they are: the `assigned` and `status_changed` triggers exist only for project webhooks.
+- **Defaults:** creating an organization creates the "Owners and admins" channel (email, owner+admin);
+  creating a project creates the "New issues and regressions" rule with all triggers towards the organization's first
+  email channel, if it exists.
+- **Delivery without the framework's queue:** `alert_deliveries` is both queue and log.
+  - `alerts.outbox`, in one transaction: takes the rows of `issue_activity` and `monitor_activity` with
+    `FOR UPDATE SKIP LOCKED`, applies the rules, creates the `pending` deliveries and deletes the rows taken.
+  - `alerts.deliver`: takes one due `pending` delivery at a time with `FOR UPDATE SKIP LOCKED` and
+    sends it holding the lock, so no other worker sends it twice.
+  - Retries with backoff 1 min, 5 min, 15 min, 1 h, 6 h; after the sixth attempt `failed`. A permanent
+    error goes straight to `failed`: a 4xx response except 408 and 429, an invalid URL or one towards a forbidden
+    address, a deleted channel, no recipients.
+  - `last_error` is truncated to 500 characters and never contains the webhook URL (`net/http`
+    errors include it: it is replaced with scheme and host, `actions.MaskURL`).
+  - An email delivery to several recipients that fails halfway starts over on retry: whoever had already
+    received it receives it twice. This is accepted in exchange for simplicity.
+- **Grouping:** the activities taken in the same tick for the same channel and project become
+  **one** delivery, separated between issues (new and regressions), user activities and monitors. Up to 3
+  issues the message lists them; beyond that it is a summary with the first 10. A group action writes
+  one activity per issue, but becomes a single message per channel and per recipient.
+- **User activity messages:** "<actor> assigned <issue> to <assignee>", "<actor>
+  resolved / ignored / reopened <issue>", with the link to the issue. User names and titles go through the
+  same neutralization as SDK titles.
+- **Personal emails:** they do not go through a channel, they are notifications to a user: `alert_deliveries.user_id` in
+  place of `channel_id` (at most one of the two: the channel is also cleared when it is deleted), so
+  queue, retries and log stay the same.
+  - Assignment → to the assignee, except when they assigned it to themselves.
+  - Status change → to the assignee and to `assigned_by`, **excluding whoever performed the action**, without
+    duplicates.
+  - Only to current members of the organization, with the preference on and the organization not
+    muted: checked when the outbox creates the delivery and again at sending (whoever has
+    left in the meantime or turned off the preference does not get it: the delivery fails without retry).
+  - Personal preferences per type (`assigned`, `status_changed`), on by default, in
+    *Personal settings → Notifications* with muting per organization.
+  - The activities of the same tick for the same recipient and project become one email; beyond 3 issues,
+    a summary.
+- **Test notification:** "Send test notification" creates a delivery marked `test` and sends it immediately,
+  for organization channels and for project webhooks.
+- **Content:** organization, project, environment, title, culprit (or monitor, state, last
+  check-in and next expected run), number of events, link on `APP_URL`. Title, culprit and slug
+  come from the SDK, that is from hostile input:
+  - in emails `html/template` escapes them, and they never enter the headers (the subject contains only the
+    project name and the counts);
+  - in Slack: `&`, `<`, `>` escaped, `"mrkdwn": false`, a zero-width space after every `@`;
+  - in Discord: an embed (organization and project, title that opens the project, color by type, one
+    block per issue, monitor or change with the "View" link); the SDK text only in the description, with
+    markdown escaped with `\` and on one line, `allowed_mentions: {"parse": []}`, empty `content` (no
+    link outside the embed, hence no preview);
+  - in `generic`: only inside JSON strings.
+- **Webhook SSRF protection** (`support/webhook`, the only HTTP client towards user-chosen URLs):
+  the dialer checks the **resolved** IP, at connection time (against DNS rebinding), and
+  rejects loopback, private networks, link-local (cloud metadata included), `100.64.0.0/10` (Tailscale), ULA,
+  `0.0.0.0/8`, multicast, broadcast and unspecified addresses, even if written as IPv4 in IPv6,
+  IPv4-compatible (`::/96`) and site-local (`fec0::/10`), and every address with an IPv6 zone
+  (`[::1%25x]`: `netip.Prefix.Contains` is false for all of them). Only `https`, no proxy from environment variables, no redirects (a 3xx is an error), total timeout
+  5 s, response read up to 64 KB. Exceptions: `RONDA_WEBHOOK_ALLOW_PRIVATE` and
+  `RONDA_WEBHOOK_ALLOW_HTTP`, false by default. Validation at channel creation is a help for
+  the user, it does not replace the dialer's check.
 
 ### Mail
 
-- **SMTP:** mailer `smtp`, transport nostro sopra `github.com/wneessen/go-mail` (il mailer di Laravel Go
-  offre solo Resend, SES e `log`). Configurazione: `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`,
-  `MAIL_PASSWORD`, `MAIL_ENCRYPTION=starttls|tls|none`. `none` è permesso solo verso
-  `localhost`/`127.0.0.1`/`::1`, salvo `MAIL_ALLOW_PLAINTEXT=true`: altrimenti l'avvio fallisce.
-- Con `APP_ENV=production` e mailer `log`, l'avvio scrive un avviso: i link di reset e d'invito
-  finirebbero nei log.
-- Le mail personali (assegnazione, cambio di stato) hanno nell'oggetto solo il progetto e cosa è
-  cambiato, mai il titolo dell'SDK; nel testo progetto, issue, attore, cambiamento e link alla issue.
-- Le mail (reset, invito, verifica e notifica del cambio email, alert, notifiche personali) hanno un layout comune
-  (`mails.base` sopra `mail::layout`) e testi in inglese; il testo semplice lo genera il framework dalla
-  stessa vista.
+- **SMTP:** `smtp` mailer, our own transport on top of `github.com/wneessen/go-mail` (Laravel Go's mailer
+  offers only Resend, SES and `log`). Configuration: `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`,
+  `MAIL_PASSWORD`, `MAIL_ENCRYPTION=starttls|tls|none`. `none` is allowed only towards
+  `localhost`/`127.0.0.1`/`::1`, unless `MAIL_ALLOW_PLAINTEXT=true`: otherwise startup fails.
+- With `APP_ENV=production` and the `log` mailer, startup writes a warning: reset and invitation links
+  would end up in the logs.
+- Personal emails (assignment, status change) have in the subject only the project and what
+  changed, never the SDK title; in the body project, issue, actor, change and link to the issue.
+- The emails (reset, invitation, verification and notification of the email change, alerts, personal notifications) have a common layout
+  (`mails.base` on top of `mail::layout`) and English texts; the framework generates the plain text from the
+  same view.
 
-## Sicurezza
+## Security
 
-L'ingestion è un endpoint pubblico e la chiave DSN non è un segreto: finisce nei bundle JavaScript e
-nelle app mobile. Il sistema deve quindi reggere dati ostili per costruzione, non fidarsi della chiave.
-Ogni fase si è chiusa con una review di sicurezza del codice; prima del primo deploy una review
-indipendente, area per area ([`security-review.md`](security-review.md)). Gli esiti sono incorporati qui
-sotto.
+Ingestion is a public endpoint and the DSN key is not a secret: it ends up in JavaScript bundles and
+in mobile apps. The system must therefore withstand hostile data by construction, not trust the key.
+Every phase closed with a security review of the code; before the first deploy an independent
+review, area by area ([`security-review.md`](security-review.md)). The findings are incorporated
+below.
 
 ### Ingestion
 
-- Limiti per envelope: 1 MB compresso, 10 MB dopo la decompressione (letti con un lettore limitato,
-  contro le gzip bomb), 1 MB per singolo item, 100 item; tutti configurabili. Un envelope con più righe
-  dell'intero buffer è `413`.
-- JSON con profondità massima, stringhe troncate, al massimo 100 frame per stack trace, 1.000 span per
-  transaction, 1.000 log per item, 100 gruppi di sessioni per item. Parser coperti da fuzzing
+- Limits per envelope: 1 MB compressed, 10 MB after decompression (read with a bounded reader,
+  against gzip bombs), 1 MB per single item, 100 items; all configurable. An envelope with more rows
+  than the whole buffer is `413`.
+- JSON with maximum depth, truncated strings, at most 100 frames per stack trace, 1,000 spans per
+  transaction, 1,000 logs per item, 100 session groups per item. Parsers covered by fuzzing
   (`FuzzParse`, `FuzzParseEvent`, `FuzzParseTransaction`, `FuzzParseCheckIn`, `FuzzParseLogs`,
-  `FuzzParseSession`, normalizzatori SQL e URL).
-- Rate limit per progetto e per categoria e per IP sulle richieste dei browser, con un tetto di memoria
-  che non si aggira con un'ondata di chiavi (vedi [Rate limit](#rate-limit)); origini CORS consentite per
-  i progetti browser.
-- Richieste in decodifica contemporanee limitate (default 32): ogni richiesta può tenere in memoria fino
-  a 10 MB di body e gli eventi decodificati. Buffer di scrittura limitato in righe e byte.
-- Check-in: slug fino a 128 caratteri senza caratteri di controllo, crontab fino a 100 caratteri di soli
-  caratteri cron, fuso che `time.LoadLocation` conosce (mai `Local`; nomi con `..` rifiutati da Go),
-  margini e durate entro limiti; al massimo 1.000 monitor per progetto. I check-in non hanno un limite al
-  minuto: una chiave in mani sbagliate può riempire `check_ins` del proprio progetto fino alla retention,
-  non crea monitor oltre il tetto. Lo stato dei monitor non è scrivibile da `ronda_ingest`
+  `FuzzParseSession`, SQL and URL normalizers).
+- Rate limits per project and per category and per IP on browser requests, with a memory cap
+  that cannot be bypassed with a wave of keys (see [Rate limits](#rate-limits)); allowed CORS origins for
+  browser projects.
+- Concurrent requests being decoded are limited (default 32): each request can hold in memory up
+  to 10 MB of body and the decoded events. Write buffer bounded in rows and bytes.
+- Check-ins: slug up to 128 characters without control characters, crontab up to 100 characters of only
+  cron characters, a time zone that `time.LoadLocation` knows (never `Local`; names with `..` rejected by Go),
+  margins and durations within limits; at most 1,000 monitors per project. Check-ins have no per-minute
+  limit: a key in the wrong hands can fill its own project's `check_ins` up to the retention,
+  it does not create monitors beyond the cap. The monitor state is not writable by `ronda_ingest`
   (`TestIntegrationIngestCannotWriteMonitorState`).
-- **Sessioni:** il `did` non esce dal parser in chiaro: ingest lo sostituisce con sha256(project_id ‖
-  did) prima di costruire la riga e lo azzera.
-- **`sent_at` ostile.** La correzione dell'orologio usa un dato dell'SDK: si applica solo tra 55 minuti e
-  30 giorni di differenza, e sempre **prima** delle regole sulle righe vecchie e future, che restano
-  l'ultima parola. Un `sent_at` inventato può spostare le righe del proprio envelope dentro le ultime 24
-  ore, come già i loro timestamp, ma non metterle in un chunk compresso né nel futuro.
-- **Nessuna riga in un chunk compresso.** In un chunk compresso ogni inserimento controlla l'indice unico
-  decomprimendo i batch con cui potrebbe confliggere: con timestamp sparsi sul giorno, come li manderebbe
-  un attaccante, ogni riga decomprime un batch di 1.000. Con la chiave DSN di un progetto (pubblica in un
-  bundle browser) si saturerebbe il writer condiviso e si farebbero rispondere `503` a tutti i progetti.
-  Per questo eventi e sessioni più vecchi di 24 ore si salvano alla ricezione e le altre righe si
-  scartano (vedi [Orologio e timestamp](#orologio-e-timestamp)).
-  `TestIntegrationLateEventsKeepTheThroughput` manda eventi, transaction e log di due giorni prima, uno
-  per batch compresso, e li vuole veloci almeno la metà di quelli recenti (misurati: ~32.000/s contro
-  ~34.000; senza la regola ~14.000 contro ~40.000).
-- `ronda_ingest` ha solo i permessi che usa, colonna per colonna (vedi
-  [Infrastruttura](#infrastruttura)).
+- **Sessions:** the `did` does not leave the parser in clear: ingest replaces it with sha256(project_id ‖
+  did) before building the row and clears it.
+- **Hostile `sent_at`.** The clock correction uses data from the SDK: it applies only between 55 minutes and
+  30 days of difference, and always **before** the rules on old and future rows, which remain
+  the last word. A made-up `sent_at` can move its own envelope's rows within the last 24
+  hours, as their timestamps already can, but not put them in a compressed chunk or in the future.
+- **No row in a compressed chunk.** In a compressed chunk every insert checks the unique index
+  by decompressing the batches it could conflict with: with timestamps scattered over the day, as an attacker would
+  send them, every row decompresses a batch of 1,000. With a project's DSN key (public in a
+  browser bundle) one would saturate the shared writer and make all projects get `503`.
+  That is why events and sessions older than 24 hours are saved at receipt time and the other rows are
+  dropped (see [Clock and timestamps](#clock-and-timestamps)).
+  `TestIntegrationLateEventsKeepTheThroughput` sends events, transactions and logs from two days earlier, one
+  per compressed batch, and requires them to be at least half as fast as recent ones (measured: ~32,000/s against
+  ~34,000; without the rule ~14,000 against ~40,000).
+- `ronda_ingest` has only the permissions it uses, column by column (see
+  [Infrastructure](#infrastructure)).
 
 ### Dashboard
 
-- Pubblica su internet, dietro il proxy di Coolify, senza VPN: sessioni con CSRF, cookie `Secure` e
-  `HttpOnly` cifrati, `SESSION_SAME_SITE=lax`, header CSP e HSTS, `TrustHosts` sull'host di `APP_URL`.
-  Login falliti: 5 al minuto per email e indirizzo, 30 al minuto per indirizzo (per /64 in IPv6: ognuno
-  costa un bcrypt), 20 l'ora per email; il browser che ha già fatto login con l'email (cookie
-  `ronda_device`, cifrato, 400 giorni) salta il limite per email, così chi conosce l'email non chiude
-  fuori il proprietario. Sfida 2FA: 20 codici sbagliati l'ora per utente. Reset della password: 5 al
-  minuto per indirizzo, 3 l'ora per email. Registrazione solo per il primo utente, con il token di setup;
-  poi solo inviti. 2FA TOTP facoltativa per ogni account.
-- Messaggi, stack trace, SQL, body e attributi dei log, slug e frasi dello schedule mostrati sempre come
-  testo: niente `v-html`, nessun evidenziatore di sintassi.
-- Le policy rispondono `404` (`auth.DenyAsNotFound`) a chi non è membro dell'organizzazione e `403` a un
-  membro senza il ruolo richiesto. I figli si cercano sempre attraverso il padre (progetto attraverso
-  l'organizzazione, chiave, issue, monitor attraverso il progetto), mai per id globale. La matrice degli
-  accessi (`tests/feature/access_matrix_test.go`) prova ogni route per ospite, estraneo, member, admin e
-  owner; `TestChildrenAreFoundThroughTheirParent` prova i figli di un'organizzazione attraverso un'altra.
-- L'area `/admin` sta dietro `middleware.InstanceAdmin` su tutto il gruppo: `404` a chiunque non sia
-  l'admin dell'istanza, anche per URL diretti, PUT e la stima della retention.
-- Le azioni sensibili richiedono la password confermata sul server, non solo in UI (vedi
-  [Account e accesso](#account-e-accesso)).
-- Header su ogni risposta: CSP con nonce per richiesta (`script-src 'nonce-…' 'strict-dynamic'`,
-  `img-src 'self' data:` per il QR, `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`,
-  `form-action 'self'`), `Referrer-Policy: same-origin`, `Permissions-Policy` che nega camera, microfono,
-  geolocalizzazione, pagamenti e simili, HSTS solo sulle richieste HTTPS, `Cache-Control: no-store` sulle
-  pagine (dopo un logout la cronologia non ne mostra una dalla cache). `style-src` ammette
-  `'unsafe-inline'` per gli stili in linea di Vue e della barra di Inertia; gli script restano solo con
-  il nonce. History di Inertia cifrata e cancellata al logout.
-- Nessun redirect verso URL presi dall'input; `web.Back` usa il Referer solo dallo stesso host
-  (`middleware.SameOriginReferer`). Nessun segreto (hash dei codici, token, password, URL dei webhook)
-  nelle props di Inertia, con eccezioni volute e una tantum: il segreto TOTP durante l'attivazione, i
-  codici di recupero, il link di un invito appena creato e il segreto di un canale appena creato o
-  rigenerato, mostrati una volta a chi li ha chiesti.
-- **Query:** solo parametri legati; nell'SQL entrano solo costanti del package (aggregato scelto da
-  `Range`, frammenti delle misure, ordinamenti da whitelist, livelli dell'istogramma, il valore del
-  `statement_timeout`). I valori della richiesta (environment, route, `group_hash` letto come intero,
-  `trace_id` come uuid, classe e coda di un job, livelli, cursori RFC 3339 + uuid) entrano solo come
-  parametri, validati prima. Il testo delle ricerche passa da `escapeLike`, il filtro su un attributo è un
-  documento JSON costruito con `json.Marshal`. Le ricerche nei log (per testo o per attributo, con un
-  posto tra quelli limitati) e la vista utenti girano `READ ONLY` con un timeout.
-  Nei nomi di tabella dell'area admin e di `jobs.DeleteProject` entrano solo nomi letti dal catalogo di
-  TimescaleDB.
-- Un gruppo, una trace, un monitor, un job, i log o una issue di un altro progetto rispondono `404` o
-  "nessun dato", come uno inesistente (`TestAnotherProjectsMonitorsJobsAndLogs`,
-  `TestMergeIssuesStaysInTheProject`); una trace che tocca un'altra organizzazione non ne mostra niente,
-  nemmeno nei conteggi.
-- L'unione delle issue prende le issue con `project_id` e `FOR UPDATE`; ogni scrittura su alias e issue
-  filtra per progetto, e le join tra eventi e issue passano dagli alias sempre con `project_id`.
+- Public on the internet, behind the Coolify proxy, without a VPN: sessions with CSRF, encrypted `Secure` and
+  `HttpOnly` cookies, `SESSION_SAME_SITE=lax`, CSP and HSTS headers, `TrustHosts` on the host of `APP_URL`.
+  Failed logins: 5 per minute per email and address, 30 per minute per address (per /64 in IPv6: each
+  costs a bcrypt), 20 an hour per email; the browser that has already logged in with the email (cookie
+  `ronda_device`, encrypted, 400 days) skips the per-email limit, so whoever knows the email cannot lock
+  out the owner. 2FA challenge: 20 wrong codes an hour per user. Password reset: 5 per
+  minute per address, 3 an hour per email. Registration only for the first user, with the setup token;
+  then only invitations. Optional TOTP 2FA for every account.
+- Messages, stack traces, SQL, log bodies and attributes, slugs and schedule phrases always shown as
+  text: no `v-html`, no syntax highlighter.
+- Policies answer `404` (`auth.DenyAsNotFound`) to non-members of the organization and `403` to a
+  member without the required role. Children are always looked up through the parent (project through
+  the organization, key, issue, monitor through the project), never by global id. The access
+  matrix (`tests/feature/access_matrix_test.go`) tests every route for guest, stranger, member, admin and
+  owner; `TestChildrenAreFoundThroughTheirParent` tests an organization's children through another one.
+- The `/admin` area sits behind `middleware.InstanceAdmin` on the whole group: `404` to anyone who is not
+  the instance admin, even for direct URLs, PUTs and the retention estimate.
+- Sensitive actions require the password confirmed on the server, not only in the UI (see
+  [Account and access](#account-and-access)).
+- Headers on every response: CSP with a per-request nonce (`script-src 'nonce-…' 'strict-dynamic'`,
+  `img-src 'self' data:` for the QR code, `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`,
+  `form-action 'self'`), `Referrer-Policy: same-origin`, `Permissions-Policy` denying camera, microphone,
+  geolocation, payments and the like, HSTS only on HTTPS requests, `Cache-Control: no-store` on
+  pages (after a logout the history does not show one from the cache). `style-src` allows
+  `'unsafe-inline'` for the inline styles of Vue and of the Inertia progress bar; scripts remain nonce-only.
+  Inertia history encrypted and cleared at logout.
+- No redirects to URLs taken from input; `web.Back` uses the Referer only from the same host
+  (`middleware.SameOriginReferer`). No secrets (code hashes, tokens, passwords, webhook URLs)
+  in the Inertia props, with intended one-off exceptions: the TOTP secret during activation, the
+  recovery codes, the link of a just-created invitation and the secret of a just-created or
+  regenerated channel, shown once to whoever asked for them.
+- **Queries:** only bound parameters; only package constants enter the SQL (aggregate chosen by
+  `Range`, measure fragments, sorting from a whitelist, histogram levels, the value of the
+  `statement_timeout`). Request values (environment, route, `group_hash` read as an integer,
+  `trace_id` as a uuid, a job's class and queue, levels, RFC 3339 + uuid cursors) enter only as
+  parameters, validated beforehand. Search text goes through `escapeLike`, the filter on an attribute is a
+  JSON document built with `json.Marshal`. Log searches (by text or by attribute, with a
+  slot among the limited ones) and the users view run `READ ONLY` with a timeout.
+  Only names read from TimescaleDB's catalog enter the table names of the admin area and of `jobs.DeleteProject`.
+- A group, a trace, a monitor, a job, the logs or an issue of another project answer `404` or
+  "no data", like a nonexistent one (`TestAnotherProjectsMonitorsJobsAndLogs`,
+  `TestMergeIssuesStaysInTheProject`); a trace that touches another organization shows nothing of it,
+  not even in the counts.
+- Merging issues takes the issues with `project_id` and `FOR UPDATE`; every write on aliases and issues
+  filters by project, and the joins between events and issues always go through the aliases with `project_id`.
 
-### Dati personali
+### Personal data
 
-- Scrubbing lato server delle chiavi sensibili (`password`, `token`, `authorization`, `cookie`, `secret`
-  e simili) negli eventi, nelle transaction e negli attributi dei log, prima della scrittura.
-- Nessuna descrizione grezza negli span: l'SQL normalizzato non contiene valori; URL e chiavi di cache
-  perdono email, token e credenziali.
-- Il `did` delle sessioni solo come hash con il progetto.
-- La retention è di istanza; non c'è una cancellazione dei dati di un singolo utente su richiesta.
-  L'ultimo evento di ogni issue (`issue_last_events`) resta oltre la retention, con l'utente che
-  conteneva: finché resta la issue.
-- Configurazione degli SDK da documentare per ogni app: in sentry-laravel `send_default_pii` (che
-  manda l'utente: serve alla vista Users) e i binding SQL disattivati di default; in sentry-javascript 11
-  `dataCollection`, che ha sostituito `sendDefaultPii` e di default raccoglie tutto, va ristretto in modo
-  esplicito (utente, cookie, header, body, query string).
+- Server-side scrubbing of sensitive keys (`password`, `token`, `authorization`, `cookie`, `secret`
+  and the like) in events, transactions and log attributes, before writing.
+- No raw description in spans: normalized SQL contains no values; URLs and cache keys
+  lose emails, tokens and credentials.
+- The sessions' `did` only as a hash with the project.
+- Retention is per instance; there is no deletion of a single user's data on request.
+  The latest event of each issue (`issue_last_events`) stays past the retention, with the user it
+  contained: as long as the issue stays.
+- SDK configuration to document for each app: in sentry-laravel `send_default_pii` (which
+  sends the user: the Users view needs it) and SQL bindings disabled by default; in sentry-javascript 11
+  `dataCollection`, which replaced `sendDefaultPii` and by default collects everything, must be restricted
+  explicitly (user, cookies, headers, body, query string).
 
-### Infrastruttura
+### Infrastructure
 
-- Ruoli del database:
-  - `postgres` (superuser) solo per `deploy/db-setup.sql`, una volta: crea le estensioni e l'owner;
-  - `ronda`, owner del database, con `LOGIN` e `CREATEROLE` ma non superuser: lo usano `web` e `worker`,
-    e le migrazioni creano con lui `ronda_ingest`;
-  - `ronda_ingest`, che una migrazione crea `NOLOGIN` se non esiste; password e `LOGIN` si impostano a
-    mano al deploy.
-  Un utente separato per `web` non si fa: la regola "`web` non scrive sulla telemetria" resta una regola
-  del codice, verificata in review.
-- `ronda_ingest` ha solo i permessi elencati, con il motivo, in `apps/ingest/README.md`: `SELECT` sulle
-  colonne di progetti, chiavi, alias delle issue, monitor e `instance_settings.events_days` che legge;
-  `INSERT` sulle hypertable; `INSERT` e `UPDATE` solo sulle colonne di `issues`, `issue_environments`,
-  `monitors` e `span_groups` che i suoi upsert toccano; `INSERT` sull'outbox `issue_activity`; quanto serve alle tabelle
-  di staging temporanee. Nessun permesso su `issue_history` né sullo stato dei monitor.
-  `TestIntegrationIngestGrants` confronta i permessi reali con quella tabella, e ingest all'avvio
-  verifica di vedere ogni colonna che usa.
-- Postgres mai esposto su internet; segreti solo nelle variabili d'ambiente di Coolify.
-- Immagine distroless con utente non root, senza shell; `govulncheck`, `npm audit` e Trivy a ogni
-  chiusura di fase (ultimo esito: puliti sui binari, quattro avvisi Debian di gravità sconosciuta,
-  `ca-certificates` e `tzdata`, sull'immagine di base).
-- `web` e `ingest` sono raggiungibili solo attraverso il proxy di Coolify, in HTTPS; nessuna porta
-  pubblicata sull'host, nessuna VPN; il worker non ha porte.
+- Database roles:
+  - `postgres` (superuser) only for `deploy/db-setup.sql`, once: it creates the extensions and the owner;
+  - `ronda`, owner of the database, with `LOGIN` and `CREATEROLE` but not superuser: `web` and `worker` use it,
+    and the migrations create `ronda_ingest` with it;
+  - `ronda_ingest`, which a migration creates `NOLOGIN` if it does not exist; password and `LOGIN` are set
+    by hand at deploy.
+  A separate user for `web` is not made: the rule "`web` does not write to the telemetry" remains a rule
+  of the code, verified in review.
+- `ronda_ingest` has only the permissions listed, with the reason, in `apps/ingest/README.md`: `SELECT` on the
+  columns of projects, keys, issue aliases, monitors and `instance_settings.events_days` that it reads;
+  `INSERT` on the hypertables; `INSERT` and `UPDATE` only on the columns of `issues`, `issue_environments`,
+  `monitors` and `span_groups` that its upserts touch; `INSERT` on the `issue_activity` outbox; what the temporary staging
+  tables need. No permission on `issue_history` nor on the monitor state.
+  `TestIntegrationIngestGrants` compares the actual permissions with that table, and ingest at startup
+  checks that it can see every column it uses.
+- Postgres never exposed on the internet; secrets only in Coolify's environment variables.
+- Distroless image with a non-root user, without a shell; `govulncheck`, `npm audit` and Trivy at every
+  phase close (latest result: clean on the binaries, four Debian advisories of unknown severity,
+  `ca-certificates` and `tzdata`, on the base image).
+- `web` and `ingest` are reachable only through the Coolify proxy, over HTTPS; no ports
+  published on the host, no VPN; the worker has no ports.
 
-## Deploy su Coolify
+## Deploying on Coolify
 
-La guida passo per passo è [`docs/deploy.md`](deploy.md); qui le decisioni.
+The step-by-step guide is [`docs/deploy.md`](deploy.md); here, the decisions.
 
-### Immagine
+### Image
 
-- Un solo `deploy/Dockerfile` multi-stage, con contesto la radice del repository (il workspace `go.work`
-  unisce i tre moduli):
-  - stadio Node: `npm ci` e `npm run build` di `apps/web`;
-  - stadio Go: `CGO_ENABLED=0`, `-trimpath`, versione iniettata con `-ldflags -X`;
-  - immagine finale `gcr.io/distroless/static-debian12:nonroot`, fissata per digest.
-- Contiene `ronda-web` (web e worker), `ronda-ingest` e `public/build` di `apps/web`. Mai `public/hot`,
-  `.env`, `node_modules`, `fixtures`, `tools`: lo garantiscono `.dockerignore` e la copia esplicita dei
-  soli file prodotti dagli stadi di build.
-- Nessuna shell nell'immagine. Healthcheck e avvio sono sottocomandi dei binari.
-- La versione (tag o sha del commit) è nei binari, nel footer della dashboard, in `/healthz` e nella
-  prima riga di log di ogni processo.
+- A single multi-stage `deploy/Dockerfile`, with the repository root as context (the `go.work` workspace
+  joins the three modules):
+  - Node stage: `npm ci` and `npm run build` of `apps/web`;
+  - Go stage: `CGO_ENABLED=0`, `-trimpath`, version injected with `-ldflags -X`;
+  - final image `gcr.io/distroless/static-debian12:nonroot`, pinned by digest.
+- It contains `ronda-web` (web and worker), `ronda-ingest` and `public/build` of `apps/web`. Never `public/hot`,
+  `.env`, `node_modules`, `fixtures`, `tools`: `.dockerignore` and the explicit copy of only
+  the files produced by the build stages guarantee it.
+- No shell in the image. Healthcheck and startup are subcommands of the binaries.
+- The version (tag or commit sha) is in the binaries, in the dashboard footer, in `/healthz` and in the
+  first log line of every process.
 
-### Processi
+### Processes
 
-- `ronda-web ronda:web` e `ronda-web ronda:worker`: prima `migrate --force`, poi il server o
-  `queue:work`. La documentazione di Laravel Go non prevede di eseguire un comando dal codice di un
-  altro: i due comandi lanciano lo stesso binario come processo figlio con `migrate --force`, ne attendono
-  l'esito, e poi si **sostituiscono** con `serve` o `queue:work` (`syscall.Exec`), così il processo del
-  container riceve direttamente `SIGTERM` e lo shutdown graduale resta quello del framework. Avviati
-  insieme, `web` e `worker` migrano entrambi: il lock del framework durante `migrate` fa girare ogni
-  migrazione una volta sola.
-- Healthcheck senza `curl`:
-  - `ronda-ingest healthcheck` interroga `/healthz` di ingest in locale. `/healthz` è `503` mentre ingest
-    parte e mentre il database non risponde (quando ingest rifiuta comunque ogni evento); Docker segna il
-    container `unhealthy` senza riavviarlo, quindi il buffer non si perde;
-  - `ronda-web ronda:healthcheck --web` verifica il database e `GET /healthz` in locale, con l'header
-    `Host` di `APP_URL` (in produzione il framework risponde solo a quell'host);
-  - `ronda-web ronda:healthcheck --worker` verifica il database e l'heartbeat del tick `worker.heartbeat`
-    nella cache `database`: fallisce se è più vecchio di 2 minuti.
-- `web` ha `/healthz` (route `Bare`: niente sessioni né CSRF) che controlla il database e risponde con la
-  versione, accanto a `/up` del framework.
-- Log in JSON su stdout in produzione: `LOG_CHANNEL=stdout`, `LOG_FORMAT=json` per web e worker,
-  `RONDA_LOG_FORMAT=json` per ingest.
+- `ronda-web ronda:web` and `ronda-web ronda:worker`: first `migrate --force`, then the server or
+  `queue:work`. Laravel Go's documentation does not provide for running a command from the code of
+  another: the two commands launch the same binary as a child process with `migrate --force`, wait for its
+  result, and then **replace themselves** with `serve` or `queue:work` (`syscall.Exec`), so the container's
+  process receives `SIGTERM` directly and the graceful shutdown remains the framework's. Started
+  together, `web` and `worker` both migrate: the framework's lock during `migrate` makes each
+  migration run only once.
+- Healthchecks without `curl`:
+  - `ronda-ingest healthcheck` queries ingest's `/healthz` locally. `/healthz` is `503` while ingest
+    is starting and while the database does not respond (when ingest rejects every event anyway); Docker marks the
+    container `unhealthy` without restarting it, so the buffer is not lost;
+  - `ronda-web ronda:healthcheck --web` checks the database and `GET /healthz` locally, with the
+    `Host` header of `APP_URL` (in production the framework answers only to that host);
+  - `ronda-web ronda:healthcheck --worker` checks the database and the heartbeat of the `worker.heartbeat` tick
+    in the `database` cache: it fails if it is older than 2 minutes.
+- `web` has `/healthz` (a `Bare` route: no sessions or CSRF) which checks the database and answers with the
+  version, next to the framework's `/up`.
+- JSON logs on stdout in production: `LOG_CHANNEL=stdout`, `LOG_FORMAT=json` for web and worker,
+  `RONDA_LOG_FORMAT=json` for ingest.
 
 ### Database
 
-Risorsa database di Coolify con l'immagine `timescale/timescaledb-ha` fissata per tag e digest.
+Coolify database resource with the `timescale/timescaledb-ha` image pinned by tag and digest.
 
-- `PGDATA` in una sottocartella del volume che Coolify monta (`/var/lib/postgresql/data/pgdata`): il
-  percorso predefinito dell'immagine (`/home/postgres/pgdata/data`) non è quello del volume, e i dati
-  finirebbero nel layer del container, persi alla prima ricreazione (provato in locale).
-- Il container del database parte come `root` (opzione Docker `--user root` della risorsa): l'immagine
-  gira come `postgres` (uid 1000), ma `/var/lib/postgresql/data` non esiste nell'immagine, quindi il
-  volume appena creato appartiene a `root` e Postgres non parte. Da `root` l'entrypoint crea `PGDATA` per
-  `postgres` e avvia il server come `postgres`.
-- `deploy/db-setup.sql`, eseguito una volta dal superuser, crea le estensioni `timescaledb` e
-  `timescaledb_toolkit` e l'owner `ronda`.
-- La password di `ronda_ingest` si imposta a mano dopo la prima migrazione.
-- Stima delle risorse: servizi Go nell'ordine delle decine di MB ciascuno; Postgres configurato per
+- `PGDATA` in a subfolder of the volume Coolify mounts (`/var/lib/postgresql/data/pgdata`): the
+  image's default path (`/home/postgres/pgdata/data`) is not the volume's, and the data
+  would end up in the container layer, lost at the first recreation (tested locally).
+- The database container starts as `root` (the resource's Docker option `--user root`): the image
+  runs as `postgres` (uid 1000), but `/var/lib/postgresql/data` does not exist in the image, so the
+  freshly created volume belongs to `root` and Postgres does not start. As `root` the entrypoint creates `PGDATA` for
+  `postgres` and starts the server as `postgres`.
+- `deploy/db-setup.sql`, run once by the superuser, creates the `timescaledb` and
+  `timescaledb_toolkit` extensions and the `ronda` owner.
+- The password of `ronda_ingest` is set by hand after the first migration.
+- Resource estimate: Go services in the order of tens of MB each; Postgres configured for
   512 MB–1 GB.
 
-### Rete
+### Network
 
-- `ingest`: dominio pubblico in HTTPS tramite il proxy di Coolify (`SERVICE_FQDN_INGEST_8090`).
-- `web`: dominio pubblico in HTTPS tramite il proxy di Coolify (`SERVICE_FQDN_WEB_8080`), nessuna porta
-  sull'host. `APP_URL` è quel dominio: la dashboard su `/`, il server MCP su `/mcp`.
-- `worker`: nessuna porta.
-- La risorsa Compose usa "Connect To Predefined Network" per raggiungere la risorsa database; il database
-  non pubblica porte.
-- Proxy fidati: `RONDA_TRUSTED_PROXIES` nei binari, valorizzata nella Compose da due variabili
-  obbligatorie, una per servizio, ognuna con il solo suo proxy: `RONDA_INGEST_TRUSTED_PROXIES` (la rete
-  del proxy di Coolify) e `RONDA_WEB_TRUSTED_PROXIES` (la stessa rete). Vuote, ogni browser
-  condividerebbe un solo limite per IP in ingest, e ogni utente un solo limite di login e di tentativi
-  falliti su `/mcp` in `web`.
+- `ingest`: public domain over HTTPS through the Coolify proxy (`SERVICE_FQDN_INGEST_8090`).
+- `web`: public domain over HTTPS through the Coolify proxy (`SERVICE_FQDN_WEB_8080`), no port
+  on the host. `APP_URL` is that domain: the dashboard on `/`, the MCP server on `/mcp`.
+- `worker`: no ports.
+- The Compose resource uses "Connect To Predefined Network" to reach the database resource; the database
+  publishes no ports.
+- Trusted proxies: `RONDA_TRUSTED_PROXIES` in the binaries, filled in the Compose from two mandatory
+  variables, one per service, each with only its own proxy: `RONDA_INGEST_TRUSTED_PROXIES` (the Coolify
+  proxy's network) and `RONDA_WEB_TRUSTED_PROXIES` (the same network). If empty, every browser
+  would share a single per-IP limit in ingest, and every user a single limit for logins and failed
+  attempts on `/mcp` in `web`.
 
-### Rilascio, migrazioni e backup
+### Release, migrations and backups
 
-- GitHub Actions (`.github/workflows/ci.yml`) esegue i test, costruisce e pubblica l'immagine in
-  `ghcr.io/<owner>/ronda` con tag = sha del commit (più `latest` su `main`), poi, su richiesta manuale, chiama il webhook di deploy di Coolify.
-  Coolify non compila: scarica l'immagine `RONDA_IMAGE`.
-- **Migrazioni.** Prima del primo deploy la catena è stata riscritta una volta (4C): una migrazione per
-  dominio nell'ordine di dipendenza (framework, account e organizzazioni, progetti e chiavi, issue, alert,
-  telemetria degli errori, trace, aggregati delle trace, monitor, log, sessioni, `GRANT` di
-  `ronda_ingest`), ogni oggetto creato una volta nella sua forma finale, con lo schema identico a quello
-  della catena precedente (`docs/notes/migrations-4c.md`, `tools/schema-snapshot.sh`). **Da lì le
-  migrazioni sono solo additive**: tabelle e colonne nuove, mai tolte o rinominate insieme al codice che
-  smette di usarle. Così il rollback all'immagine precedente funziona, perché il codice vecchio non tocca
-  ciò che le migrazioni nuove hanno aggiunto. Una colonna da togliere si toglie in una release successiva
-  a quella che smette di usarla. Le migrazioni degli aggregati girano senza transazione, con istruzioni
-  idempotenti, e aggiungono le policy dopo gli `ALTER` (`withoutJobs`).
-- Backup: quelli programmati della risorsa database di Coolify verso S3. Il ripristino usa
-  `timescaledb_pre_restore()` e `timescaledb_post_restore()`; `deploy/restore-test.sh` lo prova in locale.
+- GitHub Actions (`.github/workflows/ci.yml`) runs the tests, builds and publishes the image to
+  `ghcr.io/<owner>/ronda` with tag = commit sha (plus `latest` on `main`), then, on manual request, calls Coolify's deploy webhook.
+  Coolify does not build: it pulls the `RONDA_IMAGE` image.
+- **Migrations.** Before the first deploy the chain was rewritten once (4C): one migration per
+  domain in dependency order (framework, accounts and organizations, projects and keys, issues, alerts,
+  error telemetry, traces, trace aggregates, monitors, logs, sessions, `GRANT`s of
+  `ronda_ingest`), each object created once in its final form, with the schema identical to that
+  of the previous chain (`docs/notes/migrations-4c.md`, `tools/schema-snapshot.sh`). **From there on
+  migrations are additive only**: new tables and columns, never removed or renamed together with the code that
+  stops using them. This way the rollback to the previous image works, because the old code does not touch
+  what the new migrations added. A column to be removed is removed in a release after
+  the one that stops using it. The aggregate migrations run without a transaction, with idempotent
+  statements, and add the policies after the `ALTER`s (`withoutJobs`).
+- Backups: the scheduled ones of the Coolify database resource to S3. The restore uses
+  `timescaledb_pre_restore()` and `timescaledb_post_restore()`; `deploy/restore-test.sh` tests it locally.
 
-## Limiti noti
+## Known limitations
 
-- **Retry di un evento oltre 24 ore.** Un evento salvato alla ricezione (più vecchio di 24 ore, senza
-  timestamp o nel futuro) ha un `ts` nuovo a ogni retry; ingest ne cerca le copie solo nelle ultime 24
-  ore, per non leggere chunk compressi. Un retry arrivato più di 24 ore dopo la prima copia si salva di
-  nuovo e conta due volte nella issue. Gli SDK ritentano in secondi o minuti; un'app mobile che svuota la
-  sua cache dopo più di un giorno è l'unico caso, e un doppio conteggio vale meno di un ingest lento.
-- **Vista utenti sulle righe grezze.** Gli aggregati non hanno l'utente: la vista utenti e il filtro per
-  utente leggono le `transactions` del periodo. Va bene fino a qualche milione di richieste al giorno per
-  progetto; oltre serve un aggregato con l'utente, che costa una dimensione ad alta cardinalità in ogni
-  aggregato delle transaction.
-- **Ricerca testuale nei log senza indice.** Un `ILIKE` legge circa un milione di righe al secondo: un
-  termine raro su 24 ore arriva al timeout di 5 s e la pagina chiede di restringere. Un indice trigram su
-  un body scritto a 45.000 righe al secondo costa più di quanto serva finché la ricerca è rara; il
-  timeout, la sola lettura e il limite di ricerche concorrenti proteggono il resto. I limiti sono per
-  processo `web`: con più repliche si moltiplicano.
-- **Durata dei check-in al secondo.** sentry-laravel 4.31 non manda `duration`: la durata è la differenza
-  tra i `sent_at` dei due check-in, al secondo.
-- **N+1 solo sulle transaction statiche** (vedi [Due formati per le trace](#due-formati-per-le-trace)).
-- **Corsa tra unione delle issue e ingest** (vedi [Unione delle issue](#unione-delle-issue)).
-- **Una consegna email ripartita** dopo un errore a metà arriva due volte a chi l'aveva già ricevuta.
-- **Percentili non pesati:** con `sample_rate` diversi nello stesso bucket sono i percentili del campione.
-- **`/mcp` con l'owner del database.** Il server MCP gira in `web` e ha i suoi permessi sul database. Un
-  ruolo dedicato con i soli `SELECT` e le scritture delle azioni sulle issue vorrebbe un processo
-  separato; oggi lo limitano le chiavi, i permessi ricalcolati a ogni richiesta e i test di isolamento.
-- **`/mcp` nel processo della dashboard.** Le chiamate MCP usano la CPU e le connessioni al database di
-  `web`: una chiave che chiama in continuazione `get_performance_hotspots` (fino a 30 s ciascuna)
-  rallenta la dashboard. Lo limitano i 120 chiamate al minuto per chiave e i 5 s per query; un processo
-  separato tornerebbe se servisse isolarle.
-- **Sessioni senza durata assoluta** (7 giorni senza richieste) e **2FA facoltativa**: un cookie rubato
-  vale finché viene usato; chi ha la password ha 20 codici TOTP l'ora. La 2FA è consigliata a tutti
-  nella guida; renderla obbligatoria, o avvisare via mail dei codici sbagliati, è un miglioramento futuro.
-- **Limiti in memoria per processo:** il limite per IP sui tentativi falliti su `/mcp` e i posti delle
-  ricerche nei log valgono per processo; con più repliche si moltiplicano.
+- **Retry of an event beyond 24 hours.** An event saved at receipt time (older than 24 hours, without a
+  timestamp or in the future) has a new `ts` on every retry; ingest looks for its copies only in the last 24
+  hours, so as not to read compressed chunks. A retry arriving more than 24 hours after the first copy is saved
+  again and counts twice in the issue. SDKs retry within seconds or minutes; a mobile app that flushes
+  its cache after more than a day is the only case, and a double count matters less than a slow ingest.
+- **Users view on raw rows.** The aggregates do not have the user: the users view and the user
+  filter read the period's `transactions`. It is fine up to a few million requests a day per
+  project; beyond that an aggregate with the user is needed, which costs a high-cardinality dimension in every
+  transaction aggregate.
+- **Text search in logs without an index.** An `ILIKE` reads about a million rows per second: a
+  rare term over 24 hours reaches the 5 s timeout and the page asks to narrow down. A trigram index on
+  a body written at 45,000 rows per second costs more than it is worth as long as search is rare; the
+  timeout, read-only mode and the limit on concurrent searches protect the rest. The limits are per
+  `web` process: with more replicas they multiply.
+- **Check-in duration to the second.** sentry-laravel 4.31 does not send `duration`: the duration is the difference
+  between the `sent_at` of the two check-ins, to the second.
+- **N+1 only on static transactions** (see [Two trace formats](#two-trace-formats)).
+- **Race between issue merging and ingest** (see [Merging issues](#merging-issues)).
+- **A restarted email delivery** after a failure halfway arrives twice to whoever had already received it.
+- **Unweighted percentiles:** with different `sample_rate`s in the same bucket they are the percentiles of the sample.
+- **`/mcp` with the database owner.** The MCP server runs in `web` and has its database permissions. A
+  dedicated role with only the `SELECT`s and the writes of the issue actions would require a separate
+  process; today it is limited by the keys, the permissions recomputed on every request and the isolation tests.
+- **`/mcp` in the dashboard process.** MCP calls use the CPU and database connections of
+  `web`: a key that continuously calls `get_performance_hotspots` (up to 30 s each)
+  slows the dashboard down. It is limited by the 120 calls per minute per key and the 5 s per query; a separate
+  process would come back if isolating them were needed.
+- **Sessions without an absolute lifetime** (7 days without requests) and **optional 2FA**: a stolen cookie
+  is valid as long as it is used; whoever has the password gets 20 TOTP codes an hour. 2FA is recommended to everyone
+  in the guide; making it mandatory, or warning by email about wrong codes, is a future improvement.
+- **In-memory limits per process:** the per-IP limit on failed attempts on `/mcp` and the log search
+  slots apply per process; with more replicas they multiply.
 
-## Fasi e gate
+## Phases and gates
 
-Le fasi 0–4 sono complete su `main`; Ronda non è ancora in produzione. Dopo il primo deploy si
-verificano, in ordine, i gate delle fasi 1, 2 e 3 (dettagli in `docs/gates.md`):
+Phases 0–4 are complete on `main`; Ronda is not in production yet. After the first deploy the
+gates of phases 1, 2 and 3 are verified, in order (details in `docs/gates.md`):
 
-1. **Fase 1 (errori, issue, alert, deploy):** due settimane in produzione sulle proprie app senza eventi
-   persi.
-2. **Fase 2 (performance e trace):** numeri coerenti con Nightwatch sulla stessa app, in parallelo
-   (`docs/gate-fase-2.md`).
-3. **Fase 3 (job, comandi, scheduler, log):** tutte le app dei clienti migrate.
+1. **Phase 1 (errors, issues, alerts, deploy):** two weeks in production on our own apps without lost
+   events.
+2. **Phase 2 (performance and traces):** numbers consistent with Nightwatch on the same app, side by side
+   (`docs/gate-phase-2.md`).
+3. **Phase 3 (jobs, commands, scheduler, logs):** all client apps migrated.
 
-Le fasi in sintesi: 0 fixture reali degli SDK; 1 errori, issue, account, organizzazioni, alert e deploy;
-2 transaction e span, aggregati, viste di performance e trace; 3 job, comandi, scheduler e log; 4 debito
-tecnico (4A), release health, unione delle issue e area admin (4B), preparazione al primo deploy (4C),
-poi, prima del deploy, Laravel Go 0.3.0, inviti con scadenza e link rigenerabile, assegnazione con
-notifiche, webhook di progetto e periodo personalizzato dai grafici (4D), server MCP con chiavi API
-personali (4E), tutto pubblico senza VPN, con il server MCP su `/mcp` della dashboard (4F).
+The phases in brief: 0 real SDK fixtures; 1 errors, issues, accounts, organizations, alerts and deploy;
+2 transactions and spans, aggregates, performance views and traces; 3 jobs, commands, scheduler and logs; 4 technical
+debt (4A), release health, issue merging and admin area (4B), preparation for the first deploy (4C),
+then, before the deploy, Laravel Go 0.3.0, invitations with expiry and regenerable link, assignment with
+notifications, project webhooks and custom period from the charts (4D), MCP server with personal API
+keys (4E), everything public without a VPN, with the MCP server on the dashboard's `/mcp` (4F).
 
-## Struttura del repository
+## Repository structure
 
 ```
-apps/web/              app Laravel Go (module `app`): dashboard Inertia + Vue e worker, migrazioni
-apps/ingest/           servizio Go puro di ingestion (module `ronda/ingest`); cmd/recorder, cmd/fixtures, cmd/replay solo sviluppo
-pkg/telemetry/         envelope, eventi, normalizzazione SQL e URL, fingerprint (module `ronda/telemetry`)
-fixtures/envelopes/    envelope reali catturati dagli SDK
-tools/sandbox/         app sandbox (Laravel, Vue) e runner per catturare le fixture; solo sviluppo
-deploy/                Dockerfile multi-stage, compose per Coolify e per la prova locale, db-setup.sql, restore-test.sh
-docs/                  questo documento, guida di deploy, gate
+apps/web/              Laravel Go app (module `app`): Inertia + Vue dashboard and worker, migrations
+apps/ingest/           pure Go ingestion service (module `ronda/ingest`); cmd/recorder, cmd/fixtures, cmd/replay development only
+pkg/telemetry/         envelopes, events, SQL and URL normalization, fingerprint (module `ronda/telemetry`)
+fixtures/envelopes/    real envelopes captured from the SDKs
+tools/sandbox/         sandbox apps (Laravel, Vue) and runners that capture the fixtures; development only
+deploy/                multi-stage Dockerfile, compose for Coolify and for the local rehearsal, db-setup.sql, restore-test.sh
+docs/                  this document, deploy guide, gates
 ```
 
-I moduli sono uniti da un `go.work`. Le migrazioni, comprese quelle TimescaleDB in SQL, vivono solo in
+The modules are joined by a `go.work`. The migrations, including the TimescaleDB ones in SQL, live only in
 `apps/web`.
 
-## Regole per lo sviluppo
+## Development rules
 
-- Un `CLAUDE.md` alla radice riprende le decisioni di questo documento e le regole non negoziabili; per
-  Laravel Go si legge la documentazione inclusa nel modulo alla versione fissata, non quella che si
-  ricorda.
-- **Fixture prima del codice:** parser e viste si testano sugli envelope veri inviati da sentry-laravel e
-  sentry-javascript, salvati dal registratore (`cmd/recorder`) e rigenerati con la
-  sandbox in `tools/sandbox/`; quelle lato server si catturano in un container Linux, come la produzione,
-  senza percorsi né hostname della macchina di sviluppo. Nei test di ingest le fixture si spostano in
-  blocco a "adesso" al caricamento (`retime`), così le regole di produzione su righe vecchie, retention e
-  orologio restano attive in tutti i test.
-- Normalizzazione SQL e fingerprint con test a tabella in `pkg/telemetry`, perché da loro dipendono tutte
-  le viste aggregate.
-- Ogni fase si chiude con una review di sicurezza del codice.
-- Si lavora su `main`, con un commit per step (Conventional Commits).
+- A `CLAUDE.md` at the root restates the decisions of this document and the non-negotiable rules; for
+  Laravel Go, read the documentation bundled in the module at the pinned version, not the one you
+  remember.
+- **Fixtures before code:** parsers and views are tested on the real envelopes sent by sentry-laravel and
+  sentry-javascript, saved by the recorder (`cmd/recorder`) and regenerated with the
+  sandbox in `tools/sandbox/`; the server-side ones are captured in a Linux container, like production,
+  without paths or hostnames of the development machine. In ingest tests the fixtures are shifted
+  as a block to "now" on load (`retime`), so the production rules on old rows, retention and
+  clock stay active in all tests.
+- SQL normalization and fingerprint with table tests in `pkg/telemetry`, because all the
+  aggregate views depend on them.
+- Every phase closes with a security review of the code.
+- Work happens on `main`, with one commit per step (Conventional Commits).
 
-## Licenza
+## License
 
-Ronda è un progetto personale in un repository privato, **senza licenza**: nessuno ha diritti d'uso
-oltre al proprietario. Se e quando verrà pubblicato, la licenza è da decidere; le opzioni valutate erano
-FSL-1.1 con conversione ad Apache 2.0 (vieta la rivendita come servizio concorrente, non è open source
-OSI per i primi due anni di ogni versione), AGPL-3.0 e MIT. La scelta andrà verificata anche con le
-licenze delle dipendenze. Le dipendenze usate sono compatibili con l'uso privato; TimescaleDB è sotto
-Timescale License, che permette il self-hosting.
+Ronda is released under the **GNU Affero General Public License v3.0** (`LICENSE`), in a public repository.
+The options considered were FSL-1.1 with conversion to Apache 2.0 (forbids resale as a competing service,
+is not OSI open source for the first two years of each version), AGPL-3.0 and MIT. AGPL-3.0 keeps Ronda OSI
+open source and requires whoever offers a modified Ronda as a network service to publish the changes. The
+dependencies are compatible with it: Laravel for Go and the Go and npm libraries are under permissive
+licenses (MIT, BSD, Apache 2.0, ISC), except lightningcss, a build tool, under MPL-2.0. TimescaleDB is not part of Ronda: it runs as a separate database under the
+Timescale License, which allows self-hosting and forbids only offering TimescaleDB itself as a service.
 
-## Rischi
+The documentation, the code comments and the commit messages are in English.
 
-Il rischio principale è il framework in beta; la mitigazione è tenerlo confinato in `web`, mentre il
-percorso critico (ingestion) è Go puro.
+## Risks
 
-| Rischio                                   | Effetto                                   | Mitigazione |
+The main risk is the framework in beta; the mitigation is keeping it confined to `web`, while the
+critical path (ingestion) is pure Go.
+
+| Risk                                      | Effect                                    | Mitigation |
 |-------------------------------------------|-------------------------------------------|-------------|
-| Laravel Go 0.x cambia API                 | Refactor della dashboard a ogni aggiornamento | Versione fissata; framework solo in `apps/web` |
-| Gli SDK Sentry cambiano campi o op degli span | Viste aggregate vuote o sbagliate     | Fixture per versione di SDK e test di contratto |
-| Raggruppamento delle issue impreciso      | Issue duplicate                           | Fingerprint semplice e testato; unione manuale delle issue |
-| Volumi oltre le capacità di Postgres      | Grafici lenti                             | Aggregati e compressione; adapter ClickHouse dietro `EventStore` |
-| Codice generato da un agente              | Vulnerabilità non viste                   | Review di sicurezza a fine fase, review indipendente prima del deploy (`docs/security-review.md`); test IDOR e di limiti |
+| Laravel Go 0.x changes its API            | Dashboard refactor at every upgrade       | Pinned version; framework only in `apps/web` |
+| The Sentry SDKs change span fields or ops | Aggregate views empty or wrong            | Fixtures per SDK version and contract tests |
+| Imprecise issue grouping                  | Duplicate issues                          | Simple, tested fingerprint; manual issue merging |
+| Volumes beyond Postgres's capacity        | Slow charts                               | Aggregates and compression; ClickHouse adapter behind `EventStore` |
+| Code generated by an agent                | Unnoticed vulnerabilities                 | Security review at the end of each phase, independent review before the deploy (`docs/security-review.md`); IDOR and limit tests |
 
-## Registro delle decisioni
+## Decision log
 
-| Decisione | Fase |
+| Decision | Phase |
 |---|---|
-| Protocollo Sentry e SDK ufficiali, niente agent proprietario | 0 |
-| Fixture reali degli SDK prima del codice, catturate in container Linux | 0 |
-| Tre processi da un'immagine: ingest Go puro, web e worker in Laravel Go | 1A |
-| Postgres + TimescaleDB come unico database, risorsa esterna di Coolify | 1A |
-| Fingerprint sha256 delle parti, mai numeri di riga; stack minificati per messaggio | 1A |
-| Scrittura a batch con `COPY` e staging, issue nella stessa transazione, outbox per gli alert | 1A |
-| Buffer di dimensione fissa e `503`, mai una coda illimitata | 1A |
-| Registrazione aperta solo al primo utente, admin unico; organizzazioni solo dall'admin | 1B-1 |
-| `404` a chi non è membro, `403` a chi non ha il ruolo; figli attraverso il padre | 1B-1 |
-| 2FA TOTP con la standard library; poi facoltativa per tutti | 1B-1 |
-| `web` non scrive la telemetria; `EventView` come unica forma dell'evento nel frontend | 1B-2 |
-| Tick nel worker con `SKIP LOCKED`, `alert_deliveries` come coda e registro | 1C-1 |
-| SMTP con un transport sopra `go-mail`; SDK text mai negli header | 1C-1 |
-| Webhook con controllo dell'IP risolto alla connessione, niente redirect | 1C-1 |
-| Immagine distroless senza shell, healthcheck come sottocomandi, `syscall.Exec` dopo le migrazioni | 1C-2 |
-| Dashboard e ingest pubblici dietro il proxy di Coolify, nessuna VPN (fino alla 4E la dashboard stava su Tailscale) | 1C-2, 4F |
-| Span senza descrizione grezza: `span_groups` e `group_hash` | 2A |
-| Aggregati continui al minuto, orari (e giornalieri) con `uddsketch`; schema `aggregates` | 2A, 2B |
-| Conteggi pesati con `sample_rate`; percentili del campione | 2A |
-| N+1 solo sulle transaction statiche, calcolato in ingest; soglia in lettura | 2B |
-| Un solo helper `Range` sceglie gli aggregati | 2B |
-| Tetto sui gruppi di span per progetto | 2B |
-| Rate limit per progetto e per categoria; limite per IP solo sui browser | 2C |
-| Metodo HTTP nella chiave delle route e degli span | 2C |
-| Trace a livello di organizzazione, waterfall costruito nel backend | 2C |
-| Stati dei monitor solo dal worker; ingest senza permessi sullo stato | 3A |
-| Id dei log come `uuidv7` dal contenuto | 3A |
-| Eventi oltre 24 ore salvati alla ricezione, le altre righe scartate (`too_old`): nessuna riga in un chunk compresso | 3B |
-| Ricerca nei log `READ ONLY` con timeout, senza indice trigram, ricerche concorrenti limitate | 3B, 4A |
-| Branch per fase riuniti in `main`; da lì un commit per step su `main` | 4A |
-| Correzione dell'orologio con `sent_at`, come Relay | 4A |
-| Refresh degli aggregati al minuto a 25 ore, a lotti | 4A |
-| `client_outcomes.source` e pagina Usage | 4A |
-| Rate limiter con eviction invece dell'azzeramento | 4A |
-| Fixture spostate a "adesso" nei test, regole di produzione sempre attive | 4A |
-| Soglia della correzione dell'orologio a 55 minuti | 4B |
-| Release health dalle sessioni, `did` solo come hash con il progetto; sessioni in ritardo salvate | 4B |
-| Unione delle issue con `issue_aliases`, risolti da ingest | 4B |
-| Retention di istanza nell'area admin, niente retention per progetto | 4B |
-| L'ultimo evento di ogni issue conservato oltre la retention (`issue_last_events`), invece di una retention per progetto | dopo il primo deploy |
-| Progetto personale in un repo privato, senza licenza | 4C |
-| Catena di migrazioni riscritta prima del primo deploy; poi solo additive | 4C |
-| Inviti con scadenza scelta; "Resend email" e "Copy link" rigenerano il token | 4D |
-| Attività degli utenti (assegnazione, stato) nell'outbox, nella transazione dell'azione | 4D |
-| Webhook di progetto con una regola legata al canale; "new issue" sempre attivo | 4D |
-| Mail personali come consegne a un utente, non come canale; preferenze per tipo | 4D |
-| Periodo personalizzato `from`/`to`, scelto trascinando (`brush`), arrotondato come i preset; `Range` sceglie per durata ed età | 4D |
-| Nessun supporto dedicato a React Native: via la sandbox Expo, resta l'etichetta | 4D |
-| Server MCP come route `POST /mcp` di `web` senza sessione, sullo stesso dominio (nella 4E un quarto servizio con un dominio suo), SDK ufficiale stateless, senza OAuth | 4E, 4F |
-| Chiavi API personali con scadenza obbligatoria; permessi = chiave ∩ utente attuale, a ogni richiesta | 4E |
-| Contenuti degli SDK tra `<sdk-data>` neutralizzati; scritture MCP con le azioni della UI, "via API key" nella cronologia | 4E |
-| Limitatore con eviction di ingest condiviso in `pkg/telemetry/ratelimit` | 4E |
-| CI e immagine su GitHub (Actions, `ghcr.io`), deploy manuale con un workflow e i segreti nell'environment `production` (prima GitLab CI e il suo registry) | 4F |
+| Sentry protocol and official SDKs, no proprietary agent | 0 |
+| Real SDK fixtures before code, captured in Linux containers | 0 |
+| Three processes from one image: pure Go ingest, web and worker in Laravel Go | 1A |
+| Postgres + TimescaleDB as the only database, an external Coolify resource | 1A |
+| Fingerprint as sha256 of the parts, never line numbers; minified stacks by message | 1A |
+| Batch writes with `COPY` and staging, issues in the same transaction, outbox for alerts | 1A |
+| Fixed-size buffer and `503`, never an unbounded queue | 1A |
+| Registration open only to the first user, single admin; organizations only by the admin | 1B-1 |
+| `404` to non-members, `403` to those without the role; children through the parent | 1B-1 |
+| TOTP 2FA with the standard library; later optional for everyone | 1B-1 |
+| `web` does not write the telemetry; `EventView` as the only shape of the event in the frontend | 1B-2 |
+| Ticks in the worker with `SKIP LOCKED`, `alert_deliveries` as queue and log | 1C-1 |
+| SMTP with a transport on top of `go-mail`; SDK text never in headers | 1C-1 |
+| Webhooks with a check of the resolved IP at connection time, no redirects | 1C-1 |
+| Distroless image without a shell, healthchecks as subcommands, `syscall.Exec` after migrations | 1C-2 |
+| Dashboard and ingest public behind the Coolify proxy, no VPN (until 4E the dashboard was on Tailscale) | 1C-2, 4F |
+| Spans without raw description: `span_groups` and `group_hash` | 2A |
+| Continuous per-minute, hourly (and daily) aggregates with `uddsketch`; `aggregates` schema | 2A, 2B |
+| Weighted counts with `sample_rate`; sample percentiles | 2A |
+| N+1 only on static transactions, computed in ingest; threshold at read time | 2B |
+| A single `Range` helper chooses the aggregates | 2B |
+| Cap on span groups per project | 2B |
+| Rate limits per project and per category; per-IP limit only on browsers | 2C |
+| HTTP method in the key of routes and spans | 2C |
+| Organization-level traces, waterfall built in the backend | 2C |
+| Monitor states only from the worker; ingest without permissions on the state | 3A |
+| Log ids as `uuidv7` from the content | 3A |
+| Events beyond 24 hours saved at receipt time, the other rows dropped (`too_old`): no row in a compressed chunk | 3B |
+| Log search `READ ONLY` with a timeout, without a trigram index, concurrent searches limited | 3B, 4A |
+| Per-phase branches merged into `main`; from there one commit per step on `main` | 4A |
+| Clock correction with `sent_at`, like Relay | 4A |
+| Refresh of the per-minute aggregates at 25 hours, in batches | 4A |
+| `client_outcomes.source` and the Usage page | 4A |
+| Rate limiter with eviction instead of resetting | 4A |
+| Fixtures shifted to "now" in tests, production rules always active | 4A |
+| Clock correction threshold at 55 minutes | 4B |
+| Release health from sessions, `did` only as a hash with the project; late sessions saved | 4B |
+| Issue merging with `issue_aliases`, resolved by ingest | 4B |
+| Instance retention in the admin area, no per-project retention | 4B |
+| The latest event of each issue kept past the retention (`issue_last_events`), instead of a per-project retention | after the first deploy |
+| Personal project in a private repo, without a license | 4C |
+| Open source under AGPL-3.0, public repository, documentation in English | after the first deploy |
+| Migration chain rewritten before the first deploy; then additive only | 4C |
+| Invitations with chosen expiry; "Resend email" and "Copy link" regenerate the token | 4D |
+| User activities (assignment, status) in the outbox, in the action's transaction | 4D |
+| Project webhooks with a rule tied to the channel; "new issue" always on | 4D |
+| Personal emails as deliveries to a user, not as a channel; preferences per type | 4D |
+| Custom period `from`/`to`, chosen by dragging (`brush`), rounded like the presets; `Range` chooses by duration and age | 4D |
+| No dedicated support for React Native: the Expo sandbox removed, the label stays | 4D |
+| MCP server as the sessionless `POST /mcp` route of `web`, on the same domain (in 4E a fourth service with its own domain), official stateless SDK, without OAuth | 4E, 4F |
+| Personal API keys with mandatory expiry; permissions = key ∩ current user, on every request | 4E |
+| SDK contents between `<sdk-data>` neutralized; MCP writes with the UI actions, "via API key" in the history | 4E |
+| Ingest's evicting limiter shared in `pkg/telemetry/ratelimit` | 4E |
+| CI and image on GitHub (Actions, `ghcr.io`), manual deploy with a workflow and the secrets in the `production` environment (previously GitLab CI and its registry) | 4F |

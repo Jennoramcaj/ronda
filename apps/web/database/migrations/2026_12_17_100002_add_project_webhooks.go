@@ -7,7 +7,7 @@ import (
 )
 
 // addProjectWebhooks lets a channel belong to a project, with the rule that
-// a project webhook keeps under it (docs/architecture.md, "Alert"). Both
+// a project webhook keeps under it (docs/architecture.md, "Alerts"). Both
 // columns are null for the organization's channels and rules.
 func addProjectWebhooks(ctx context.Context) error {
 	_, err := db.Exec(ctx, `

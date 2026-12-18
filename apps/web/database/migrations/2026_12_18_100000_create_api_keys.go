@@ -7,7 +7,7 @@ import (
 )
 
 // createAPIKeys adds the personal API keys of the MCP server
-// (docs/architecture.md, "Server MCP"): only the sha256 of a key is stored;
+// (docs/architecture.md, "MCP server"): only the sha256 of a key is stored;
 // a key sees all of its user's organizations or those listed; its calls are
 // kept 30 days. A user's keys, and their calls, go with the user. What a
 // call via a key did to an issue is in issue_history.data (api_key, note).

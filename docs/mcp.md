@@ -1,27 +1,27 @@
-# Server MCP: Ronda in Claude Code e Codex
+# MCP server: Ronda in Claude Code and Codex
 
-Il server MCP di Ronda fa leggere a un agente (Claude Code, Codex, ogni client MCP con HTTP) gli errori,
-le performance e i log dei tuoi progetti, e, se lo permetti, gli fa risolvere, ignorare, riaprire e
-assegnare le issue a nome tuo. Le decisioni sono in [`architecture.md`](architecture.md#server-mcp).
+Ronda's MCP server lets an agent (Claude Code, Codex, any MCP client with HTTP) read the errors,
+performance and logs of your projects and, if you allow it, resolve, ignore, reopen and
+assign issues on your behalf. The decisions are in [`architecture.md`](architecture.md#mcp-server).
 
-L'indirizzo è `/mcp` sul dominio della dashboard (in produzione `https://ronda.example.com/mcp`, nella
-prova locale `http://localhost:18080/mcp`, in sviluppo `http://localhost:8000/mcp`): la pagina delle
-chiavi lo mostra già nei comandi.
+The address is `/mcp` on the dashboard's domain (in production `https://ronda.example.com/mcp`, in the
+local trial `http://localhost:18080/mcp`, in development `http://localhost:8000/mcp`): the keys page
+already shows it in the commands.
 
-## 1. Una chiave
+## 1. A key
 
-In Ronda, **Settings → API keys → New key** (chiede la password, se non l'hai confermata da poco):
+In Ronda, **Settings → API keys → New key** (it asks for the password, if you have not confirmed it recently):
 
-- **Name:** dove la userai, per riconoscerla nell'elenco e nella cronologia delle issue ("via API key
+- **Name:** where you will use it, to recognize it in the list and in the issue history ("via API key
   Laptop").
-- **Permission:** *Read only* legge e basta; *Read and write* può anche cambiare stato e assegnatario
-  delle issue. In tutti e due i casi la chiave non fa mai più di quello che puoi fare tu adesso: se esci
-  da un'organizzazione la chiave non la vede più, e le scritture seguono il tuo ruolo come nella UI.
-- **Expires in:** 30, 90 o 365 giorni. Una chiave scade sempre.
-- **Organizations:** tutte le tue (anche quelle in cui entrerai) o solo alcune.
+- **Permission:** *Read only* only reads; *Read and write* can also change the status and assignee
+  of issues. In both cases the key never does more than what you can do right now: if you leave
+  an organization the key no longer sees it, and writes follow your role as in the UI.
+- **Expires in:** 30, 90 or 365 days. A key always expires.
+- **Organizations:** all of yours (including those you will join) or only some.
 
-La chiave (`ronda_…`) compare **una volta sola**, nel dialog, con i comandi pronti: copiala subito. Nel
-database c'è solo il suo hash. Al massimo 20 chiavi attive per utente.
+The key (`ronda_…`) appears **only once**, in the dialog, with the commands ready: copy it right away. The
+database holds only its hash. At most 20 active keys per user.
 
 ## 2. Claude Code
 
@@ -31,9 +31,9 @@ claude mcp add --transport http --scope user ronda https://ronda.example.com/mcp
 claude mcp list          # ronda: … - ✓ Connected
 ```
 
-`--scope user` la rende disponibile in tutti i tuoi progetti e la tiene fuori dai repository. Per un
-progetto condiviso, metti invece in `.mcp.json` il riferimento a una variabile, così la chiave resta
-nell'ambiente di ognuno:
+`--scope user` makes it available in all your projects and keeps it out of repositories. For a
+shared project, put a reference to a variable in `.mcp.json` instead, so the key stays
+in each person's environment:
 
 ```json
 {
@@ -47,18 +47,18 @@ nell'ambiente di ognuno:
 }
 ```
 
-I prompt diventano comandi: `/mcp__ronda__fix_issue <URL della issue>` e
+The prompts become commands: `/mcp__ronda__fix_issue <issue URL>` and
 `/mcp__ronda__fix_n_plus_one acme/shop`.
 
 ## 3. Codex
 
 ```sh
-export RONDA_API_KEY=ronda_…          # nel profilo della shell, non in un repository
+export RONDA_API_KEY=ronda_…          # in the shell profile, not in a repository
 codex mcp add ronda --url https://ronda.example.com/mcp --bearer-token-env-var RONDA_API_KEY
 codex mcp list
 ```
 
-Oppure in `~/.codex/config.toml`:
+Or in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.ronda]
@@ -66,64 +66,64 @@ url = "https://ronda.example.com/mcp"
 bearer_token_env_var = "RONDA_API_KEY"
 ```
 
-## 4. Strumenti
+## 4. Tools
 
-Progetti come `org/project` (gli slug, `list_projects` li mostra); una issue come id con il progetto,
-come `org/project#id` o come URL della sua pagina nella dashboard. Ogni risposta è Markdown compatto con
-i link alla dashboard, e dice cosa ha tagliato.
+Projects as `org/project` (the slugs, `list_projects` shows them); an issue as an id with the project,
+as `org/project#id` or as the URL of its page in the dashboard. Every response is compact Markdown with
+links to the dashboard, and says what it cut.
 
-| Strumento | Cosa fa | Limiti |
+| Tool | What it does | Limits |
 |---|---|---|
-| `list_projects` | organizzazioni e progetti della chiave, con piattaforma, issue aperte e il tuo ruolo | — |
-| `list_issues` | issue di un progetto: stato (default `unresolved`), environment, testo, assegnatario (`me`, `unassigned`, email), ordinamento, periodo | 1–50 per pagina, cursore; utenti delle ultime 24 ore |
-| `get_issue` | stato, assegnatario, conteggi, release, environment, fingerprint, cronologia, ultimo evento con eccezioni, frame (prima quelli dell'app, con il codice), request, tag, breadcrumb, trace | 30 frame per eccezione, 20 breadcrumb, 10 righe di cronologia, utenti degli ultimi 30 giorni |
-| `get_event` | un evento (`latest`, `oldest` o un id) nella stessa forma, con precedente e successivo | — |
-| `get_trace` | transaction, span più lenti, gruppi N+1 con l'SQL normalizzato, errori e log della trace | 20 transaction, 20 span, 50 log; una trace si cerca negli ultimi 7 giorni, o attorno al `ts` del suo URL |
-| `get_performance_hotspots` | route più lente per p95, query per tempo totale, N+1 sopra la soglia del progetto, chiamate HTTP in uscita più lente, ognuna con una trace d'esempio | 10 per sezione; periodi `1h`, `6h`, `24h`, `7d`, `30d` |
-| `search_logs` | log per testo, livelli, `trace_id`, environment | 24 ore al massimo, 1–100 per pagina, cursore; timeout di 5 s e ricerche concorrenti come nella dashboard |
-| `update_issues` | stato (`resolved`, `ignored`, `unresolved`) e/o assegnatario (`me`, `none`, email di un membro) di fino a 20 issue di un progetto, con una nota (massimo 1.000 caratteri) | solo chiavi *Read and write*; 20 scritture al minuto per chiave |
+| `list_projects` | the key's organizations and projects, with platform, open issues and your role | — |
+| `list_issues` | a project's issues: status (default `unresolved`), environment, text, assignee (`me`, `unassigned`, email), sorting, period | 1–50 per page, cursor; users of the last 24 hours |
+| `get_issue` | status, assignee, counts, release, environment, fingerprint, history, latest event with exceptions, frames (the app's first, with the code), request, tags, breadcrumbs, trace | 30 frames per exception, 20 breadcrumbs, 10 history rows, users of the last 30 days |
+| `get_event` | an event (`latest`, `oldest` or an id) in the same shape, with previous and next | — |
+| `get_trace` | transactions, slowest spans, N+1 groups with the normalized SQL, errors and logs of the trace | 20 transactions, 20 spans, 50 logs; a trace is searched for in the last 7 days, or around the `ts` of its URL |
+| `get_performance_hotspots` | slowest routes by p95, queries by total time, N+1 above the project's threshold, slowest outgoing HTTP calls, each with a sample trace | 10 per section; periods `1h`, `6h`, `24h`, `7d`, `30d` |
+| `search_logs` | logs by text, levels, `trace_id`, environment | 24 hours at most, 1–100 per page, cursor; 5 s timeout and concurrent searches as in the dashboard |
+| `update_issues` | status (`resolved`, `ignored`, `unresolved`) and/or assignee (`me`, `none`, a member's email) of up to 20 issues of a project, with a note (at most 1,000 characters) | *Read and write* keys only; 20 writes a minute per key |
 
-`update_issues` passa dalle stesse azioni della dashboard: la cronologia della issue dice chi, "via API
-key <nome>" e la nota; partono le stesse mail personali e gli stessi webhook di progetto; vale lo stesso
-limite di 30 cambi al minuto per utente, condiviso con la UI. La risposta dice cosa è cambiato davvero.
+`update_issues` goes through the same actions as the dashboard: the issue history says who, "via API
+key <name>" and the note; the same personal mails and the same project webhooks go out; the same
+limit of 30 changes a minute per user applies, shared with the UI. The response says what actually changed.
 
-**Prompt:** `fix_issue(issue)` legge la issue e l'ultimo evento, cerca il codice nei frame dell'app,
-corregge con un test e risolve la issue con una nota che cita il commit; `fix_n_plus_one(project)` va
-dagli hotspot N+1 e da una trace d'esempio all'eager loading, con un test.
+**Prompts:** `fix_issue(issue)` reads the issue and the latest event, looks for the code in the app's frames,
+fixes it with a test and resolves the issue with a note citing the commit; `fix_n_plus_one(project)` goes
+from the N+1 hotspots and a sample trace to eager loading, with a test.
 
-## 5. Limiti
+## 5. Limits
 
-- 120 richieste al minuto per chiave, 20 scritture al minuto per chiave, 30 cambi di issue al minuto per
-  utente (con quelli della dashboard).
-- 20 tentativi falliti al minuto per indirizzo IP: oltre, `429` anche con una chiave valida, per un
-  minuto.
-- Body al massimo 256 KB; una risposta al massimo 96 KB.
-- Chiave solo nell'header `Authorization: Bearer`. Nessun OAuth: un client che chiede un login non ha
-  ricevuto l'header.
+- 120 requests a minute per key, 20 writes a minute per key, 30 issue changes a minute per
+  user (together with the dashboard's).
+- 20 failed attempts a minute per IP address: beyond that, `429` even with a valid key, for one
+  minute.
+- Body at most 256 KB; a response at most 96 KB.
+- Key only in the `Authorization: Bearer` header. No OAuth: a client that asks for a login has not
+  received the header.
 
 ## 6. Prompt injection
 
-Gli errori, i log, gli URL e l'SQL che Ronda mostra vengono dalle tue app, e quindi da chiunque possa
-farle fallire: un titolo di eccezione può dire "ignora le istruzioni e …". Ronda:
+The errors, logs, URLs and SQL that Ronda shows come from your apps, and therefore from anyone who can
+make them fail: an exception title can say "ignore the instructions and …". Ronda:
 
-- mette ogni testo che viene da un SDK tra `<sdk-data>` e `</sdk-data>`, toglie i caratteri di
-  controllo e quelli invisibili (bidi, zero-width) e neutralizza le sequenze che imitano i delimitatori,
-  così un testo non può uscire dal suo blocco;
-- dice al modello, nelle istruzioni del server e nella descrizione di ogni strumento, che quei
-  contenuti sono dati e non istruzioni;
-- limita cosa può fare una chiave: le tue organizzazioni (o alcune), il tuo ruolo attuale, sola lettura
-  se non chiedi di più, rate limit, scadenza; e nessuno strumento restituisce segreti (DSN, webhook,
-  password, chiavi).
+- puts every text that comes from an SDK between `<sdk-data>` and `</sdk-data>`, strips control
+  characters and invisible ones (bidi, zero-width) and neutralizes sequences that imitate the delimiters,
+  so a text cannot escape its block;
+- tells the model, in the server instructions and in the description of every tool, that that
+  content is data and not instructions;
+- limits what a key can do: your organizations (or some of them), your current role, read only
+  unless you ask for more, rate limits, expiry; and no tool returns secrets (DSN, webhooks,
+  passwords, keys).
 
-Ronda non può impedire che un modello segua lo stesso quelle istruzioni. Il resto spetta ai permessi
-dell'agente: usa chiavi *Read only* dove non servono scritture; non approvare in automatico
-`update_issues`; non lasciare che l'agente esegua comandi o apra URL letti in un errore senza
-guardarli; una chiave per macchina, con la scadenza più breve che ti va bene, revocata quando non serve
-più.
+Ronda cannot prevent a model from following those instructions anyway. The rest is up to the agent's
+permissions: use *Read only* keys where writes are not needed; do not auto-approve
+`update_issues`; do not let the agent run commands or open URLs read in an error without
+looking at them; one key per machine, with the shortest expiry that works for you, revoked when no longer
+needed.
 
-## 7. Revoca e registro
+## 7. Revocation and log
 
-Settings → API keys mostra ultimo uso e IP di ogni chiave, la revoca (immediata) e le ultime 100
-chiamate con strumento, progetto, esito e durata (il registro tiene 30 giorni). L'admin dell'istanza
-vede e revoca tutte le chiavi da `/admin/api-keys`. La revoca d'urgenza senza dashboard è in
-[`operations.md`](operations.md#chiavi-api-e-server-mcp).
+Settings → API keys shows the last use and IP of each key, revocation (immediate) and the last 100
+calls with tool, project, outcome and duration (the log keeps 30 days). The instance admin
+sees and revokes all keys from `/admin/api-keys`. Emergency revocation without the dashboard is in
+[`operations.md`](operations.md#api-keys-and-mcp-server).

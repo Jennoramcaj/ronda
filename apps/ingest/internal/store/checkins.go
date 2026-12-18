@@ -20,7 +20,7 @@ var checkInStagingColumns = []string{"ts", "project_id", "environment", "slug", 
 	"schedule_type", "schedule_value", "schedule_unit", "timezone", "checkin_margin", "max_runtime", "received_at"}
 
 // writeCheckIns stores check-ins and keeps their monitors up to date
-// (docs/architecture.md, "Job, monitor e log"): a new slug creates its
+// (docs/architecture.md, "Jobs, monitors and logs"): a new slug creates its
 // monitor, up to MaxMonitors per project; a check-in already stored (a
 // resent envelope) changes nothing; the newest check-in of a monitor sets
 // its last check-in and, when it carries one, its configuration. Monitor

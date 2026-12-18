@@ -8,7 +8,7 @@ import (
 )
 
 // createErrorTelemetryTables creates the first TimescaleDB hypertables
-// (docs/architecture.md, "Telemetria"): events, and client_outcomes, the
+// (docs/architecture.md, "Telemetry"): events, and client_outcomes, the
 // counts of what the SDKs and ingest dropped. Chunks are daily and compress
 // after a day, segmented by project, since every query filters by it; the
 // retention policies are the defaults of instance_settings, which the admin

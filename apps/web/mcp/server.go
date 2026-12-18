@@ -1,4 +1,4 @@
-// Package mcp is Ronda's MCP server (docs/architecture.md, "Server MCP"):
+// Package mcp is Ronda's MCP server (docs/architecture.md, "MCP server"):
 // tools that read errors and performance and change issues for clients with
 // a personal API key, over the official SDK's streamable HTTP transport,
 // stateless.

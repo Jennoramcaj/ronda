@@ -149,7 +149,7 @@ func TopIssues(ctx context.Context, projectID int64, environment string, r Range
 
 // JobsTotal are the queued jobs of a project over a range, or one chart
 // bucket of them: first attempts, every attempt, the failed ones, and the
-// durations of the attempts (docs/architecture.md, "Job, monitor e log").
+// durations of the attempts (docs/architecture.md, "Jobs, monitors and logs").
 type JobsTotal struct {
 	T        time.Time `json:"t"`
 	Jobs     float64   `json:"jobs"`

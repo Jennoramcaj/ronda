@@ -8,7 +8,7 @@ import (
 
 // grantRondaIngest creates the role the ingestion service connects as and
 // gives it only what ingest reads and writes, column by column where it
-// writes metadata (docs/architecture.md, "Infrastruttura"). Each grant is a
+// writes metadata (docs/architecture.md, "Infrastructure"). Each grant is a
 // row, with its reason, in apps/ingest/README.md: TestIntegrationIngestGrants
 // compares them, and ingest checks at start that it sees every column it
 // uses. The SELECT columns are those Postgres asks for in the WHERE, ON

@@ -1,92 +1,92 @@
-# Gate dopo il primo deploy
+# Gates after the first deploy
 
-Le fasi 1–4 sono state costruite prima del primo deploy. In produzione si verificano i loro gate,
-**in ordine**: il successivo comincia quando il precedente è passato. Se un gate non passa, si corregge
-e si ricomincia il suo periodo.
+Phases 1–4 were built before the first deploy. In production their gates are verified,
+**in order**: the next one starts when the previous one has passed. If a gate does not pass, fix
+and restart its period.
 
-| Gate | Criterio | Durata | Dove si guarda |
+| Gate | Criterion | Duration | Where to look |
 |---|---|---|---|
-| 1 · Errori | Nessun evento perso sulle proprie app | due settimane | Usage di ogni progetto, `/metrics` di ingest |
-| 2 · Performance | Numeri coerenti con Nightwatch sulla stessa app | un giorno pieno, più i confronti | `docs/gate-fase-2.md` |
-| 3 · Job e log | Tutte le app dei clienti migrate | finché non è fatto | la checklist per app qui sotto |
+| 1 · Errors | No events lost on our own apps | two weeks | Usage of each project, ingest `/metrics` |
+| 2 · Performance | Numbers consistent with Nightwatch on the same app | one full day, plus the comparisons | `docs/gate-phase-2.md` |
+| 3 · Jobs and logs | All client apps migrated | until it is done | the per-app checklist below |
 
-## Gate 1 · Errori: due settimane senza eventi persi
+## Gate 1 · Errors: two weeks without lost events
 
-**Prerequisito:** le proprie app (non quelle dei clienti) mandano a Ronda, GlitchTip resta acceso in
-parallelo per tutto il periodo (`docs/deploy.md`, Migrazione da GlitchTip).
+**Prerequisite:** our own apps (not the clients' ones) send to Ronda, GlitchTip stays on in
+parallel for the whole period (`docs/deploy.md`, Migrating from GlitchTip).
 
-**Ogni giorno**, per una manciata di minuti:
+**Every day**, for a handful of minutes:
 
-1. **Usage di ogni progetto** (Settings → Usage, periodo 24h):
-   - nessun avviso in testa (ingest ha scartato dati per `rate_limited` o `too_old`);
-   - nella tabella degli scarti, la fonte `server` non deve avere `rate_limited`, `too_old`,
-     `span_limit_or_invalid`, `log_limit_or_invalid`, `session_invalid`, `monitor_limit` o
-     `span_group_limit` che non si sappiano spiegare. Gli scarti con fonte `sdk` sono decisioni degli SDK
-     (campionamento, `before_send`, coda piena): annotali, non fanno fallire il gate da soli, ma un
-     `queue_overflow` o un `network_error` che cresce vuol dire eventi persi prima di Ronda (per un
-     frontend, `network_error` è anche il sintomo di un'origine mancante tra quelle consentite).
-2. **`/metrics` di ingest** (pubblico come il resto di ingest, solo contatori; il monitor di Uptime Kuma
-   di `docs/deploy.md` lo controlla già):
+1. **Usage of each project** (Settings → Usage, 24h period):
+   - no warning at the top (ingest discarded data for `rate_limited` or `too_old`);
+   - in the discards table, the `server` source must not have `rate_limited`, `too_old`,
+     `span_limit_or_invalid`, `log_limit_or_invalid`, `session_invalid`, `monitor_limit` or
+     `span_group_limit` that cannot be explained. Discards with source `sdk` are decisions of the SDKs
+     (sampling, `before_send`, full queue): note them down, they do not fail the gate on their own, but a
+     growing `queue_overflow` or `network_error` means events lost before reaching Ronda (for a
+     frontend, `network_error` is also the symptom of an origin missing from the allowed ones).
+2. **Ingest `/metrics`** (public like the rest of ingest, counters only; the Uptime Kuma monitor
+   from `docs/deploy.md` already checks it):
 
    ```sh
    curl -s https://ingest.example.com/metrics | grep -v '^#'
    ```
 
-   `ronda_ingest_events_dropped_total`, `ronda_ingest_batches_dropped_total` e
-   `ronda_ingest_trace_rows_dropped_total` devono restare a **0**. Crescono quando un batch si è perso
-   dopo tutti i tentativi di scrittura (database irraggiungibile più a lungo dei retry), o quando il
-   database ha rifiutato le righe di un envelope (log `dropping rows the database refused`). I contatori
-   ripartono da zero a ogni riavvio di ingest: annota il valore prima di un rideploy, e cerca nei log di
-   ingest le due righe `dropping`.
-3. **Confronto con GlitchTip**, una volta alla settimana: per le stesse app e lo stesso periodo, il
-   numero di eventi per issue in Ronda e in GlitchTip deve coincidere, salvo i raggruppamenti diversi (una
-   issue di GlitchTip può essere due di Ronda o viceversa: confronta i totali per app).
-4. **Healthcheck:** i tre servizi `healthy` in Coolify per tutto il periodo; un `unhealthy` di ingest va
-   capito (`docs/operations.md`, Quando qualcosa non va).
+   `ronda_ingest_events_dropped_total`, `ronda_ingest_batches_dropped_total` and
+   `ronda_ingest_trace_rows_dropped_total` must stay at **0**. They grow when a batch was lost
+   after all write attempts (database unreachable for longer than the retries), or when the
+   database refused the rows of an envelope (log `dropping rows the database refused`). The counters
+   restart from zero at every ingest restart: note the value before a redeploy, and search the
+   ingest logs for the two `dropping` lines.
+3. **Comparison with GlitchTip**, once a week: for the same apps and the same period, the
+   number of events per issue in Ronda and in GlitchTip must match, except for different groupings (a
+   GlitchTip issue can be two in Ronda or vice versa: compare the totals per app).
+4. **Healthcheck:** the three services `healthy` in Coolify for the whole period; an ingest `unhealthy` must be
+   understood (`docs/operations.md`, When something goes wrong).
 
-**Passa** se per 14 giorni consecutivi i contatori di perdita restano a zero, nessuno scarto `server`
-resta senza spiegazione e i totali coincidono con GlitchTip. Allora si può spegnere GlitchTip per le
-proprie app.
+**Passes** if for 14 consecutive days the loss counters stay at zero, no `server` discard
+remains unexplained and the totals match GlitchTip. Then GlitchTip can be switched off for our
+own apps.
 
-## Gate 2 · Performance: Ronda e Nightwatch in parallelo
+## Gate 2 · Performance: Ronda and Nightwatch in parallel
 
-Tutto in [`docs/gate-fase-2.md`](gate-fase-2.md): installazione dei due pacchetti sulla stessa app,
-periodo, metriche da confrontare (richieste, durate, query, N+1, HTTP in uscita, cache), scostamenti
-accettati e motivi delle differenze attese, domande ancora aperte su Nightwatch.
+Everything is in [`docs/gate-phase-2.md`](gate-phase-2.md): installing the two packages on the same app,
+period, metrics to compare (requests, durations, queries, N+1, outgoing HTTP, cache), accepted
+deviations and reasons for the expected differences, open questions about Nightwatch.
 
-## Gate 3 · Job e log: tutte le app dei clienti migrate
+## Gate 3 · Jobs and logs: all client apps migrated
 
-**Passa** quando ogni app dei clienti manda a Ronda e la sua checklist è completa. Si migra un'app alla
-volta; la vecchia destinazione (GlitchTip o altro) resta finché la checklist dell'app non è chiusa.
+**Passes** when every client app sends to Ronda and its checklist is complete. Apps are migrated one
+at a time; the old destination (GlitchTip or other) stays until the app's checklist is closed.
 
-### Checklist per app
+### Per-app checklist
 
-Copiala per ogni app (nome, environment, versione di sentry-laravel o dell'SDK JavaScript).
+Copy it for each app (name, environment, version of sentry-laravel or of the JavaScript SDK).
 
-- [ ] **Progetto e DSN.** Un progetto per app nella giusta organizzazione (piattaforma corretta), una
-      chiave DSN dedicata; `SENTRY_LARAVEL_DSN` (o `dsn` dell'SDK JavaScript) con l'host di ingest. Per un
-      frontend, le **origini consentite** del progetto contengono solo i domini dell'app.
-- [ ] **Errori.** Un'eccezione di prova (`php artisan sentry:test`, o un errore lanciato in un ambiente di
-      staging) arriva come issue con environment e release giusti.
-- [ ] **Release.** `SENTRY_RELEASE` (o `release` nell'SDK) impostata a ogni deploy dell'app: le issue
-      nuove e regredite per release e, per i frontend, la scheda Releases dipendono da lei.
-- [ ] **`traces_sample_rate`.** `SENTRY_TRACES_SAMPLE_RATE` scelto per il traffico dell'app (1.0 con poco
-      traffico, meno con tanto: i conteggi si estrapolano), e `Transactions per minute` del progetto sopra
-      il picco di richieste al minuto. Nella pagina Usage nessun `rate_limited` dopo un giorno.
-- [ ] **`send_default_pii`.** Deciso e scritto: con `SENTRY_SEND_DEFAULT_PII=true` sentry-laravel manda
-      l'utente (id, email) e la scheda Users funziona; senza, niente utenti. In sentry-javascript 11,
-      `dataCollection` ristretto in modo esplicito (utente, cookie, header, body, query string). I binding
-      SQL restano disattivati. Verifica con il cliente che cosa può uscire dalla sua app.
-- [ ] **Query, cache, HTTP.** `SENTRY_TRACE_SQL_QUERIES_ENABLED`, `SENTRY_TRACE_CACHE_ENABLED`,
-      `SENTRY_TRACE_HTTP_CLIENT_REQUESTS_ENABLED` attivi (default di sentry-laravel 4.31); le schede
-      Queries, Cache e Outgoing HTTP hanno dati dopo un giorno.
-- [ ] **Job.** Con il tracing attivo i job arrivano da soli: la scheda Jobs mostra le classi dei job
-      dell'app, con i tentativi.
-- [ ] **Log.** `SENTRY_ENABLE_LOGS=true` e il canale `sentry_logs` nello stack di `config/logging.php` (o
-      `Sentry.logger` nel frontend); la scheda Logs ha i log dell'app, con il livello minimo voluto.
-- [ ] **Monitor dello scheduler.** `->sentryMonitor('<slug>')` su ogni comando schedulato da sorvegliare,
-      con `checkInMargin` e `maxRuntime` adatti; nella scheda Scheduler ogni monitor ha lo schedule giusto
-      e arriva a `ok`. Un run saltato apposta (in staging) porta il monitor a `missed` e manda l'alert.
-- [ ] **Alert.** La regola del progetto manda nuove issue, regressioni e monitor ai canali giusti; una
-      "Send test notification" arriva.
-- [ ] **Vecchia destinazione spenta** dopo una settimana senza differenze.
+- [ ] **Project and DSN.** One project per app in the right organization (correct platform), a
+      dedicated DSN key; `SENTRY_LARAVEL_DSN` (or `dsn` of the JavaScript SDK) with the ingest host. For a
+      frontend, the project's **allowed origins** contain only the app's domains.
+- [ ] **Errors.** A test exception (`php artisan sentry:test`, or an error thrown in a
+      staging environment) arrives as an issue with the right environment and release.
+- [ ] **Release.** `SENTRY_RELEASE` (or `release` in the SDK) set at every deploy of the app: new and
+      regressed issues per release and, for frontends, the Releases tab depend on it.
+- [ ] **`traces_sample_rate`.** `SENTRY_TRACES_SAMPLE_RATE` chosen for the app's traffic (1.0 with little
+      traffic, less with a lot: counts are extrapolated), and the project's `Transactions per minute` above
+      the peak of requests per minute. In the Usage page no `rate_limited` after one day.
+- [ ] **`send_default_pii`.** Decided and written down: with `SENTRY_SEND_DEFAULT_PII=true` sentry-laravel sends
+      the user (id, email) and the Users tab works; without it, no users. In sentry-javascript 11,
+      `dataCollection` explicitly restricted (user, cookies, headers, body, query string). SQL
+      bindings stay disabled. Check with the client what may leave their app.
+- [ ] **Queries, cache, HTTP.** `SENTRY_TRACE_SQL_QUERIES_ENABLED`, `SENTRY_TRACE_CACHE_ENABLED`,
+      `SENTRY_TRACE_HTTP_CLIENT_REQUESTS_ENABLED` on (sentry-laravel 4.31 defaults); the
+      Queries, Cache and Outgoing HTTP tabs have data after one day.
+- [ ] **Jobs.** With tracing on, jobs arrive by themselves: the Jobs tab shows the app's job
+      classes, with the attempts.
+- [ ] **Logs.** `SENTRY_ENABLE_LOGS=true` and the `sentry_logs` channel in the stack of `config/logging.php` (or
+      `Sentry.logger` in the frontend); the Logs tab has the app's logs, with the desired minimum level.
+- [ ] **Scheduler monitors.** `->sentryMonitor('<slug>')` on every scheduled command to be watched,
+      with suitable `checkInMargin` and `maxRuntime`; in the Scheduler tab every monitor has the right schedule
+      and reaches `ok`. A run skipped on purpose (in staging) takes the monitor to `missed` and sends the alert.
+- [ ] **Alerts.** The project's rule sends new issues, regressions and monitors to the right channels; a
+      "Send test notification" arrives.
+- [ ] **Old destination switched off** after a week without differences.

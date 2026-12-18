@@ -3,7 +3,7 @@ package models
 import "time"
 
 // Monitor is a scheduled task watched through its check-ins
-// (docs/architecture.md, "Job, monitor e log"). Ingest creates it and writes
+// (docs/architecture.md, "Jobs, monitors and logs"). Ingest creates it and writes
 // its configuration and last check-in; State and NextExpectedAt are the
 // worker's.
 type Monitor struct {

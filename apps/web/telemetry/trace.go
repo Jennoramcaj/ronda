@@ -12,7 +12,7 @@ import (
 	"go.laravel.com/db"
 )
 
-// Limits of a trace page (docs/architecture.md, "Trace").
+// Limits of a trace page (docs/architecture.md, "Traces").
 const (
 	MaxWaterfallRows  = 2000   // rows the page draws; the rest are counted
 	maxTraceTxs       = 200    // transactions read
@@ -225,7 +225,7 @@ type node struct {
 }
 
 // BuildTrace turns what the database holds into the waterfall
-// (docs/architecture.md, "Trace"): a tree by parent span id,
+// (docs/architecture.md, "Traces"): a tree by parent span id,
 // across projects; spans whose parent is missing under the root of their
 // transaction, transactions whose parent is missing at the top; times in
 // milliseconds from the start of the trace; runs of 3 or more consecutive

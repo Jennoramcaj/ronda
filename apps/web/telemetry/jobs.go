@@ -9,7 +9,7 @@ import (
 )
 
 // A job is a queue.process transaction per attempt (docs/architecture.md,
-// "Job, monitor e log"); the views read job_stats for the measures and the raw
+// "Jobs, monitors and logs"); the views read job_stats for the measures and the raw
 // attempts, by message_id, for the outcome of each job.
 const isJob = `op = 'queue.process'`
 
@@ -161,7 +161,7 @@ type AttemptIssue struct {
 // back to the retention (transactionRetention): compressed batches are
 // skipped by their sparse index on message_id, 70-90 ms for 50 jobs over
 // 4.5 days of 1.5 million compressed attempts (docs/architecture.md,
-// "Job, comandi e scheduler").
+// "Jobs, commands and scheduler").
 const (
 	recentJobsWindow     = 24 * time.Hour
 	transactionRetention = 30 * 24 * time.Hour

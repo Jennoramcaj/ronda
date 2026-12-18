@@ -10,7 +10,7 @@ import (
 )
 
 // Range is the time a performance view reads, ending now, and the buckets of
-// its charts (docs/architecture.md, "Viste di performance"). It is the only
+// its charts (docs/architecture.md, "Performance views"). It is the only
 // place that chooses which aggregates a query reads.
 type Range struct {
 	Period string    `json:"period"` // the preset, or the one "Reset" goes back to

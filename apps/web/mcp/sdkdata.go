@@ -8,7 +8,7 @@ import (
 )
 
 // Text from the monitored apps is hostile by construction
-// (docs/architecture.md, "Contenuti non affidabili"): it leaves only between
+// (docs/architecture.md, "Untrusted content"): it leaves only between
 // <sdk-data> and </sdk-data>, with what could break out of them neutralized.
 
 // delimiter matches what could read as a delimiter: a "<" (or a fullwidth or

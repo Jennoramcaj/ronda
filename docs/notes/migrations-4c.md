@@ -1,88 +1,88 @@
-# Catena di migrazioni riscritta (4C)
+# Migration chain rewritten (4C)
 
-Prima del primo deploy la catena di `apps/web/database/migrations` è stata riscritta una volta, l'ultima:
-da qui le migrazioni sono solo additive (`CLAUDE.md`, `docs/architecture.md` § Rilascio, migrazioni e
+Before the first deploy the chain in `apps/web/database/migrations` was rewritten once, for the last time:
+from here on migrations are additive only (`CLAUDE.md`, `docs/architecture.md` § Release, migrations and
 backup).
 
-## Prima e dopo
+## Before and after
 
-Prima: 3 migrazioni del framework e 27 nostre, scritte fase per fase dalla 1A alla 4B, con colonne
-aggiunte a tabelle create altrove, aggregati cancellati e ricreati (2B, 2C), aggregati orari creati
-`materialized_only = true` e poi cambiati, `GRANT` di `ronda_ingest` sparsi in 14 file e due migrazioni di
-soli dati (canali e regole di default per organizzazioni e progetti esistenti, trigger dei monitor nelle
-regole esistenti), inutili su un'installazione nuova.
+Before: 3 framework migrations and 27 of ours, written phase by phase from 1A to 4B, with columns
+added to tables created elsewhere, aggregates dropped and recreated (2B, 2C), hourly aggregates created
+`materialized_only = true` and changed later, `GRANT`s for `ronda_ingest` scattered across 14 files, and two
+data-only migrations (default channels and rules for existing organizations and projects, monitor triggers in
+existing rules), useless on a new installation.
 
-Dopo: le 3 del framework, invariate, e 13 nostre, una per dominio nell'ordine di dipendenza:
+After: the 3 framework ones, unchanged, and 13 of ours, one per domain in dependency order:
 
-| Migrazione | Contenuto | Transazione |
+| Migration | Content | Transaction |
 |---|---|---|
-| `2026_12_16_100000_create_account_tables` | colonne di `users` (admin, 2FA, ultimo accesso), admin unico, `organizations`, `organization_user`, `invitations`, `email_changes`, `instance_settings` | sì |
-| `2026_12_16_100001_create_project_tables` | `projects` con origini, cancellazione, soglia N+1 e rate limit; `project_keys` | sì |
-| `2026_12_16_100002_create_issue_tables` | `issues`, `issue_activity`, `issue_environments`, `issue_history`, `issue_aliases` | sì |
-| `2026_12_16_100003_create_alert_tables` | `alert_channels`, `alert_rules`, `alert_rule_channel`, `alert_deliveries` | sì |
-| `2026_12_16_100004_create_error_telemetry_tables` | verifica di `timescaledb_toolkit`, `events`, `client_outcomes` | sì |
-| `2026_12_16_100005_create_trace_tables` | `transactions` (con le colonne dei job), `spans`, `span_groups`, `query_repeats` | sì |
-| `2026_12_16_100006_create_trace_aggregates` | schema `aggregates`; `transaction_stats`, `span_stats`, `issue_counts`, `job_stats` con compressione e policy | no |
-| `2026_12_16_100007_create_monitor_tables` | `monitors`, `check_ins`, `monitor_activity` | sì |
-| `2026_12_16_100008_create_log_tables` | `logs` | sì |
+| `2026_12_16_100000_create_account_tables` | `users` columns (admin, 2FA, last login), single admin, `organizations`, `organization_user`, `invitations`, `email_changes`, `instance_settings` | yes |
+| `2026_12_16_100001_create_project_tables` | `projects` with origins, deletion, N+1 threshold and rate limit; `project_keys` | yes |
+| `2026_12_16_100002_create_issue_tables` | `issues`, `issue_activity`, `issue_environments`, `issue_history`, `issue_aliases` | yes |
+| `2026_12_16_100003_create_alert_tables` | `alert_channels`, `alert_rules`, `alert_rule_channel`, `alert_deliveries` | yes |
+| `2026_12_16_100004_create_error_telemetry_tables` | check for `timescaledb_toolkit`, `events`, `client_outcomes` | yes |
+| `2026_12_16_100005_create_trace_tables` | `transactions` (with the job columns), `spans`, `span_groups`, `query_repeats` | yes |
+| `2026_12_16_100006_create_trace_aggregates` | `aggregates` schema; `transaction_stats`, `span_stats`, `issue_counts`, `job_stats` with compression and policies | no |
+| `2026_12_16_100007_create_monitor_tables` | `monitors`, `check_ins`, `monitor_activity` | yes |
+| `2026_12_16_100008_create_log_tables` | `logs` | yes |
 | `2026_12_16_100009_create_log_aggregates` | `log_counts_1m` | no |
-| `2026_12_16_100010_create_session_tables` | `session_updates` | sì |
+| `2026_12_16_100010_create_session_tables` | `session_updates` | yes |
 | `2026_12_16_100011_create_session_aggregates` | `session_stats` | no |
-| `2026_12_16_100012_grant_ronda_ingest` | il ruolo `ronda_ingest` e tutti i suoi permessi, nell'ordine di `apps/ingest/README.md` | sì |
+| `2026_12_16_100012_grant_ronda_ingest` | the `ronda_ingest` role and all its permissions, in the order of `apps/ingest/README.md` | yes |
 
-Ogni oggetto nasce una volta nella sua forma finale, con le colonne nell'ordine in cui la catena vecchia
-le lasciava (le colonne aggiunte dopo restano in fondo), così lo schema è lo stesso anche nei dettagli. Le
-migrazioni degli aggregati girano senza transazione, con istruzioni idempotenti, e aggiungono le policy
-dopo aver attivato la compressione (`withoutJobs`). La verifica del toolkit è passata dalla migrazione
-delle trace a quella della telemetria degli errori: un'installazione senza toolkit si ferma prima di
-creare qualsiasi hypertable (provato: database da `template0` con la sola `timescaledb`, la migrazione
-4 fallisce con il messaggio che rimanda a `db-setup.sql` e non resta nessuna hypertable).
+Every object is created once in its final form, with the columns in the order the old chain left them
+(columns added later stay at the end), so the schema is the same down to the details. The
+aggregate migrations run without a transaction, with idempotent statements, and add the policies
+after enabling compression (`withoutJobs`). The toolkit check moved from the trace migration
+to the error telemetry one: an installation without the toolkit stops before
+creating any hypertable (tested: a database from `template0` with only `timescaledb`, migration
+4 fails with the message pointing to `db-setup.sql` and no hypertable is left).
 
-## Fotografia dello schema
+## Schema snapshot
 
-`tools/schema-snapshot.sh <database>` crea un database vuoto sul TimescaleDB di sviluppo, applica la
-catena e stampa, normalizzato:
+`tools/schema-snapshot.sh <database>` creates an empty database on the development TimescaleDB, applies the
+chain and prints, normalized:
 
-- `pg_dump --schema-only -n public` (tabelle, indici, vincoli, sequenze, `GRANT`), con i blocchi ordinati
-  e senza il token casuale di `\restrict`;
-- da `timescaledb_information`: hypertable, dimensioni, impostazioni di compressione, aggregati continui
-  con la loro definizione, job e policy con i parametri (intervalli, configurazione, owner, check);
-- gli indici delle hypertable di materializzazione degli aggregati;
-- ruolo, privilegi su database e schemi, permessi su tabelle, colonne e sequenze di `ronda_ingest` in
-  ogni schema (anche le hypertable interne di compressione), estensioni, la riga di `instance_settings`.
+- `pg_dump --schema-only -n public` (tables, indexes, constraints, sequences, `GRANT`s), with the blocks sorted
+  and without the random token of `\restrict`;
+- from `timescaledb_information`: hypertables, dimensions, compression settings, continuous aggregates
+  with their definition, jobs and policies with their parameters (intervals, configuration, owner, check);
+- the indexes of the aggregates' materialization hypertables;
+- role, privileges on database and schemas, permissions on tables, columns and sequences of `ronda_ingest` in
+  every schema (including the internal compression hypertables), extensions, the `instance_settings` row.
 
-Gli id generati (hypertable, chunk, job, hypertable di materializzazione e di compressione) sono
-sostituiti, e gli orari assoluti dei job (`initial_start`, `next_start`) esclusi.
+Generated ids (hypertable, chunk, job, materialization and compression hypertables) are
+replaced, and the absolute job times (`initial_start`, `next_start`) excluded.
 
-## Confronto
+## Comparison
 
-| | Catena vecchia (36620ef) | Catena nuova |
+| | Old chain (36620ef) | New chain |
 |---|---|---|
-| Righe della fotografia | 1.692 | 1.692 |
+| Snapshot lines | 1,692 | 1,692 |
 | sha256 | `db1b0480…5d1286` | `db1b0480…5d1286` |
-| `diff` | | **nessuna differenza** |
+| `diff` | | **no differences** |
 
-Le uniche differenze tra i due database sono i nomi nella tabella `migrations`, che la fotografia non
-contiene (è un dato, non schema). La fotografia è in [`schema-snapshot.txt`](schema-snapshot.txt).
+The only differences between the two databases are the names in the `migrations` table, which the snapshot does not
+contain (it is data, not schema). The snapshot is in [`schema-snapshot.txt`](schema-snapshot.txt).
 
-**La fotografia vede le differenze:** due modifiche volute alla catena nuova (tolto `SELECT
-(resolved_at)` su `issues` dai permessi di `ronda_ingest`, `compress_orderby` di `logs` da `ts desc` a
-`ts`) cambiano il `diff` in tre punti: il `GRANT` nel dump, la colonna nei permessi di `ronda_ingest`, il
-verso dell'ordinamento nelle impostazioni di compressione. Due fotografie della stessa catena sono
-identiche.
+**The snapshot sees differences:** two deliberate changes to the new chain (removing `SELECT
+(resolved_at)` on `issues` from the permissions of `ronda_ingest`, `compress_orderby` of `logs` from `ts desc` to
+`ts`) change the `diff` in three places: the `GRANT` in the dump, the column in the permissions of `ronda_ingest`, the
+sort direction in the compression settings. Two snapshots of the same chain are
+identical.
 
-## Prove
+## Verification
 
-- Tutti i test di `app/...` e `ronda/...` passano (con gli integration test di ingest).
-- 20 installazioni nuove consecutive (database vuoto, estensioni, `ronda-web migrate`): 20 su 20, ognuna
-  sotto il secondo, con 16 migrazioni, 15 aggregati, 60 job e 219 permessi per colonna di `ronda_ingest`.
-- `deploy/restore-test.sh` verde sullo stack di `compose.local.yml` ricreato da un database vuoto con la
-  catena nuova (dati da tutte le fixture, transaction e log a ritmo costante). Lo script non era stato
-  aggiornato con le sessioni della 4B: ora si aspetta 8 hypertable, 15 aggregati e 45 policy di
-  compressione e retention, e prova anche la scrittura di una sessione nella copia.
-- Il benchmark `TestIntegrationLateEventsKeepTheThroughput` falliva a volte con la suite intera (le due
-  misure in momenti diversi, sotto il carico degli altri pacchetti): ora alterna tre giri per tipo e
-  confronta i migliori, con la stessa soglia.
+- All tests of `app/...` and `ronda/...` pass (with the ingest integration tests).
+- 20 consecutive new installations (empty database, extensions, `ronda-web migrate`): 20 out of 20, each
+  under one second, with 16 migrations, 15 aggregates, 60 jobs and 219 column permissions for `ronda_ingest`.
+- `deploy/restore-test.sh` green on the `compose.local.yml` stack recreated from an empty database with the
+  new chain (data from all the fixtures, transactions and logs at a constant rate). The script had not been
+  updated with the sessions of 4B: it now expects 8 hypertables, 15 aggregates and 45 compression
+  and retention policies, and also tests writing a session in the copy.
+- The benchmark `TestIntegrationLateEventsKeepTheThroughput` sometimes failed with the full suite (the two
+  measurements at different moments, under the load of the other packages): it now alternates three rounds per type and
+  compares the best ones, with the same threshold.
 
-Un database di sviluppo creato con la catena vecchia non si aggiorna: `cd apps/web && laravel
-migrate:fresh` (o `go run . migrate:fresh`).
+A development database created with the old chain does not upgrade: `cd apps/web && laravel
+migrate:fresh` (or `go run . migrate:fresh`).

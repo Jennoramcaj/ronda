@@ -224,7 +224,7 @@ func IssueHistory(ctx context.Context, issue *models.Issue) ([]models.IssueHisto
 var ErrMergeTooFew = errors.New("merge needs two issues or more")
 
 // MergeIssues merges issues of a project into the oldest by first_seen
-// (docs/architecture.md, "Unione delle issue"), in one transaction, and
+// (docs/architecture.md, "Merging issues"), in one transaction, and
 // returns the one that stays. Each merged issue's fingerprint, and those
 // already merged into it, become aliases of the one that stays, so ingest
 // sends their events there; counts, releases and environments add up; the

@@ -24,7 +24,7 @@ import (
 	"app/support/version"
 )
 
-// The container's processes (docs/architecture.md, "Processi"). Laravel Go
+// The container's processes (docs/architecture.md, "Processes"). Laravel Go
 // can't run a command from another one's code, so these run the same binary
 // with `migrate --force`, then replace themselves with the long-running
 // command: the container's main process then gets SIGTERM directly and stops

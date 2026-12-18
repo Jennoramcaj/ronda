@@ -481,7 +481,7 @@ type limitedItem struct {
 
 // allow takes the item's tokens from its project's bucket: errors_per_minute
 // for events, transactions_per_minute for transactions and segments
-// (docs/architecture.md, "Rate limit"), logs_per_minute for logs.
+// (docs/architecture.md, "Rate limits"), logs_per_minute for logs.
 func (s *Server) allow(p store.Project, it limitedItem) (bool, time.Duration) {
 	if it.cost == 0 {
 		return true, 0
@@ -764,8 +764,8 @@ func move(d time.Duration, txs []*event.Transaction, spans []event.Span) {
 }
 
 // Clock drift correction, as Sentry's Relay does it (ClockDriftProcessor in
-// relay-event-normalization, docs/architecture.md, "Elaborazione
-// nell'ingestion"): the envelope's sent_at is the SDK's clock when it sent
+// relay-event-normalization, docs/architecture.md, "Processing in
+// ingestion"): the envelope's sent_at is the SDK's clock when it sent
 // it, so received - sent_at is how far that clock is off, and every
 // timestamp of the envelope moves by it before the rules on old and future
 // rows. Like Relay, from 55 minutes: below, the difference is network

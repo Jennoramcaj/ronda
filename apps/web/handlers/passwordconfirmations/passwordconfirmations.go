@@ -1,5 +1,5 @@
 // Package passwordconfirmations asks the user for their password before a
-// sensitive action (docs/architecture.md, "Account e accesso").
+// sensitive action (docs/architecture.md, "Account and access").
 package passwordconfirmations
 
 import (

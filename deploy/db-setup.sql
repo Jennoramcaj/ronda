@@ -4,7 +4,7 @@
 -- It creates the TimescaleDB extensions, the owner role `ronda`, which web and worker use, and
 -- `ronda_ingest`, NOLOGIN until its password is set at the first start. ronda is not a superuser
 -- and can't create roles: a dashboard taken over can't make itself a login of its own
--- (docs/architecture.md, "Infrastruttura"; docs/security-review.md, deploy 4). Safe to run again:
+-- (docs/architecture.md, "Infrastructure"; docs/security-review.md, deploy 4). Safe to run again:
 -- it only fills what is missing.
 
 \set ON_ERROR_STOP on

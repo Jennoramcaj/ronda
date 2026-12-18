@@ -11,7 +11,7 @@ import (
 )
 
 // CheckIn is one `check_in` item: a run of a scheduled task that starts
-// (in_progress) or ends (ok, error) (docs/architecture.md, "Job, monitor e log").
+// (in_progress) or ends (ok, error) (docs/architecture.md, "Jobs, monitors and logs").
 type CheckIn struct {
 	CheckInID   [16]byte
 	MonitorSlug string

@@ -38,7 +38,7 @@ const ClaimMonitorsSQL = `
 	for update skip locked`
 
 // EvaluateMonitors brings the state of up to limit monitors up to date, in
-// one transaction (docs/architecture.md, "Job, monitor e log"), and writes
+// one transaction (docs/architecture.md, "Jobs, monitors and logs"), and writes
 // monitor_activity for the state changes that alert. It returns how many
 // monitors it evaluated.
 func EvaluateMonitors(ctx context.Context, limit int) (int, error) {

@@ -3,7 +3,7 @@ package migrations
 import "context"
 
 // createTraceAggregates creates the continuous aggregates of transactions,
-// spans, events and jobs (docs/architecture.md, "Aggregati"): per minute from
+// spans, events and jobs (docs/architecture.md, "Aggregates"): per minute from
 // the raw tables, per hour from the minutes and per day from the hours, with
 // the sketches rolled up, all real-time. They live in the schema aggregates,
 // outside the search path: migrate:fresh drops the views it finds with DROP

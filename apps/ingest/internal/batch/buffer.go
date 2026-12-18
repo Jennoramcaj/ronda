@@ -1,6 +1,6 @@
 // Package batch buffers events, traces and client outcomes in memory, within fixed
 // limits, and writes them to the store every interval or when enough rows
-// wait (docs/architecture.md, "Elaborazione nell'ingestion").
+// wait (docs/architecture.md, "Processing in ingestion").
 package batch
 
 import (

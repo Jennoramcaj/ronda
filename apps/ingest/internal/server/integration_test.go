@@ -336,7 +336,7 @@ func TestIntegrationCORS(t *testing.T) {
 }
 
 // TestIntegrationIngestGrants checks that ronda_ingest has exactly the
-// privileges of docs/architecture.md, "Infrastruttura".
+// privileges of docs/architecture.md, "Infrastructure".
 func TestIntegrationIngestGrants(t *testing.T) {
 	admin, _ := integration(t)
 	rows, err := admin.Query(context.Background(), `

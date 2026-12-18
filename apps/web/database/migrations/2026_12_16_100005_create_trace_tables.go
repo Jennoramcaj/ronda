@@ -7,7 +7,7 @@ import (
 )
 
 // createTraceTables creates the trace tables written by ingest
-// (docs/architecture.md, "Trace e performance", "Job, monitor e log").
+// (docs/architecture.md, "Traces and performance", "Jobs, monitors and logs").
 // Deduplication keys: a transaction is its root span, (trace_id, segment_id),
 // and a span is (segment_id, span_id); both include ts because a
 // hypertable's unique indexes must contain its time column, and a resent

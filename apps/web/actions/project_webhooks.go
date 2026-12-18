@@ -29,7 +29,7 @@ var webhookNames = map[models.WebhookFormat]string{
 }
 
 // SaveProjectWebhook creates a project's webhook, when channel is new, or
-// changes it, with the rule under it (docs/architecture.md, "Alert"): the
+// changes it, with the rule under it (docs/architecture.md, "Alerts"): the
 // channel belongs to the project, and the rule, bound to the channel, sends
 // it the project's activity of its triggers.
 func SaveProjectWebhook(ctx context.Context, project *models.Project, channel *models.AlertChannel, cfg models.ChannelConfig, events []string) error {
