@@ -15,7 +15,7 @@ using the official [`sentry-laravel`](https://github.com/getsentry/sentry-larave
 instance: no agent to run, no vendor lock-in, and the data stays on your server.
 
 <p align="center">
-  <img src="docs/screenshots/ui-requests-dark.png" alt="Ronda's requests view: requests by status class, median and 95th percentile, routes by total time" width="100%">
+  <img src="docs/images/dashboard.png" alt="Ronda's project dashboard: requests by status class, duration percentiles, the most frequent exceptions, the slowest routes and the jobs of the last 6 hours" width="100%">
 </p>
 
 ## What it does
@@ -35,6 +35,22 @@ instance: no agent to run, no vendor lock-in, and the data stays on your server.
 - **Built for hostile input.** Every buffer and decompression is bounded, every query is scoped to its
   project, sensitive data is scrubbed at ingestion. An independent security review closes each phase
   ([`docs/security-review.md`](docs/security-review.md)).
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/issues.png" alt="Issue list with level, sparkline of the last 24 hours, counts, users and assignee"><br><sub>Issues, grouped from the SDKs' events</sub></td>
+    <td width="50%"><img src="docs/images/issue.png" alt="Issue detail with the exception, the stack trace with source context, details, releases and the trace"><br><sub>An issue: stack trace, releases, occurrences</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/requests.png" alt="Requests view: requests by status class, duration percentiles and routes"><br><sub>Requests by route, with percentiles</sub></td>
+    <td><img src="docs/images/trace.png" alt="Trace waterfall of a request with an N+1 query collapsed into one row"><br><sub>A trace, with its N+1 query detected</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/job.png" alt="A queued job: throughput, failed attempts, duration, wait in queue and the latest jobs with every attempt and its error"><br><sub>A queued job: every attempt of every message, with its error</sub></td>
+  </tr>
+</table>
 
 ## Why "Ronda"
 
