@@ -3,6 +3,7 @@ package smtp
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -10,15 +11,19 @@ import (
 	"net/mail"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	laravelmail "go.laravel.com/mail"
+
+	"app/support/webhook"
 )
 
 // fakeServer is the smallest SMTP server go-mail talks to: no TLS, no auth.
 // It records the envelope recipients and the message of each DATA.
 type fakeServer struct {
 	addr     string
+	conns    atomic.Int32
 	mu       sync.Mutex
 	rcpts    []string
 	messages []string
@@ -45,6 +50,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 }
 
 func (s *fakeServer) serve(conn net.Conn) {
+	s.conns.Add(1)
 	defer conn.Close()
 	r := bufio.NewReader(conn)
 	say := func(line string) { io.WriteString(conn, line+"\r\n") }
@@ -182,5 +188,31 @@ func TestPlaintextOnlyTowardsLocalHosts(t *testing.T) {
 	err := Transport{Host: "smtp.example.com", Encryption: None}.Send(context.Background(), &laravelmail.Email{})
 	if err == nil {
 		t.Error("Send over plaintext to a remote host succeeded")
+	}
+}
+
+// The panel's SMTP host is typed by a user: a name that resolves to a private
+// address is refused when connecting, before a byte is sent.
+func TestPublicOnlyRefusesPrivateAddresses(t *testing.T) {
+	server := newFakeServer(t)
+	transport := transportFor(t, server)
+	transport.Host, transport.Encryption, transport.PublicOnly = "localhost", StartTLS, true
+	email := &laravelmail.Email{
+		From: laravelmail.Address{Email: "ronda@example.com"}, To: []laravelmail.Address{{Email: "ada@example.com"}},
+		Subject: "Hi", Text: "Hi",
+	}
+	err := transport.Send(context.Background(), email)
+	if !errors.Is(err, webhook.ErrForbiddenAddress) {
+		t.Fatalf("Send = %v, want ErrForbiddenAddress", err)
+	}
+	if n := server.conns.Load(); n != 0 {
+		t.Errorf("the server got %d connections", n)
+	}
+}
+
+func TestPublicOnlyRefusesPlaintext(t *testing.T) {
+	transport := Transport{Host: "smtp.example.com", Encryption: None, AllowPlaintext: true, PublicOnly: true}
+	if err := transport.Check(); err == nil {
+		t.Error("Check accepted plaintext for the panel's SMTP")
 	}
 }

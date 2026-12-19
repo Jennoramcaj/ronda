@@ -15,6 +15,8 @@ import (
 	gomail "github.com/wneessen/go-mail"
 	"go.laravel.com/config"
 	"go.laravel.com/mail"
+
+	"app/support/webhook"
 )
 
 // Encryption is how the connection to the server is protected.
@@ -34,6 +36,9 @@ type Transport struct {
 	Encryption Encryption
 	// AllowPlaintext permits Encryption None towards a host that isn't local.
 	AllowPlaintext bool
+	// PublicOnly is for a server typed in /admin/mail: encrypted connections
+	// only, and only to public addresses, checked on the resolved IP.
+	PublicOnly bool
 	// TLSConfig overrides the TLS settings, for tests.
 	TLSConfig *tls.Config
 	Timeout   time.Duration
@@ -54,6 +59,9 @@ func FromEnv(env *config.Env) Transport {
 // Check refuses a configuration that would send mail in clear over the
 // network, or that names no known encryption.
 func (t Transport) Check() error {
+	if t.PublicOnly && t.Encryption != StartTLS && t.Encryption != TLS {
+		return errors.New("smtp: the encryption must be starttls or tls")
+	}
 	switch t.Encryption {
 	case StartTLS, TLS:
 		return nil
@@ -99,6 +107,10 @@ func (t Transport) Send(ctx context.Context, email *mail.Email) error {
 	}
 	if t.TLSConfig != nil {
 		opts = append(opts, gomail.WithTLSConfig(t.TLSConfig))
+	}
+	if t.PublicOnly {
+		dialer := &net.Dialer{Timeout: t.timeout(), Control: webhook.RefusePrivate}
+		opts = append(opts, gomail.WithDialContextFunc(dialer.DialContext))
 	}
 	if t.Username != "" {
 		opts = append(opts, gomail.WithSMTPAuth(gomail.SMTPAuthAutoDiscover),
