@@ -109,6 +109,11 @@ look at when something goes wrong) are in [`docs/operations.md`](operations.md).
    PostgreSQL Configuration**:
 
    ```ini
+   # Coolify mounts this file in place of the image's postgresql.conf: without the first two lines
+   # Postgres listens only on the socket and TimescaleDB is not loaded (tried on Coolify 4.7.12: the
+   # image's init fails with `extension "timescaledb" must be preloaded`). Set it before the first start.
+   listen_addresses = '*'
+   shared_preload_libraries = 'timescaledb'
    # 1 GB (in parentheses: 512 MB)
    shared_buffers = 256MB            # (128MB)
    effective_cache_size = 768MB      # (384MB)
@@ -188,6 +193,10 @@ look at when something goes wrong) are in [`docs/operations.md`](operations.md).
    docker network inspect coolify -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'                  # first start
    docker inspect coolify-proxy -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}'   # then: the IP on the coolify network, as /32
    ```
+
+   **Tried on Coolify 4.7.12:** Traefik reaches the services from the resource's own network
+   (`traefik.docker.network` is the resource's UUID), not from `coolify`: the proxy's IP to trust is
+   the one on that network, from the start (`docker inspect coolify-proxy -f '{{(index .NetworkSettings.Networks "<resource-uuid>").IPAddress}}'`).
 
    The proxy's IP can change when Coolify re-creates it (one of its updates): the dashboard then no
    longer sees the clients' IPs, everyone shares the login limits and the HSTS header is missing. Check it again
@@ -611,10 +620,12 @@ Not testable locally; to check at the first deploy, in this order:
 7. The trusted proxies (step 3.5): with the dashboard on HTTPS the response has the
    `Strict-Transport-Security` header, ingest's rate limit sees the client's IP and not the proxy's, and
    the last IP of a key in Settings → API keys is that of your computer. The proxy reaches the
-   services from the `coolify` network (the resource uses "Connect To Predefined Network"): if the IP that arrives belongs to
-   another network, set that one.
+   services from the resource's own network on Coolify 4.7.12 (step 3.5), not from `coolify`.
 7b. Coolify does not give every service all the variables of the resource: `ingest` must have only its own,
    without `APP_KEY` or `DATABASE_URL` (`docker inspect <ingest-container> --format '{{.Config.Env}}'`).
+   **Tried on Coolify 4.7.12: it does.** `ingest` receives every variable of the resource, `APP_KEY` and
+   `DATABASE_URL` included: a compromised `ingest` would have the dashboard's key and the owner role.
+   Open: to be resolved before relying on the separation between the two roles.
 7c. The Coolify proxy neither buffers nor truncates the responses of `/mcp` (JSON, up to a few tens of KB):
    `claude mcp list` from your computer shows `ronda` connected, and a call to `list_issues` answers.
 8. The binaries' healthchecks show up in Coolify and the services become `healthy`.
