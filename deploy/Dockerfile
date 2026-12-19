@@ -37,7 +37,7 @@ WORKDIR /app
 COPY --from=build /out/ronda-web /out/ronda-ingest /usr/local/bin/
 COPY --from=build --chown=nonroot:nonroot /out/app/storage /app/storage
 COPY --from=assets /src/apps/web/public/build /app/public/build
-COPY --from=assets /src/apps/web/public/favicon.ico /app/public/favicon.ico
+COPY --from=assets /src/apps/web/public/favicon.ico /src/apps/web/public/favicon.svg /app/public/
 USER nonroot
 EXPOSE 8080 8090
 CMD ["ronda-web", "ronda:web"]
