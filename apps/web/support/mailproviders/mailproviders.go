@@ -50,7 +50,16 @@ func failed(provider string, err error, secrets ...string) error {
 	if err == nil {
 		return nil
 	}
-	message := provider + ": " + err.Error()
+	return Redact(provider+": ", err, secrets...)
+}
+
+// Redact returns err with every secret replaced in its message, prefixed;
+// errors.As still finds the original. Nil stays nil.
+func Redact(prefix string, err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	message := prefix + err.Error()
 	for _, s := range secrets {
 		if s != "" {
 			message = strings.ReplaceAll(message, s, "[redacted]")
