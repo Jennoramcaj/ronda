@@ -347,7 +347,10 @@ fixed by merging issues (see [Merging issues](#merging-issues)).
     characters among letters, digits, `-`, `_`, `+`, `=`, with letters and digits mixed (tokens, base64
     hashes) → `{token}`; credentials before the host are removed;
   - cache keys: the same variable segments, separated by `:`, `/` or `|`;
-  - transaction names with `source = url`: like URLs.
+  - transaction names with `source = url`: like URLs, except an `http.server` transaction, a request that
+    matched no route (sentry-laravel's 404 and 405 with `SENTRY_TRACE_MISSING_ROUTES_ENABLED`): it is named
+    `Unmatched Route` (`event.UnmatchedRoute`), its URL only in the payload, and its `segment_name` has no method.
+    The requests views list it as one route, `ANY Unmatched Route`, selected by name whatever the method.
 - **Method in the key:** the name of a sentry-laravel transaction is only the route path
   (`/users/{id}`), so a route is method + name; for `http.server` segments the
   `segment_name` of spans and of `query_repeats` is also `METHOD name`. GET and POST on the same path are not
@@ -1712,3 +1715,4 @@ critical path (ingestion) is pure Go.
 | Ingest's evicting limiter shared in `pkg/telemetry/ratelimit` | 4E |
 | CI and image on GitHub (Actions, `ghcr.io`), manual deploy with a workflow and the secrets in the `production` environment (previously GitLab CI and its registry) | 4F |
 | Mail configured from `/admin/mail` with a mailer that reads the settings at every send; the environment takes precedence and locks the panel (2026-12-20) | mail |
+| The requests that matched no route are one route, `Unmatched Route`, named at ingest: the aggregates have no `source` (2026-12-21) | routes |

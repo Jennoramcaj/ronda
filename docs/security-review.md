@@ -350,3 +350,17 @@ page uses `SelectField`, password inputs and no `v-html`; the panel SMTP resolve
 at dial time (`webhook.RefusePrivate`, the webhooks' check), and refuses `none`; the migration only adds
 columns, and the rollback with an empty `MAIL_MAILER` is documented. No new dependencies; `govulncheck` and
 `npm audit` clean.
+
+## Unmatched Route
+
+Ingest names an `http.server` transaction with `source = url` (a request that matched no route) `Unmatched
+Route`, and the requests views list those requests as one route (design:
+`docs/superpowers/specs/2026-12-20-unmatched-route-design.md`). Review by the author of the change.
+
+Checked with no findings: no new route, input or column; the route's page still reads `method` and `name`
+from the query string, truncated, and selects the unmatched route by its name alone through a parameterised
+`where` (`Route.where`), with `project_id` in every query as before; the constant name goes in as a
+parameter too. The requests list keeps its fixed `RequestRow` (URL from the scrubbed payload, at most 500
+characters, rendered as text); bots' URLs now land in one route instead of one aggregate key each, which
+also bounds the routes and span segments an attacker can create by hitting random paths. The sandbox now
+traces missing routes; its new fixtures passed `scan`.

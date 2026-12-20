@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+
+	"ronda/telemetry/event"
 )
 
 // A request is a transaction with op http.server; a route is its method and
@@ -43,9 +45,13 @@ func RequestsSeries(ctx context.Context, k Kind, projectID int64, environment, u
 	if route == nil {
 		return r.seriesOf(ctx, src, projectID, environment, k.errors, true, k.where)
 	}
-	return r.seriesOf(ctx, src, projectID, environment, k.errors, true,
-		k.where+` and coalesce(http_method, '') = ? and name = ?`, route.Method, route.Name)
+	where, args := route.where()
+	return r.seriesOf(ctx, src, projectID, environment, k.errors, true, k.where+` and `+where, args...)
 }
+
+// UnmatchedRoute is the route of the requests no route matched, every method
+// in one row (ingest names them, event.UnmatchedRoute).
+const UnmatchedRoute = event.UnmatchedRoute
 
 // Route is a route of the requests views.
 type Route struct {
@@ -56,10 +62,19 @@ type Route struct {
 // SegmentName is the route as span aggregates and query_repeats name it
 // (event.Transaction.SegmentName): "GET /users/{id}".
 func (r Route) SegmentName() string {
-	if r.Method == "" {
+	if r.Method == "" || r.Name == UnmatchedRoute {
 		return r.Name
 	}
 	return r.Method + " " + r.Name
+}
+
+// where selects the route's transactions: the unmatched route by its name
+// alone, whatever the method in the query string.
+func (r Route) where() (string, []any) {
+	if r.Name == UnmatchedRoute {
+		return `name = ?`, []any{r.Name}
+	}
+	return `coalesce(http_method, '') = ? and name = ?`, []any{r.Method, r.Name}
 }
 
 // RouteRow is a route with its measures over a range. StatusOK counts the
@@ -91,7 +106,8 @@ var routeSorts = map[string]string{
 var RouteSorts = keys(routeSorts)
 
 // Routes lists the routes of a project, or of one of its users, whose method
-// and path contain query, slowest in total first, at most 100.
+// and path contain query, slowest in total first, at most 100. The unmatched
+// route is one row, with the method ANY.
 func Routes(ctx context.Context, k Kind, projectID int64, environment, user, query string, r Range, sort string) ([]RouteRow, error) {
 	src := r.requests(projectID, user)
 	filter, args := r.within("bucket", projectID, environment)
@@ -105,19 +121,19 @@ func Routes(ctx context.Context, k Kind, projectID int64, environment, user, que
 			errors / nullif(count, 0) as error_rate, count - status_4xx - status_5xx as status_ok, status_4xx, status_5xx,
 			`+percentiles+`
 		from (
-			select coalesce(http_method, '') as method, name, `+weightedCount+` as count, `+k.errors+` as errors,
+			select case when name = ? then 'ANY' else coalesce(http_method, '') end as method, name, `+weightedCount+` as count, `+k.errors+` as errors,
 				`+totalTime+` as total_time, sum(status_4xx) as status_4xx, sum(status_5xx) as status_5xx,
 				rollup(durations) as sketch
 			from `+src.totals+` where`+filter+` and `+where+`
 			group by 1, 2
 		) s
-		order by `+orderBy(routeSorts, sort, "total_time")+`, name, method limit 100`, slices.Concat(src.args, args)...)
+		order by `+orderBy(routeSorts, sort, "total_time")+`, name, method limit 100`, slices.Concat([]any{UnmatchedRoute}, src.args, args)...)
 }
 
 // RouteStats totals one route.
 func RouteStats(ctx context.Context, k Kind, projectID int64, environment, user string, r Range, route Route) (Stats, error) {
-	return r.statsOf(ctx, r.requests(projectID, user), projectID, environment, k.errors,
-		k.where+` and coalesce(http_method, '') = ? and name = ?`, route.Method, route.Name)
+	where, args := route.where()
+	return r.statsOf(ctx, r.requests(projectID, user), projectID, environment, k.errors, k.where+` and `+where, args...)
 }
 
 // SlowTransaction is one of the transactions of a route, from the raw rows.
@@ -138,12 +154,13 @@ func RouteTransactions(ctx context.Context, k Kind, projectID int64, environment
 		filter += ` and "user"->>'id' = ?`
 		args = append(args, user)
 	}
+	where, routeArgs := route.where()
 	return db.Select[SlowTransaction](ctx, `
 		select ts, trace_id::text as trace_id, duration_ms, http_status, coalesce(status, '') as status,
 			coalesce(environment, '') as environment
 		from transactions
-		where`+filter+` and `+k.where+` and coalesce(http_method, '') = ? and name = ?
-		order by `+k.order+` limit 20`, append(args, route.Method, route.Name)...)
+		where`+filter+` and `+k.where+` and `+where+`
+		order by `+k.order+` limit 20`, append(args, routeArgs...)...)
 }
 
 // RequestRow is one request of a route: a fixed, truncated row, never the
@@ -209,8 +226,9 @@ type RequestCounts struct {
 // there is a next page. They are the stored rows: with sampling, a part.
 func RouteRequests(ctx context.Context, projectID int64, environment, user, query string, r Range, route Route, f RequestFilter, threshold *float64) (rows []RequestRow, counts RequestCounts, more bool, err error) {
 	filter, args := r.raw().within("ts", projectID, environment)
-	filter += ` and ` + Requests.where + ` and coalesce(http_method, '') = ? and name = ?`
-	args = append(args, route.Method, route.Name)
+	where, routeArgs := route.where()
+	filter += ` and ` + Requests.where + ` and ` + where
+	args = append(args, routeArgs...)
 	if user != "" {
 		filter += ` and "user"->>'id' = ?`
 		args = append(args, user)

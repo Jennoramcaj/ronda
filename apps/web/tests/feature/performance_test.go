@@ -355,3 +355,44 @@ func TestPerformanceTabsAndOtherProjects(t *testing.T) {
 	group := trace.Tx.Repeats[0].GroupHash
 	as.Get(fmt.Sprintf("/orgs/acme/projects/api/queries/%d", group)).AssertNotFound()
 }
+
+// The requests that matched no route are one route, ANY Unmatched Route,
+// whose page lists them with their URL; a matched route stays its own.
+func TestUnmatchedRoute(t *testing.T) {
+	w := newPerfWorld(t)
+	c, p, now := w.client, w.project.ID, w.client.Now()
+	storeTrace(t, c, p, "missing-route", now.Add(-time.Hour), "production", "1")
+	storeTrace(t, c, p, "missing-route", now.Add(-2*time.Hour), "production", "1")
+	post := storeTrace(t, c, p, "method-not-allowed", now.Add(-3*time.Hour), "production", "1")
+	if _, err := db.Exec(c.Context(), `update transactions set http_method = 'POST' where project_id = ? and segment_id = ?`, p, post.SegmentID); err != nil {
+		t.Fatal(err)
+	}
+
+	routes := w.as.Get(w.base + "/requests?period=24h").AssertOK().Prop[[]telemetry.RouteRow]("routes")
+	var unmatched []telemetry.RouteRow
+	for _, r := range routes {
+		if r.Name == telemetry.UnmatchedRoute {
+			unmatched = append(unmatched, r)
+		}
+	}
+	if len(unmatched) != 1 || unmatched[0].Method != "ANY" || unmatched[0].Count != 3 || unmatched[0].Status4xx != 3 {
+		t.Fatalf("unmatched rows = %+v, want one ANY row with 3 requests, all 4xx", unmatched)
+	}
+	if !slices.ContainsFunc(routes, func(r telemetry.RouteRow) bool { return r.Method == "GET" && r.Name == "/scenarios/n-plus-one" }) {
+		t.Errorf("routes = %+v, the matched route is missing", routes)
+	}
+
+	for _, method := range []string{"ANY", "GET", ""} {
+		route := url.Values{"period": {"24h"}, "method": {method}, "name": {telemetry.UnmatchedRoute}}
+		page := w.as.Get(w.base + "/requests/route?" + route.Encode()).AssertOK().AssertInertia("performance/Route")
+		if stats := page.Prop[telemetry.Stats]("stats"); stats.Count != 3 {
+			t.Errorf("method %q: stats count %v, want 3", method, stats.Count)
+		}
+		reqs := page.Prop[[]telemetry.RequestRow]("requests")
+		if len(reqs) != 3 || !strings.Contains(reqs[0].URL, "/missing/42/page") || reqs[2].Method != "POST" || !strings.HasSuffix(reqs[2].URL, "/scenarios/post-only") ||
+			reqs[2].HTTPStatus == nil || *reqs[2].HTTPStatus != 405 {
+			t.Errorf("method %q: requests = %+v", method, reqs)
+		}
+		page.AssertProp("requestCounts", telemetry.RequestCounts{ClientErr: 3})
+	}
+}
