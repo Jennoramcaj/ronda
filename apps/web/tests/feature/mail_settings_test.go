@@ -375,3 +375,34 @@ func TestTestMailReportsFailure(t *testing.T) {
 		t.Errorf("flash = %q", status)
 	}
 }
+
+// The stored SMTP password goes only to the server it was typed for: a new
+// host, port or username needs it again, or the password would be readable
+// by pointing the host at one's own server.
+func TestSMTPPasswordKeptOnlyForTheSameServer(t *testing.T) {
+	client := tests.New(t)
+	admin := instanceAdmin(t, client)
+	ctx := client.Context()
+	smtp := func(host, port, username, password string) actions.MailInput {
+		return actions.MailInput{Provider: "smtp", FromAddress: "ronda@example.com", Fields: map[string]string{
+			"host": host, "port": port, "username": username, "password": password, "encryption": "starttls"}}
+	}
+	saveMail(t, ctx, smtp("smtp.example.com", "587", "u", "secret"), admin.ID)
+	saveMail(t, ctx, smtp("smtp.example.com", "587", "u", ""), admin.ID)
+	if s := currentMail(t, ctx); s.Fields["password"] != "secret" {
+		t.Fatalf("same server: password = %q", s.Fields["password"])
+	}
+	for _, in := range []actions.MailInput{
+		smtp("evil.example.net", "587", "u", ""),
+		smtp("smtp.example.com", "2525", "u", ""),
+		smtp("smtp.example.com", "587", "other", ""),
+	} {
+		err := actions.SaveMailSettings(ctx, in, admin.ID)
+		if errs, ok := err.(actions.MailErrors); !ok || errs["fields.password"] == "" {
+			t.Errorf("%v: SaveMailSettings = %v, want the password asked again", in.Fields, err)
+		}
+	}
+	if s := currentMail(t, ctx); s.Fields["host"] != "smtp.example.com" {
+		t.Errorf("a refused save changed the settings: %v", s.Fields)
+	}
+}

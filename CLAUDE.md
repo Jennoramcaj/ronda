@@ -80,7 +80,8 @@ cd apps/web && npm run types:check && npm run check && npm run build
 
 # Dashboard: http://localhost:8000 (the first registered account is the instance admin).
 # `laravel dev` also starts the worker (`queue:work`), where the alert ticks run.
-# To send mail to Mailpit: MAIL_MAILER=smtp MAIL_HOST=127.0.0.1 MAIL_PORT=1025 MAIL_ENCRYPTION=none
+# To send mail to Mailpit: MAIL_MAILER=smtp MAIL_HOST=127.0.0.1 MAIL_PORT=1025 MAIL_ENCRYPTION=none MAIL_FROM_ADDRESS=ronda@localhost
+# (from Admin → Mail the panel can't reach Mailpit: it refuses local SMTP servers)
 cd apps/web && laravel dev
 
 # Worker on its own (queued jobs + ticks alerts.outbox, alerts.deliver, alerts.prune, monitors.evaluate)

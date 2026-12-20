@@ -245,6 +245,10 @@ func SaveMailSettings(ctx context.Context, in MailInput, userID int64) error {
 		v := in.Fields[f.Key]
 		if f.Secret && v == "" && current.Provider == in.Provider {
 			v = current.Fields[f.Key]
+			if v != "" && in.Provider == "smtp" && !sameSMTPServer(current.Fields, in.Fields) {
+				errs["fields."+f.Key] = "Enter the password again: the server changed."
+				continue
+			}
 		}
 		if v == "" {
 			if f.Required {
@@ -266,6 +270,17 @@ func SaveMailSettings(ctx context.Context, in MailInput, userID int64) error {
 		       mail_updated_by = ?, mail_updated_at = ?`,
 		in.Provider, in.FromAddress, in.FromName, encrypted, userID, date.Now(ctx))
 	return err
+}
+
+// sameSMTPServer: the stored SMTP password is sent only to the server it was
+// typed for, or it could be read by pointing the host at one's own server.
+func sameSMTPServer(stored, in map[string]string) bool {
+	for _, k := range []string{"host", "port", "username"} {
+		if stored[k] != in[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // MailTransportFor builds the transport of the saved provider. The SMTP
