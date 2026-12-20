@@ -357,7 +357,7 @@ func TestIntegrationMissedMonitorAlertReachesMailpit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runWeb(t, []string{"MAIL_MAILER=smtp", "MAIL_HOST=127.0.0.1", "MAIL_PORT=1025", "MAIL_ENCRYPTION=none", "APP_URL=http://ronda.test"}, "ronda:alerts:run")
+	runWeb(t, []string{"MAIL_MAILER=smtp", "MAIL_HOST=127.0.0.1", "MAIL_PORT=1025", "MAIL_ENCRYPTION=none", "MAIL_FROM_ADDRESS=ronda@ronda.test", "APP_URL=http://ronda.test"}, "ronda:alerts:run")
 	if s := query[string](t, admin, `select state from monitors`); s != "missed" {
 		t.Fatalf("monitor state %s", s)
 	}

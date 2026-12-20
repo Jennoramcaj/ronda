@@ -36,14 +36,16 @@ x-web-environment: &web-environment
   SESSION_LIFETIME: ${SESSION_LIFETIME:-10080}
   CACHE_STORE: database
   QUEUE_CONNECTION: database
-  MAIL_MAILER: ${MAIL_MAILER:-smtp}
+  # Empty: mail is configured in the dashboard (Admin → Mail). Set it to choose from the environment,
+  # which locks that page (docs/architecture.md, "Mail").
+  MAIL_MAILER: ${MAIL_MAILER:-}
   MAIL_HOST: ${MAIL_HOST:-}
   MAIL_PORT: ${MAIL_PORT:-587}
   MAIL_USERNAME: ${MAIL_USERNAME:-}
   MAIL_PASSWORD: ${MAIL_PASSWORD:-}
   MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-starttls}
   MAIL_ALLOW_PLAINTEXT: ${MAIL_ALLOW_PLAINTEXT:-false}
-  MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:?}
+  MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-}
   MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Ronda}
   RONDA_WEBHOOK_ALLOW_PRIVATE: "false"
   RONDA_WEBHOOK_ALLOW_HTTP: "false"

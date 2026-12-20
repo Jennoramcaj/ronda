@@ -1279,12 +1279,43 @@ deleted and must not wait.
 
 ### Mail
 
-- **SMTP:** `smtp` mailer, our own transport on top of `github.com/wneessen/go-mail` (Laravel Go's mailer
-  offers only Resend, SES and `log`). Configuration: `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`,
-  `MAIL_PASSWORD`, `MAIL_ENCRYPTION=starttls|tls|none`. `none` is allowed only towards
-  `localhost`/`127.0.0.1`/`::1`, unless `MAIL_ALLOW_PLAINTEXT=true`: otherwise startup fails.
-- With `APP_ENV=production` and the `log` mailer, startup writes a warning: reset and invitation links
-  would end up in the logs.
+Outgoing mail is configured in one of two modes, decided at startup
+(design: `docs/superpowers/specs/2026-12-20-mail-settings-design.md`):
+
+- **Environment mode**, when `MAIL_MAILER` is set, or empty with `MAIL_HOST` set (then `smtp`, as the
+  old compose default did, with a log line recommending `MAIL_MAILER=smtp`). It works as before:
+  - **SMTP:** `smtp` mailer, our own transport on top of `github.com/wneessen/go-mail`.
+    Configuration: `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`,
+    `MAIL_ENCRYPTION=starttls|tls|none`. `none` is allowed only towards
+    `localhost`/`127.0.0.1`/`::1`, unless `MAIL_ALLOW_PLAINTEXT=true`: otherwise startup fails.
+  - `resend` and `ses` through the framework's own variables.
+  - A mailer other than `log` needs `MAIL_FROM_ADDRESS`, or startup fails.
+  - With `APP_ENV=production` and the `log` mailer, startup writes a warning: reset and invitation
+    links would end up in the logs.
+  - `/admin/mail` is read-only and says that the environment takes precedence and how to move to
+    the panel.
+- **Panel mode**, otherwise: the instance admin chooses the provider in `/admin/mail` (SMTP,
+  Amazon SES, Cloudflare Email Service, Mailgun, Postmark, Mailjet, Resend, or none). The
+  default mailer is `panel` (also registered as `smtp`, for mails queued before a switch): on
+  every send it reads `instance_settings` and hands the email to the provider's transport, so a
+  change applies to `web` and `worker` at the next mail, without a restart. It sets the sender
+  from the panel.
+  - Storage: `mail_provider` and the sender in plain columns, every provider field (secrets
+    included) in `mail_config`, encrypted with `APP_KEY`. Secrets never go back to the browser:
+    an empty secret field keeps the stored value for the same provider, a provider change drops
+    the old fields. After an `APP_KEY` change the panel asks for the fields again.
+  - Postmark, Mailgun (`messages.mime`), Mailjet and Cloudflare are our transports on the
+    framework's HTTP client (`support/mailproviders`), towards fixed hosts; the values that go
+    into their URLs (Mailgun domain, Cloudflare account ID) are validated and escaped. Errors never
+    contain a credential.
+  - SMTP from the panel: `starttls` or `tls` only, and the connection is refused unless the
+    resolved IP is public (`webhook.RefusePrivate`, the webhooks' check;
+    `RONDA_WEBHOOK_ALLOW_PRIVATE` does not apply). A local relay is configured through the
+    environment.
+  - Saving asks for the password; a test mail to the admin's own address, at most 5 a minute,
+    sent at once in either mode.
+  - Until mail is configured (or with `log` in production), the instance admin sees a warning in
+    the dashboard.
 - Personal emails (assignment, status change) have in the subject only the project and what
   changed, never the SDK title; in the body project, issue, actor, change and link to the issue.
 - The emails (reset, invitation, verification and notification of the email change, alerts, personal notifications) have a common layout
@@ -1680,3 +1711,4 @@ critical path (ingestion) is pure Go.
 | SDK contents between `<sdk-data>` neutralized; MCP writes with the UI actions, "via API key" in the history | 4E |
 | Ingest's evicting limiter shared in `pkg/telemetry/ratelimit` | 4E |
 | CI and image on GitHub (Actions, `ghcr.io`), manual deploy with a workflow and the secrets in the `production` environment (previously GitLab CI and its registry) | 4F |
+| Mail configured from `/admin/mail` with a mailer that reads the settings at every send; the environment takes precedence and locks the panel (2026-12-20) | mail |

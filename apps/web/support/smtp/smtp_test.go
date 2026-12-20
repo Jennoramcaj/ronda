@@ -3,22 +3,33 @@ package smtp
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/mail"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	laravelmail "go.laravel.com/mail"
+
+	"app/support/webhook"
 )
 
 // fakeServer is the smallest SMTP server go-mail talks to: no TLS, no auth.
 // It records the envelope recipients and the message of each DATA.
 type fakeServer struct {
 	addr     string
+	conns    atomic.Int32
 	mu       sync.Mutex
 	rcpts    []string
 	messages []string
@@ -30,6 +41,26 @@ func newFakeServer(t *testing.T) *fakeServer {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serveFake(t, ln)
+}
+
+// newFakeTLSServer speaks SMTP inside TLS from the first byte (port 465);
+// roots trusts its certificate, valid for 127.0.0.1.
+func newFakeTLSServer(t *testing.T) (server *fakeServer, roots *x509.CertPool) {
+	t.Helper()
+	https := httptest.NewTLSServer(http.NotFoundHandler())
+	config, cert := https.TLS.Clone(), https.Certificate()
+	https.Close()
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots = x509.NewCertPool()
+	roots.AddCert(cert)
+	return serveFake(t, ln), roots
+}
+
+func serveFake(t *testing.T, ln net.Listener) *fakeServer {
 	t.Cleanup(func() { ln.Close() })
 	s := &fakeServer{addr: ln.Addr().String()}
 	go func() {
@@ -45,6 +76,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 }
 
 func (s *fakeServer) serve(conn net.Conn) {
+	s.conns.Add(1)
 	defer conn.Close()
 	r := bufio.NewReader(conn)
 	say := func(line string) { io.WriteString(conn, line+"\r\n") }
@@ -182,5 +214,54 @@ func TestPlaintextOnlyTowardsLocalHosts(t *testing.T) {
 	err := Transport{Host: "smtp.example.com", Encryption: None}.Send(context.Background(), &laravelmail.Email{})
 	if err == nil {
 		t.Error("Send over plaintext to a remote host succeeded")
+	}
+}
+
+// The panel's SMTP host is typed by a user: a name that resolves to a private
+// address is refused when connecting, before a byte is sent.
+func TestPublicOnlyRefusesPrivateAddresses(t *testing.T) {
+	server := newFakeServer(t)
+	transport := transportFor(t, server)
+	transport.Host, transport.Encryption, transport.PublicOnly = "localhost", StartTLS, true
+	email := &laravelmail.Email{
+		From: laravelmail.Address{Email: "ronda@example.com"}, To: []laravelmail.Address{{Email: "ada@example.com"}},
+		Subject: "Hi", Text: "Hi",
+	}
+	err := transport.Send(context.Background(), email)
+	if !errors.Is(err, webhook.ErrForbiddenAddress) {
+		t.Fatalf("Send = %v, want ErrForbiddenAddress", err)
+	}
+	// The message reaches the test mail's flash and last_error: no internal address.
+	if msg := err.Error(); strings.Contains(msg, "127.0.0.1") || strings.Contains(msg, "::1") {
+		t.Errorf("the error shows the address: %v", err)
+	}
+	if n := server.conns.Load(); n != 0 {
+		t.Errorf("the server got %d connections", n)
+	}
+}
+
+func TestPublicOnlyRefusesPlaintext(t *testing.T) {
+	transport := Transport{Host: "smtp.example.com", Encryption: None, AllowPlaintext: true, PublicOnly: true}
+	if err := transport.Check(); err == nil {
+		t.Error("Check accepted plaintext for the panel's SMTP")
+	}
+}
+
+// Implicit TLS from the panel: a custom dialer must still wrap the connection.
+func TestPublicOnlyTLSUsesTLS(t *testing.T) {
+	server, roots := newFakeTLSServer(t)
+	transport := transportFor(t, server)
+	transport.Encryption, transport.PublicOnly, transport.Timeout = TLS, true, 3*time.Second
+	transport.TLSConfig = &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"}
+	transport.control = func(string, string, syscall.RawConn) error { return nil } // loopback, for the test
+	email := &laravelmail.Email{
+		From: laravelmail.Address{Email: "ronda@example.com"}, To: []laravelmail.Address{{Email: "ada@example.com"}},
+		Subject: "Hi", Text: "Hi",
+	}
+	if err := transport.Send(context.Background(), email); err != nil {
+		t.Fatal(err)
+	}
+	if len(server.messages) != 1 {
+		t.Errorf("messages = %d", len(server.messages))
 	}
 }

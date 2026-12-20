@@ -105,10 +105,17 @@ func New(allowPrivate, allowHTTP bool, tlsConfig *tls.Config) *Client {
 // control runs for every address the dialer connects to, after DNS, so a
 // name that resolves to a private address, now or after a rebinding, is
 // refused at connection time.
-func (c *Client) control(_, address string, _ syscall.RawConn) error {
+func (c *Client) control(network, address string, conn syscall.RawConn) error {
 	if c.AllowPrivate {
 		return nil
 	}
+	return RefusePrivate(network, address, conn)
+}
+
+// RefusePrivate is a net.Dialer Control that refuses every address that isn't
+// Public, after DNS: the webhooks' dialer and the SMTP server chosen in
+// /admin/mail use it.
+func RefusePrivate(_, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return ErrForbiddenAddress

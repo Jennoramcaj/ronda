@@ -179,6 +179,9 @@ ALTER TABLE ONLY public.failed_jobs
 ALTER TABLE ONLY public.failed_jobs ALTER COLUMN id SET DEFAULT nextval('public.failed_jobs_id_seq'::regclass);
 
 ALTER TABLE ONLY public.instance_settings
+    ADD CONSTRAINT instance_settings_mail_updated_by_fkey FOREIGN KEY (mail_updated_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.instance_settings
     ADD CONSTRAINT instance_settings_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.instance_settings
@@ -808,6 +811,12 @@ CREATE TABLE public.instance_settings (
     day_days integer DEFAULT 395 NOT NULL,
     updated_by bigint,
     updated_at timestamp with time zone,
+    mail_provider text,
+    mail_from_address text,
+    mail_from_name text,
+    mail_config text,
+    mail_updated_by bigint,
+    mail_updated_at timestamp with time zone,
     CONSTRAINT instance_settings_check CHECK (((hour_days >= minute_days) AND (day_days >= hour_days))),
     CONSTRAINT instance_settings_check_ins_days_check CHECK (((check_ins_days >= 7) AND (check_ins_days <= 90))),
     CONSTRAINT instance_settings_day_days_check CHECK (((day_days >= 90) AND (day_days <= 800))),
@@ -815,6 +824,7 @@ CREATE TABLE public.instance_settings (
     CONSTRAINT instance_settings_hour_days_check CHECK (((hour_days >= 30) AND (hour_days <= 400))),
     CONSTRAINT instance_settings_id_check CHECK ((id = 1)),
     CONSTRAINT instance_settings_logs_days_check CHECK (((logs_days >= 7) AND (logs_days <= 90))),
+    CONSTRAINT instance_settings_mail_provider_check CHECK ((mail_provider = ANY (ARRAY['none'::text, 'smtp'::text, 'ses'::text, 'cloudflare'::text, 'mailgun'::text, 'postmark'::text, 'mailjet'::text, 'resend'::text]))),
     CONSTRAINT instance_settings_minute_days_check CHECK (((minute_days >= 7) AND (minute_days <= 90))),
     CONSTRAINT instance_settings_spans_days_check CHECK (((spans_days >= 1) AND (spans_days <= 30))),
     CONSTRAINT instance_settings_transactions_days_check CHECK (((transactions_days >= 7) AND (transactions_days <= 90)))
@@ -1914,4 +1924,4 @@ plpgsql | 1.0
 timescaledb | 2.32.3
 timescaledb_toolkit | 1.30.0
 == instance_settings
-1 | 7 | 30 | 30 | 30 | 30 | 30 | 395 | 395 |  | 
+1 | 7 | 30 | 30 | 30 | 30 | 30 | 395 | 395 |  |  |  |  |  |  |  | 

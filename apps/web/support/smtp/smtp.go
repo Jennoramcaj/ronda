@@ -10,11 +10,14 @@ import (
 	"net"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	gomail "github.com/wneessen/go-mail"
 	"go.laravel.com/config"
 	"go.laravel.com/mail"
+
+	"app/support/webhook"
 )
 
 // Encryption is how the connection to the server is protected.
@@ -34,6 +37,11 @@ type Transport struct {
 	Encryption Encryption
 	// AllowPlaintext permits Encryption None towards a host that isn't local.
 	AllowPlaintext bool
+	// PublicOnly is for a server typed in /admin/mail: encrypted connections
+	// only, and only to public addresses, checked on the resolved IP.
+	PublicOnly bool
+	// control replaces webhook.RefusePrivate with PublicOnly, for tests.
+	control func(network, address string, c syscall.RawConn) error
 	// TLSConfig overrides the TLS settings, for tests.
 	TLSConfig *tls.Config
 	Timeout   time.Duration
@@ -54,6 +62,9 @@ func FromEnv(env *config.Env) Transport {
 // Check refuses a configuration that would send mail in clear over the
 // network, or that names no known encryption.
 func (t Transport) Check() error {
+	if t.PublicOnly && t.Encryption != StartTLS && t.Encryption != TLS {
+		return errors.New("smtp: the encryption must be starttls or tls")
+	}
 	switch t.Encryption {
 	case StartTLS, TLS:
 		return nil
@@ -100,6 +111,23 @@ func (t Transport) Send(ctx context.Context, email *mail.Email) error {
 	if t.TLSConfig != nil {
 		opts = append(opts, gomail.WithTLSConfig(t.TLSConfig))
 	}
+	if t.PublicOnly {
+		control := t.control
+		if control == nil {
+			control = webhook.RefusePrivate
+		}
+		dialer := &net.Dialer{Timeout: t.timeout(), Control: control}
+		dial := dialer.DialContext
+		if t.Encryption == TLS {
+			// go-mail wraps in TLS only the connections of its own dialer.
+			config := &tls.Config{ServerName: t.Host, MinVersion: tls.VersionTLS12}
+			if t.TLSConfig != nil {
+				config = t.TLSConfig.Clone()
+			}
+			dial = (&tls.Dialer{NetDialer: dialer, Config: config}).DialContext
+		}
+		opts = append(opts, gomail.WithDialContextFunc(dial))
+	}
 	if t.Username != "" {
 		opts = append(opts, gomail.WithSMTPAuth(gomail.SMTPAuthAutoDiscover),
 			gomail.WithUsername(t.Username), gomail.WithPassword(t.Password))
@@ -109,6 +137,11 @@ func (t Transport) Send(ctx context.Context, email *mail.Email) error {
 		return fmt.Errorf("smtp: %w", err)
 	}
 	if err := client.DialAndSendWithContext(ctx, msg); err != nil {
+		// The dial error names the resolved IP: from the panel it would map
+		// the internal network.
+		if errors.Is(err, webhook.ErrForbiddenAddress) {
+			return fmt.Errorf("smtp: the server's address is not public: %w", webhook.ErrForbiddenAddress)
+		}
 		return fmt.Errorf("smtp: %w", err)
 	}
 	return nil

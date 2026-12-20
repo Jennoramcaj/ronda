@@ -322,3 +322,31 @@ project; the event comes out only as `telemetry.EventView` (page) and through `s
 on the chart it does not appear, nor do traces, logs or navigation; issue merging copies the event only
 within the same project; the row is deleted with the issue (`on delete cascade`), and therefore also with the
 project. No new dependencies.
+
+## Mail settings in the admin area
+
+`/admin/mail` lets the instance admin choose the mail provider; the settings, credentials included, live
+in `instance_settings.mail_config`, encrypted with `APP_KEY` (design:
+`docs/superpowers/specs/2026-12-20-mail-settings-design.md`). Review by a subagent with a fresh context on
+the whole branch, with the plan's review focus; fixes each with a test that failed first.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | High | Panel SMTP with `tls` (port 465) opened a plain TCP connection: go-mail wraps in TLS only the connections of its own dialer, and `PublicOnly` sets a custom one. Against a server answering in clear the mail, and the AUTH, would have gone in clear. | **C**: with `tls` the public-only dialer is wrapped in a `tls.Dialer` (server name verified). Test: `TestPublicOnlyTLSUsesTLS`. |
+| 2 | Medium | The stored SMTP password was kept on save when left empty even after changing the host: pointing it at one's own server and sending the test mail would hand it over in the AUTH. | **C**: kept only if host, port and username are unchanged, otherwise asked again. Test: `TestSMTPPasswordKeptOnlyForTheSameServer`. |
+| 3 | Medium | The refusal of a private address named the resolved IP (`dial tcp [::1]:587`) in the test-mail flash and in `last_error`: a host name such as a Coolify service would reveal its internal address. | **C**: a fixed message, "the server's address is not public". Test: `TestPublicOnlyRefusesPrivateAddresses`. |
+| 4 | Low | The Mailpit integration tests ran `MAIL_MAILER=smtp` without `MAIL_FROM_ADDRESS`, which startup now requires: they passed only with a local `.env` that sets it. | **C**: the sender in the tests and in the `CLAUDE.md` recipe. |
+| 5 | Low | Mails queued under a mailer name that no longer exists after a mode switch fail: `panel` after a rollback or a move to the environment, `resend`/`ses` (with empty keys) after a move to the panel. | **A**: switches are rare and done by the admin; the rollback note is in `operations.md`. |
+| 6 | Info | The test-mail flash in environment mode is not truncated or redacted (an SMTP or SES error from the environment). | **A**: only the instance admin sees it, with credentials they set themselves. |
+
+Checked with no findings: secrets never in the page's props (`secrets_set` only) or in the log; every
+provider error goes out with the provider's secrets replaced (`mailproviders.Redact`, also for SMTP, SES
+and Resend), keeping the status for the queue's retry rule; the Mailgun domain and the Cloudflare account ID
+are validated on save and in `Send` (path escaped), the SES region by a pattern, so every request stays on
+the provider's own host; the sender name refuses line breaks and the address must be exactly the parsed
+one; the routes are behind `InstanceAdmin` (404 to everyone else, in the access matrix), saving behind the
+password confirmation and refused in environment mode, the test mail limited to 5 a minute per user; the
+page uses `SelectField`, password inputs and no `v-html`; the panel SMTP resolves and checks every address
+at dial time (`webhook.RefusePrivate`, the webhooks' check), and refuses `none`; the migration only adds
+columns, and the rollback with an empty `MAIL_MAILER` is documented. No new dependencies; `govulncheck` and
+`npm audit` clean.

@@ -41,8 +41,8 @@ exist only after the resource.
 5. **Public dashboard and first user:** as soon as `web` is `healthy`, check the domain and register the
    first user, who becomes the instance admin, with the setup link that `web` writes to its log
    ([4. Public dashboard](#4-public-dashboard)).
-6. **First start:** `ronda_ingest` password and restart of `ingest`, organization, 2FA, test
-   mail ([5. First start](#5-first-start)).
+6. **First start:** `ronda_ingest` password and restart of `ingest`, organization, 2FA, mail
+   provider and test mail ([5. First start](#5-first-start)).
 7. **Trusted proxies:** narrow `RONDA_INGEST_TRUSTED_PROXIES` and `RONDA_WEB_TRUSTED_PROXIES` to the IP of the
    Coolify proxy (step 3.5), then Redeploy.
 8. **Smoke test** with the sandbox ([6. Smoke test](#6-smoke-test)) and **monitoring** with Uptime Kuma
@@ -78,7 +78,8 @@ look at when something goes wrong) are in [`docs/operations.md`](operations.md).
   Coolify, if the version has a section for private registries).
 - Two domains with a DNS record pointing to the server: one for the dashboard (e.g. `ronda.example.com`, which
   also serves the MCP server on `/mcp`) and one for ingest (e.g. `ingest.example.com`, the host of the DSNs).
-- An SMTP account for mail (resets, invitations, alerts) and an S3 bucket for backups.
+- An account with a mail provider (resets, invitations, alerts): SMTP, Amazon SES, Cloudflare Email Service,
+  Mailgun, Postmark, Mailjet or Resend, with the sending domain verified; and an S3 bucket for backups.
 
 ## 2. Database resource
 
@@ -253,7 +254,12 @@ version can be read in the dashboard footer, after login, and in the first log l
 3. After registration the dashboard asks for the first **organization**: create it.
 4. Turn on **2FA** from the account menu (Two-factor authentication → Set up): it asks for the password,
    then the code from the app; keep the recovery codes.
-5. In **Alert channels** there is the "Owners and admins" channel: press **Send test notification**, the mail
+5. **Mail:** in **Admin → Mail** choose the provider, the sender (an address of the verified domain) and its
+   credentials, save (it asks for the password) and press **Send a test mail**: it must arrive. Until then the
+   dashboard shows a warning and mails go only to `web`'s log. The SMTP server typed there must be public
+   and encrypted; for a relay on the server's own network set `MAIL_MAILER=smtp` and the `MAIL_*`
+   variables of `deploy/ronda.env.example` in the resource instead, which locks the page.
+6. In **Alert channels** there is the "Owners and admins" channel: press **Send test notification**, the mail
    must arrive.
 
 ## 6. Smoke test
