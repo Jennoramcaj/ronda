@@ -162,6 +162,9 @@ func routes(w world) []route {
 		{"GET", "/admin/users", nil, toLogin, notFound, notFound, notFound, notFound},
 		{"GET", "/admin/api-keys", nil, toLogin, notFound, notFound, notFound, notFound},
 		{"DELETE", fmt.Sprintf("/admin/api-keys/%d", w.apiKey.ID), nil, toLogin, notFound, notFound, notFound, notFound},
+		{"GET", "/admin/mail", nil, toLogin, notFound, notFound, notFound, notFound},
+		{"PUT", "/admin/mail", form("provider", "none"), toLogin, notFound, notFound, notFound, notFound},
+		{"POST", "/admin/mail/test", nil, toLogin, notFound, notFound, notFound, notFound},
 
 		everyone("GET", "/orgs/acme", nil),
 		everyone("GET", "/orgs/acme/settings", nil),

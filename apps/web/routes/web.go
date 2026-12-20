@@ -112,6 +112,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 		admins.Get("/users", admin.Users).Name("admin.users")
 		admins.Get("/api-keys", admin.APIKeys).Name("admin.api-keys")
 		admins.Delete("/api-keys/{key}", admin.RevokeAPIKey)
+		admins.Get("/mail", admin.Mail).Name("admin.mail")
+		admins.Put("/mail", admin.UpdateMail)
+		admins.Post("/mail/test", admin.TestMail)
 
 		route.Get("/organizations/create", organizations.Create).Name("organizations.create")
 		route.Post("/organizations", organizations.Store)

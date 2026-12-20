@@ -35,6 +35,8 @@ declare module '@inertiajs/core' {
                 passwordConfirmedUntil?: number;
             };
             organizations?: OrganizationSummary[];
+            /** Instance admins only: mail is only written to the log. */
+            mailNeedsSetup?: boolean;
             organization?: OrganizationSummary;
             projects?: ProjectSummary[];
             /** The project of the route, on project pages. */

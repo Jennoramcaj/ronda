@@ -2,6 +2,7 @@ package feature_test
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -302,5 +303,75 @@ func TestMailNeedsSetupInEnvMode(t *testing.T) {
 		if got, err := actions.MailNeedsSetup(ctx, tt.mailer, tt.production); err != nil || got != tt.want {
 			t.Errorf("MailNeedsSetup(%q, %v) = %v, %v", tt.mailer, tt.production, got, err)
 		}
+	}
+}
+
+func postmarkBody(token string) map[string]any {
+	return map[string]any{"provider": "postmark", "from_address": "ronda@example.com", "from_name": "Ronda",
+		"fields": map[string]string{"server_token": token}}
+}
+
+func TestMailPageHidesSecrets(t *testing.T) {
+	client := panelMode(t)
+	admin := instanceAdmin(t, client)
+	saveMail(t, client.Context(), postmarkInput("very-secret-token"), admin.ID)
+
+	page := client.ActingAs(&admin).Get("/admin/mail").AssertOK().AssertInertia("admin/Mail").
+		AssertProp("settings.secrets_set.server_token", true).AssertProp("settings.provider", "postmark").
+		AssertProp("env", nil)
+	if strings.Contains(page.Body, "very-secret-token") {
+		t.Error("the page has the token")
+	}
+}
+
+func TestMailPageLockedByEnvironment(t *testing.T) {
+	client := tests.New(t)
+	admin := instanceAdmin(t, client)
+	as := confirmed(client, &admin)
+	as.Get("/admin/mail").AssertOK().AssertProp("env.mailer", "log")
+	as.PutJSON("/admin/mail", postmarkBody("tok")).AssertForbidden()
+	if s := currentMail(t, client.Context()); s.Provider != "" {
+		t.Errorf("saved in environment mode: %+v", s)
+	}
+}
+
+func TestMailSaveNeedsPassword(t *testing.T) {
+	client := panelMode(t)
+	admin := instanceAdmin(t, client)
+	// A JSON request gets 423; the Inertia form gets the password dialog (as for the retention).
+	client.ActingAs(&admin).PutJSON("/admin/mail", postmarkBody("tok")).AssertStatus(http.StatusLocked)
+	if s := currentMail(t, client.Context()); s.Provider != "" {
+		t.Fatalf("saved without the password: %+v", s)
+	}
+
+	as := confirmed(client, &admin)
+	as.PutJSON("/admin/mail", postmarkBody("tok")).AssertRedirect("/admin/mail")
+	if s := currentMail(t, client.Context()); s.Provider != "postmark" || s.Fields["server_token"] != "tok" {
+		t.Errorf("settings = %+v", s)
+	}
+	as.PutJSON("/admin/mail", map[string]any{"provider": "smtp", "from_address": "x"}).AssertInvalid("from_address", "fields.host")
+}
+
+func TestTestMailRateLimited(t *testing.T) {
+	client := tests.New(t)
+	admin := instanceAdmin(t, client)
+	as := client.ActingAs(&admin)
+	for range 5 {
+		as.Post("/admin/mail/test", nil).AssertRedirect("/admin/mail").AssertFlash("status", "Test mail sent to "+admin.Email+".")
+	}
+	as.Post("/admin/mail/test", nil).AssertFlash("status", "Too many test mails: try again in a minute.")
+}
+
+func TestTestMailReportsFailure(t *testing.T) {
+	client := panelMode(t)
+	admin := instanceAdmin(t, client)
+	fake := httpclienttest.New(client)
+	fake.Respond("*", httpclienttest.Text("bad token tok-secret").WithStatus(422))
+	saveMail(t, client.Context(), postmarkInput("tok-secret"), admin.ID)
+
+	res := client.ActingAs(&admin).Post("/admin/mail/test", nil).AssertRedirect("/admin/mail")
+	status := res.Flash[string]("status")
+	if !strings.HasPrefix(status, "The test mail failed:") || strings.Contains(status, "tok-secret") {
+		t.Errorf("flash = %q", status)
 	}
 }

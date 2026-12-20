@@ -15,6 +15,7 @@ import {
     KeyRound,
     LayoutDashboard,
     LogOut,
+    Mail,
     Monitor,
     Moon,
     Plus,
@@ -199,7 +200,7 @@ const nav = computed<{ groups: Group[]; end: Item[] }>(() => {
         };
     }
     if (path.value.startsWith('/admin')) {
-        const icons: Component[] = [Archive, HardDrive, Users, KeyRound];
+        const icons: Component[] = [Archive, HardDrive, Users, KeyRound, Mail];
         return {
             groups: [
                 {
@@ -498,6 +499,17 @@ const navButton =
             </header>
 
             <div class="flex w-full min-w-0 flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
+                <p
+                    v-if="$page.props.mailNeedsSetup"
+                    role="status"
+                    class="flex items-center gap-2 rounded-lg border border-data-warn/30 bg-data-warn/10 px-3 py-2 text-sm"
+                >
+                    <Mail class="size-4 shrink-0 text-data-warn" />
+                    <span>
+                        Mail isn't configured: password resets and invitations are only written to the log.
+                        <Link href="/admin/mail" class="font-medium underline underline-offset-4">Configure mail</Link>
+                    </span>
+                </p>
                 <StatusMessage />
                 <slot />
             </div>
