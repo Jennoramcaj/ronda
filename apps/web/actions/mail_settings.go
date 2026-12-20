@@ -294,6 +294,9 @@ func MailTransportFor(s MailSettings) (mail.Transport, error) {
 	return nil, errors.New("mail: no provider is configured")
 }
 
+// PanelMailerName is the default mailer's name in panel mode.
+const PanelMailerName = "panel"
+
 // PanelMailer is the default mailer in panel mode: on every send it reads the
 // settings of /admin/mail, so a change applies to web and worker at the next
 // mail, and it sends from the panel's sender.

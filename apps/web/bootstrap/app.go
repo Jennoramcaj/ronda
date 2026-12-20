@@ -1,7 +1,9 @@
 package bootstrap
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -15,6 +17,7 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/commands"
 	"app/database/migrations"
 	"app/database/schema"
@@ -46,6 +49,10 @@ func Options() laravel.Options {
 		},
 		Configure: func(cfg *config.Config, env *config.Env) {
 			trustedProxies = env.List("RONDA_TRUSTED_PROXIES")
+			cfg.Mail.Mailer = actions.PanelMailerName
+			if mailer, _ := actions.EnvMailer(env); mailer != "" {
+				cfg.Mail.Mailer = mailer
+			}
 		},
 		Errors: web.Errors{Render: renderError},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
@@ -83,21 +90,43 @@ func Options() laravel.Options {
 	}
 }
 
-// register adds the smtp mailer (docs/architecture.md, "Mail"), refusing to
-// start with a plaintext connection to a remote server, and warns when
-// production would write mail, reset and invitation links included, to the log.
+// register wires the mail of docs/architecture.md, "Mail": in environment
+// mode the checks of CheckMailEnv and the smtp mailer, in panel mode the
+// panel mailer, also under smtp for the mails queued before the switch.
 func register(app *laravel.Registrar) error {
 	env := app.Env()
-	mailer := env.String("MAIL_MAILER", "log")
-	if mailer == "smtp" {
-		transport := smtp.FromEnv(env)
-		if err := transport.Check(); err != nil {
-			return err
-		}
-		app.Mailer("smtp", transport)
+	if err := CheckMailEnv(env); err != nil {
+		return err
 	}
-	if mailer == "log" && env.String("APP_ENV", "") == "production" {
-		slog.Warn("MAIL_MAILER is log in production: emails, with their password reset and invitation links, are written to the log instead of being sent. Set MAIL_MAILER=smtp.")
+	mailer, inferred := actions.EnvMailer(env)
+	switch {
+	case mailer == "":
+		panel := actions.PanelMailer{}
+		app.Mailer(actions.PanelMailerName, panel)
+		app.Mailer("smtp", panel)
+	case mailer == "smtp":
+		if inferred {
+			slog.Warn("MAIL_MAILER is empty but MAIL_HOST is set: sending through SMTP from the environment; set MAIL_MAILER=smtp")
+		}
+		app.Mailer("smtp", smtp.FromEnv(env))
+	case mailer == "log" && env.String("APP_ENV", "") == "production":
+		slog.Warn("MAIL_MAILER is log in production: emails, with their password reset and invitation links, are written to the log instead of being sent. Leave MAIL_MAILER empty to configure mail in /admin/mail, or set it to a provider.")
+	}
+	return nil
+}
+
+// CheckMailEnv refuses to start in environment mode without a sender (other
+// than log) or with a plaintext SMTP connection to a remote server.
+func CheckMailEnv(env *config.Env) error {
+	mailer, _ := actions.EnvMailer(env)
+	if mailer == "" || mailer == "log" {
+		return nil
+	}
+	if env.String("MAIL_FROM_ADDRESS", "") == "" {
+		return fmt.Errorf("MAIL_MAILER is %s but MAIL_FROM_ADDRESS is empty: set the sender, or leave MAIL_MAILER empty to configure mail in /admin/mail", mailer)
+	}
+	if mailer == "smtp" {
+		return smtp.FromEnv(env).Check()
 	}
 	return nil
 }
@@ -136,8 +165,23 @@ func share(r *web.Request) (inertia.Props, error) {
 		return nil, err
 	}
 	props["organizations"] = organizations
+	if user.IsAdmin {
+		needs, err := actions.MailNeedsSetup(r, mailerFromEnv(r), config.From(r).App.Env == config.Production)
+		if err != nil {
+			return nil, err
+		}
+		props["mailNeedsSetup"] = needs
+	}
 	if until := middleware.PasswordConfirmedUntil(r); !until.IsZero() {
 		props["auth.passwordConfirmedUntil"] = until.UnixMilli()
 	}
 	return props, nil
+}
+
+// mailerFromEnv is the environment's mailer, "" in panel mode.
+func mailerFromEnv(ctx context.Context) string {
+	if m := config.From(ctx).Mail.Mailer; m != actions.PanelMailerName {
+		return m
+	}
+	return ""
 }

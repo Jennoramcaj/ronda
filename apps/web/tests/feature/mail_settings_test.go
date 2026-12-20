@@ -8,9 +8,13 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/httpclienttest"
+	"go.laravel.com/laraveltest"
 	"go.laravel.com/mail"
 
 	"app/actions"
+	"app/bootstrap"
+	"app/database/factories"
+	"app/mails"
 	"app/tests"
 )
 
@@ -219,6 +223,84 @@ func TestEnvMailer(t *testing.T) {
 		mailer, inferred := actions.EnvMailer(config.NewEnv(tt.env))
 		if mailer != tt.mailer || inferred != tt.inferred {
 			t.Errorf("%v: EnvMailer = %q, %v; want %q, %v", tt.env, mailer, inferred, tt.mailer, tt.inferred)
+		}
+	}
+}
+
+// Panel mode: the environment sets no mailer.
+func panelMode(t *testing.T) *laraveltest.Client {
+	return tests.New(t, laraveltest.Env(map[string]string{"MAIL_MAILER": "", "MAIL_HOST": ""}))
+}
+
+func TestPanelModeIsTheDefaultMailer(t *testing.T) {
+	client := panelMode(t)
+	admin := instanceAdmin(t, client)
+	fake := httpclienttest.New(client)
+	saveMail(t, client.Context(), postmarkInput("tok"), admin.ID)
+
+	if err := actions.SendTestMail(client.Context(), &admin); err != nil {
+		t.Fatal(err)
+	}
+	fake.AssertSentCount(1)
+	fake.AssertSent(func(req *httpclienttest.Request) bool {
+		return strings.Contains(req.URL, "postmarkapp.com") && req.Data()["From"] == `"Ronda" <ronda@example.com>`
+	})
+}
+
+// A mail queued for smtp before the switch to the panel still goes out.
+func TestQueuedSMTPMailGoesThroughThePanel(t *testing.T) {
+	client := panelMode(t)
+	admin := instanceAdmin(t, client)
+	fake := httpclienttest.New(client)
+	saveMail(t, client.Context(), postmarkInput("tok"), admin.ID)
+
+	if err := mail.Use("smtp").To(&admin).Send(client.Context(), mails.TestMail{Name: admin.Name}); err != nil {
+		t.Fatal(err)
+	}
+	fake.AssertSentCount(1)
+}
+
+func TestEnvModeRequiresFromAddress(t *testing.T) {
+	for _, tt := range []struct {
+		env map[string]string
+		ok  bool
+	}{
+		{map[string]string{"MAIL_MAILER": "resend"}, false},
+		{map[string]string{"MAIL_MAILER": "resend", "MAIL_FROM_ADDRESS": "ronda@example.com"}, true},
+		{map[string]string{"MAIL_MAILER": "log"}, true},
+		{map[string]string{"MAIL_MAILER": ""}, true},
+		{map[string]string{"MAIL_MAILER": "smtp", "MAIL_FROM_ADDRESS": "ronda@example.com", "MAIL_HOST": "smtp.example.com", "MAIL_ENCRYPTION": "none"}, false},
+		{map[string]string{"MAIL_MAILER": "", "MAIL_HOST": "smtp.example.com", "MAIL_ENCRYPTION": "starttls", "MAIL_FROM_ADDRESS": "ronda@example.com"}, true},
+	} {
+		if err := bootstrap.CheckMailEnv(config.NewEnv(tt.env)); (err == nil) != tt.ok {
+			t.Errorf("%v: CheckMailEnv = %v, want ok %v", tt.env, err, tt.ok)
+		}
+	}
+}
+
+func TestMailNeedsSetupProp(t *testing.T) {
+	client := panelMode(t)
+	admin := instanceAdmin(t, client)
+	member := client.Create(factories.User)
+
+	client.ActingAs(&admin).Get("/admin/retention").AssertOK().AssertProp("mailNeedsSetup", true)
+	client.ActingAs(&member).Get("/settings").AssertOK().AssertPropMissing("mailNeedsSetup")
+
+	saveMail(t, client.Context(), postmarkInput("tok"), admin.ID)
+	client.ActingAs(&admin).Get("/admin/retention").AssertOK().AssertProp("mailNeedsSetup", false)
+}
+
+// In environment mode only log in production needs a warning.
+func TestMailNeedsSetupInEnvMode(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	for _, tt := range []struct {
+		mailer     string
+		production bool
+		want       bool
+	}{{"log", true, true}, {"log", false, false}, {"smtp", true, false}} {
+		if got, err := actions.MailNeedsSetup(ctx, tt.mailer, tt.production); err != nil || got != tt.want {
+			t.Errorf("MailNeedsSetup(%q, %v) = %v, %v", tt.mailer, tt.production, got, err)
 		}
 	}
 }
