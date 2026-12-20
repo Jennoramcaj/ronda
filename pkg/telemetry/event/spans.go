@@ -109,9 +109,7 @@ func segment(m, attrs map[string]any, dscSampleRate string) (*Transaction, bool)
 		HTTPStatus:  httpStatus(attr(attrs, "http.response.status_code")),
 		SampleRate:  sampleRate(dscSampleRate, attr(attrs, "sentry.sample_rate")),
 	}
-	if t.Source == "url" {
-		t.Name = normalize.URL(t.Name)
-	}
+	t.Name = routeName(t)
 	t.Job = jobOf(t.Op, func(k string) any { return attr(attrs, k) })
 	user := map[string]any{}
 	for _, k := range []string{"id", "email", "username", "ip_address"} {

@@ -173,6 +173,9 @@ scenario log-structured "log transaction" "" get log-structured
 scenario before-send-discard "client_report transaction" "" get before-send-discard
 # /up is in ignore_transactions: an event processor drops its transaction and sentry-php reports it.
 scenario ignored-transaction "client_report" "" curl -s -o /dev/null "$WEB/up"
+# Requests that match no route: a path with no route (404) and a GET on a POST-only route (405).
+scenario missing-route "transaction" "" curl -s -o /dev/null "$WEB/missing/42/page?ref=sandbox"
+scenario method-not-allowed "transaction" "" get post-only
 
 start_server 0.25
 scenario sample-rate "transaction" "client_report" many queries 20

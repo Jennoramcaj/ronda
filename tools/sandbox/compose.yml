@@ -27,6 +27,8 @@ services:
       # distributed trace across two projects.
       SENTRY_LARAVEL_DSN: ${SANDBOX_LARAVEL_DSN:-${SANDBOX_DSN:-http://public@host.docker.internal:8099/1}}
       SENTRY_TRACES_SAMPLE_RATE: ${SANDBOX_TRACES_SAMPLE_RATE:-1.0}
+      # Requests that match no route (404, 405) become transactions too, as the setup page asks.
+      SENTRY_TRACE_MISSING_ROUTES_ENABLED: "true"
       PHP_CLI_SERVER_WORKERS: 4
       # MySQL is the main connection; the queries-pgsql scenario uses the pgsql connection.
       DB_CONNECTION: mysql

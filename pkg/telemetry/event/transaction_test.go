@@ -247,7 +247,7 @@ func TestParseTransactionRejects(t *testing.T) {
 
 func TestTransactionScrubbing(t *testing.T) {
 	payload := `{"timestamp":1796816754,"transaction":"/users/42/edit","transaction_info":{"source":"url"},"request":{"url":"https://x.test/a?token=s3cret","headers":{"Authorization":"Bearer s3cret"}},
-		"contexts":{"trace":{"trace_id":"551a2d277976493292612be7aaaef7a2","span_id":"b742618269424ef0","op":"http.server"}},"user":{"id":"7","password":"s3cret"}}`
+		"contexts":{"trace":{"trace_id":"551a2d277976493292612be7aaaef7a2","span_id":"b742618269424ef0","op":"pageload"}},"user":{"id":"7","password":"s3cret"}}`
 	tx, err := ParseTransaction([]byte(payload), "", Limits{})
 	if err != nil {
 		t.Fatal(err)
@@ -483,5 +483,32 @@ func TestQuerySpansCarryTheirConnection(t *testing.T) {
 		if s.Connection != want {
 			t.Errorf("%s span: connection %q, want %q", s.Op, s.Connection, want)
 		}
+	}
+}
+
+func TestUnmatchedRequestsShareARoute(t *testing.T) {
+	for fixture, status := range map[string]int{"missing-route": 404, "method-not-allowed": 405} {
+		fi := fixtureItem1(t, "transaction", fixture+"-transaction.envelope")
+		tx, err := ParseTransaction(fi.payload, "1", Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tx.Name != UnmatchedRoute || tx.Source != "url" || tx.HTTPMethod != "GET" || tx.HTTPStatus != status || tx.SegmentName() != UnmatchedRoute {
+			t.Errorf("%s: name %q, source %q, %s %d, segment %q", fixture, tx.Name, tx.Source, tx.HTTPMethod, tx.HTTPStatus, tx.SegmentName())
+		}
+	}
+	// Only a server request: a browser page load named after its URL keeps it.
+	var m map[string]any
+	if err := json.Unmarshal(fixtureItem1(t, "transaction", "missing-route-transaction.envelope").payload, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["contexts"].(map[string]any)["trace"].(map[string]any)["op"] = "pageload"
+	payload, _ := json.Marshal(m)
+	tx, err := ParseTransaction(payload, "1", Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx.Name != "/missing/{id}/page" {
+		t.Errorf("page load name %q, want its normalized URL", tx.Name)
 	}
 }
