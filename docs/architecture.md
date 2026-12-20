@@ -348,7 +348,8 @@ fixed by merging issues (see [Merging issues](#merging-issues)).
     hashes) → `{token}`; credentials before the host are removed;
   - cache keys: the same variable segments, separated by `:`, `/` or `|`;
   - transaction names with `source = url`: like URLs, except an `http.server` transaction, a request that
-    matched no route (sentry-laravel's 404 and 405 with `SENTRY_TRACE_MISSING_ROUTES_ENABLED`): it is named
+    matched no route (with `SENTRY_TRACE_MISSING_ROUTES_ENABLED`, sentry-laravel's 404s and 405s, and what global
+    middleware answers before routing, such as a CORS preflight or the maintenance mode's 503): it is named
     `Unmatched Route` (`event.UnmatchedRoute`), its URL only in the payload, and its `segment_name` has no method.
     The requests views list it as one route, `ANY Unmatched Route`, selected by name whatever the method.
 - **Method in the key:** the name of a sentry-laravel transaction is only the route path

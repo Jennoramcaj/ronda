@@ -85,9 +85,11 @@ type Repeat struct {
 	TotalDurationMS float64
 }
 
-// UnmatchedRoute names every server request that matched no route (a 404 or
-// a 405, which sentry-laravel names after its URL, with source "url"): one
-// route in the requests views, its requests told apart by their URL.
+// UnmatchedRoute names every server request that matched no route, which
+// sentry-laravel names after its URL, with source "url": a 404, a 405, and
+// what global middleware answers before routing (a CORS preflight, the
+// maintenance mode's 503). One route in the requests views, its requests
+// told apart by their URL.
 const UnmatchedRoute = "Unmatched Route"
 
 // routeName is a transaction's name as the views group it: named after its
