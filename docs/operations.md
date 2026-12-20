@@ -36,9 +36,26 @@ code ignores the new columns: user activities still in the outbox match none of 
 triggers and are discarded, personal mails still queued fail ("the channel was
 deleted"), and project webhooks show up among the organization's channels until you go forward again.
 
+Going back to an image from before the mail settings of Admin → Mail, with `MAIL_MAILER` empty: the old
+code finds no mailer and mails fail. Set `MAIL_MAILER` (and the `MAIL_*` variables of the provider) in the
+resource for as long as the old image runs; the settings saved in the dashboard stay in the database.
+
 Going back to an image from before 4E (MCP server), `/mcp` answers `404`: keys and their
 log stay in the database, unused; history rows written via API key show the action
 without "via API key" or the note.
+
+## Mail
+
+Mail is configured in **Admin → Mail**, unless the environment sets `MAIL_MAILER` (or `MAIL_HOST`
+alone, read as SMTP): then the page is read only and says so. **Send a test mail** works in both cases
+and shows the provider's error. The settings are encrypted with `APP_KEY`: after changing it the page
+asks for the provider's fields again.
+
+To move an installation from the environment to the page: paste the current `deploy/compose.yml` into the
+Compose resource (the old one requires `MAIL_FROM_ADDRESS` and defaults `MAIL_MAILER` to `smtp`), remove
+`MAIL_MAILER`, `MAIL_HOST`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS` and `MAIL_FROM_NAME`
+from its variables, Redeploy, then configure the provider in Admin → Mail and send the test. Until you
+save it, mails go to the log: do it right after the redeploy.
 
 ## API keys and MCP server
 

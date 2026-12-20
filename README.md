@@ -82,8 +82,6 @@ x-web-env: &web-env
   CACHE_STORE: database
   QUEUE_CONNECTION: database
   LOG_CHANNEL: stdout
-  MAIL_MAILER: log
-  MAIL_FROM_ADDRESS: ronda@localhost
 
 services:
   db:
@@ -156,8 +154,8 @@ docker compose logs web | grep -o 'http://[^"]*register?token=[A-Z0-9]*'
 Open the link and create the first account, the instance admin, then an organization and a project: the
 project page shows its DSN (`http://<key>@localhost:8090/<id>`) and the setup for its platform. From an
 app running in Docker itself (Laravel Sail, for example) the DSN's host is `host.docker.internal:8090`;
-to use other addresses, set `APP_URL` and `RONDA_INGEST_URL` in `.env`. Emails are written to `web`'s
-log. `docker compose down -v` removes everything, data included.
+to use other addresses, set `APP_URL` and `RONDA_INGEST_URL` in `.env`. Until you choose a mail provider
+in **Admin → Mail**, emails are written to `web`'s log. `docker compose down -v` removes everything, data included.
 
 This setup is for trying Ronda: plain HTTP and fixed database passwords. For anything else see
 [Self-hosting](#self-hosting).
