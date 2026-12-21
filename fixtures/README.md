@@ -106,9 +106,13 @@ scenario → items received → OK/MISSING and exits with a code ≠ 0 if a requ
 | `before-send-discard` | unhandled exception dropped by `before_send` | `client_report` (`before_send`, `error`), `transaction` |
 | `ignored-transaction` | `GET /up`, which is in `ignore_transactions`: the transaction is dropped by an event processor | `client_report` (`event_processor`) |
 | `sample-rate` | 20 requests with `SENTRY_TRACES_SAMPLE_RATE=0.25` | `transaction` (+ optional `client_report`) |
+| `missing-route` | `GET /missing/42/page?ref=sandbox`, a path with no route (404) | `transaction` |
+| `method-not-allowed` | `GET /scenarios/post-only`, a POST-only route (405) | `transaction` |
 
 Relevant configuration (read from the `vendor/` of the installed version):
 
+- `SENTRY_TRACE_MISSING_ROUTES_ENABLED=true` (in `compose.yml`), as the project setup asks: a request that matches no
+  route, 404 or 405, is an `http.server` transaction with `transaction_info.source = "url"` named after its path.
 - `SENTRY_ENABLE_LOGS=true` and `LOG_STACK=single,sentry_logs` for the `log` items.
 - `send_client_reports` is disabled by default in sentry-php 4.x and reports are never sent
   on their own: the sandbox enables it and calls `ClientReportAggregator::flush()` at the end of the request.

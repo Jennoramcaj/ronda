@@ -85,11 +85,31 @@ type Repeat struct {
 	TotalDurationMS float64
 }
 
+// UnmatchedRoute names every server request that matched no route, which
+// sentry-laravel names after its URL, with source "url": a 404, a 405, and
+// what global middleware answers before routing (a CORS preflight, the
+// maintenance mode's 503). One route in the requests views, its requests
+// told apart by their URL.
+const UnmatchedRoute = "Unmatched Route"
+
+// routeName is a transaction's name as the views group it: named after its
+// URL, a server request matched no route; anything else keeps the URL, normalized.
+func routeName(t *Transaction) string {
+	switch {
+	case t.Source != "url":
+		return t.Name
+	case t.Op == "http.server":
+		return UnmatchedRoute
+	}
+	return normalize.URL(t.Name)
+}
+
 // SegmentName is how the spans and query repeats of a transaction name it:
 // for an http.server transaction the method and the name, like a route of
-// the transaction aggregates ("GET /users/{id}"), else the name.
+// the transaction aggregates ("GET /users/{id}"), else the name. The
+// unmatched route is one segment whatever the method.
 func (t *Transaction) SegmentName() string {
-	if t.Op == "http.server" && t.HTTPMethod != "" {
+	if t.Op == "http.server" && t.HTTPMethod != "" && t.Name != UnmatchedRoute {
 		return limit(t.HTTPMethod+" "+t.Name, 500)
 	}
 	return t.Name
@@ -171,9 +191,7 @@ func ParseTransaction(payload []byte, dscSampleRate string, lim Limits) (*Transa
 		HTTPStatus:  httpStatus(cmp.Or(data["http.response.status_code"], path(m, "tags", "http.status_code"))),
 		SampleRate:  sampleRate(dscSampleRate, data["sentry.sample_rate"]),
 	}
-	if t.Source == "url" {
-		t.Name = normalize.URL(t.Name)
-	}
+	t.Name = routeName(t)
 	if u, ok := m["user"].(map[string]any); ok && len(u) > 0 {
 		t.User = userJSON(u)
 	}

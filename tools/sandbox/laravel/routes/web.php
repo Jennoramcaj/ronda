@@ -186,4 +186,7 @@ Route::prefix('scenarios')->group(function () {
 
     // Unhandled, then dropped by App\Sentry\BeforeSend: sentry-php sends a client report instead.
     Route::get('before-send-discard', fn () => throw new RuntimeException(BeforeSend::DISCARD));
+
+    // POST only: the method-not-allowed scenario sends a GET, which matches no route (405).
+    Route::post('post-only', fn () => 'posted');
 });
